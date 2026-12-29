@@ -4,7 +4,7 @@
 //! is never burnt or used twice, and the same request finds its invoice again after any interruption.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verifactu_core::{Cents, Date, Stamp, Text};
+use verifactu_core::{Cents, Date, Text};
 
 use crate::config::Config;
 use crate::fail::{Class, Fail};
@@ -40,6 +40,9 @@ pub(crate) struct IssueRequest {
     /// A simplified invoice, which names no customer (art. 4 RD 1619/2012).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     simplified: bool,
+    /// The activity of art. 4.2 RD 1619/2012 (`a` to `n`) that lets a simplified invoice pass 400 euros.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    simplified_activity: Option<String>,
     lines: Vec<Item>,
     /// IRPF that the customer withholds, as the issuer states it: `1500` is 15 %. Not part of the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,12 +153,20 @@ pub(crate) struct Totals {
     pub(crate) payable_cents: i64,
 }
 
-/// Art. 6.1.a and 7.1.a of RD 1619/2012 keep these apart.
+/// Art. 6.1.a and 7.1.a of RD 1619/2012 keep these apart: corrective invoices from the rest, and those made under art. 7
+/// (simplified, corrective ones included) from those made under art. 6.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort {
     Complete,
     Simplified,
     Corrective,
+    SimplifiedCorrective,
+}
+
+impl Sort {
+    fn corrects(self) -> bool {
+        matches!(self, Self::Corrective | Self::SimplifiedCorrective)
+    }
 }
 
 fn invalid(code: &'static str, message: impl Into<String>) -> Fail {
@@ -251,6 +262,7 @@ fn sort_of(xml: &str) -> Option<Sort> {
     Some(match kind {
         "F1" => Sort::Complete,
         "F2" => Sort::Simplified,
+        "R5" => Sort::SimplifiedCorrective,
         _ => Sort::Corrective,
     })
 }
@@ -314,7 +326,7 @@ fn kind(request: &IssueRequest, original: Option<&Original>) -> Result<(InvoiceT
     if simplified && corrects.explanation.is_none() {
         return Err(invalid("corrects.explanation", "diga qué se rectifica"));
     }
-    Ok((reason, Sort::Corrective))
+    Ok((reason, if simplified { Sort::SimplifiedCorrective } else { Sort::Corrective }))
 }
 
 /// The number that the invoice takes, and what is odd about it.
@@ -324,11 +336,20 @@ fn number(journal: &Journal, request: &IssueRequest, sort: Sort, date: Date, war
         (Some(_), Some(_)) => return Err(invalid("number", "o «number» o «series», no los dos")),
         (Some(number), None) => {
             let series = series_of(number);
-            let next = last_of(journal, series).map(|n| n.saturating_add(1));
-            if next.zip(count(number, series)).is_some_and(|(next, asked)| asked != next) {
-                warnings.push(format!(
-                    "{number} no sigue a la última de su serie: la numeración debe ser correlativa (art. 6.1.a RD 1619/2012)"
-                ));
+            let asked = count(number, series).ok_or_else(|| {
+                invalid("number", "acaba en las cifras de la numeración correlativa de su serie (art. 6.1.a RD 1619/2012)")
+            })?;
+            // A series with nothing here starts where the issuer says; after that only the next one follows.
+            // A number that is already there is refused as used, further down and by the journal.
+            let used = journal.entries.iter().any(|e| e.record.number.eq_ignore_ascii_case(number));
+            if let Some(next) = last_of(journal, series).map(|n| n.saturating_add(1))
+                && asked != next
+                && !used
+            {
+                let message = format!(
+                    "en la serie «{series}» sigue la {next}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD 1619/2012)"
+                );
+                return Err(Fail::new(Class::Conflict, "not_next", message));
             }
             number.clone()
         }
@@ -337,6 +358,7 @@ fn number(journal: &Journal, request: &IssueRequest, sort: Sort, date: Date, war
                 Sort::Complete => "F",
                 Sort::Simplified => "S",
                 Sort::Corrective => "R",
+                Sort::SimplifiedCorrective => "RS",
             };
             let series = series.clone().unwrap_or_else(|| format!("{letter}{year}-"));
             if series.ends_with(|c: char| c.is_ascii_digit()) {
@@ -354,17 +376,37 @@ fn number(journal: &Journal, request: &IssueRequest, sort: Sort, date: Date, war
     let same = journal.entries.iter().filter(|e| series_of(&e.record.number) == series);
     let mixed = same.clone().any(|e| {
         let this_year = e.record.issue_date.starts_with(&format!("{year:04}-"));
-        sort_of(&e.record.xml).is_some_and(|s| s != sort && (this_year || s == Sort::Corrective || sort == Sort::Corrective))
+        sort_of(&e.record.xml).is_some_and(|s| s != sort && (this_year || s.corrects() != sort.corrects()))
     });
     if mixed {
-        let message =
-            "las rectificativas, las simplificadas y las completas van en series distintas (arts. 6.1.a y 7.1.a RD 1619/2012)";
+        let message = "las rectificativas van en series propias (art. 6.1.a RD 1619/2012) y las simplificadas, rectificativas \
+                       incluidas, en series distintas de las completas (art. 7.1.a)";
         return Err(Fail::new(Class::Conflict, "series_mixed", message));
     }
     if same.map(|e| e.record.issue_date.as_str()).max().is_some_and(|last| *last > *date.iso()) {
         warnings.push("la fecha es anterior a la de una factura ya expedida en la misma serie".to_owned());
     }
     Ok(number)
+}
+
+/// The limits of a simplified invoice, in cents with VAT (art. 4 RD 1619/2012).
+fn within_art_4(total: i64, activity: Option<&str>) -> Result<(), Fail> {
+    const ACTIVITIES: &str = "abcdefghijklmn";
+    if activity.is_some_and(|a| a.len() != 1 || !ACTIVITIES.contains(a)) {
+        return Err(invalid("simplifiedActivity", "la letra, de «a» a «n», de la actividad del art. 4.2 RD 1619/2012"));
+    }
+    if total > 300_000 {
+        return Err(invalid(
+            "simplified",
+            "una factura simplificada no pasa de 3.000 euros (art. 4.2 RD 1619/2012): expida una completa",
+        ));
+    }
+    if total > 40_000 && activity.is_none() {
+        let message = "más de 400 euros con IVA solo cabe en las actividades del art. 4.2 RD 1619/2012 (art. 4.1.a): diga cuál en \
+                       «simplifiedActivity» (a a n) o expida una completa";
+        return Err(invalid("simplified", message));
+    }
+    Ok(())
 }
 
 /// The record and the document that the request makes today.
@@ -378,7 +420,11 @@ fn draft(
     let original = request.corrects.as_ref().map(|c| original(journal, c)).transpose()?;
     let (kind, sort) = kind(request, original.as_ref())?;
     let simplified = matches!(kind, InvoiceType::F2 | InvoiceType::R5);
-    let issue_date = request.issue_date.clone().unwrap_or_else(|| Stamp::new(now).date().iso());
+    // Today is the day of the time that the record will carry.
+    let issue_date = match &request.issue_date {
+        Some(date) => date.clone(),
+        None => seal::stamp(journal, now)?.date().iso(),
+    };
     let date = Date::parse("issueDate", &issue_date)?;
     let mut warnings = Vec::new();
     let number = number(journal, request, sort, date, &mut warnings)?;
@@ -410,8 +456,9 @@ fn draft(
         }
     };
 
-    if simplified && total > 40_000 {
-        warnings.push("una simplificada de más de 400 euros solo cabe en las actividades del art. 4.2 RD 1619/2012".to_owned());
+    // A corrective invoice may be simplified whatever its amount (art. 4.1.b).
+    if kind == InvoiceType::F2 {
+        within_art_4(total, request.simplified_activity.as_deref())?;
     }
     if total < 0 && request.corrects.is_none() {
         warnings.push("total negativo en una factura que no es rectificativa (art. 15 RD 1619/2012)".to_owned());

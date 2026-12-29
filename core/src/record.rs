@@ -198,6 +198,31 @@ impl Alta {
         {
             return fail("recipient", "con país ES solo se admite pasaporte o NIF");
         }
+        if matches!(&parts.recipient, Some(Party { id: PartyId::Nif(nif), .. }) if *nif == parts.id.issuer) {
+            return fail("recipient", "el destinatario no puede ser el propio emisor (error 1193 de la AEAT)");
+        }
+        if let Kind::Corrective { code, of, .. } = &parts.kind {
+            let foreign = match &parts.recipient {
+                Some(Party { id: PartyId::Foreign { kind, .. }, .. }) => Some(*kind),
+                _ => None,
+            };
+            if *code == RectifyCode::R3 && foreign.is_some() {
+                return fail("recipient", "en una R3 el destinatario se identifica con NIF (error 1191 de la AEAT)");
+            }
+            if *code == RectifyCode::R2 && foreign.is_some_and(|kind| kind != IdKind::Vat) {
+                return fail("recipient", "en una R2 el destinatario se identifica con NIF o NIF-IVA (error 1192 de la AEAT)");
+            }
+            // A corrective invoice is a new one that states which earlier one it corrects.
+            if of.iter().any(|other| other.issuer == parts.id.issuer && other.number == parts.id.number) {
+                return fail("rectifies", "una factura no se rectifica a sí misma (art. 15.4 RD 1619/2012)");
+            }
+            if of.iter().any(|other| other.date > parts.id.date) {
+                return fail(
+                    "rectifies",
+                    "la factura rectificada no puede ser posterior a la rectificativa (art. 15.4 RD 1619/2012)",
+                );
+            }
+        }
         if !(1..=12).contains(&parts.lines.len()) {
             return fail("lines", "entre 1 y 12 líneas de desglose");
         }

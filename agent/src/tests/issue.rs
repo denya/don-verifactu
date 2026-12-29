@@ -60,18 +60,11 @@ fn each_sort_of_invoice_has_its_own_running_number() {
     series["series"] = "A/".into();
     assert_eq!(number(&t.0, &series), "A/0001");
     let mut own = order("g");
-    own["number"] = "A/0005".into();
-    let (entry, document) = made(&t.0, &own);
-    assert_eq!(entry.record.number, "A/0005");
-    assert!(document.warnings[0].contains("correlativa"), "{:?}", document.warnings);
-    assert_eq!(
-        number(&t.0, &{
-            let mut r = order("h");
-            r["series"] = "A/".into();
-            r
-        }),
-        "A/0006"
-    );
+    own["number"] = "A/0002".into();
+    assert_eq!(number(&t.0, &own), "A/0002");
+    let mut next = order("h");
+    next["series"] = "A/".into();
+    assert_eq!(number(&t.0, &next), "A/0003");
 }
 
 #[test]
@@ -338,7 +331,7 @@ fn the_qr_code_of_the_page_reads_back_at_its_legal_size() {
     let t = Temp::new("issue-qr");
     let mut request = order("a");
     // The longest number that the program takes makes the densest code.
-    request["number"] = "Z".repeat(60).into();
+    request["number"] = format!("{}0001", "Z".repeat(56)).into();
     for request in [order("b"), request] {
         let (file, url) = paper(&t, &request, Env::Test);
         let prefix = t.0.join("page");
@@ -453,4 +446,111 @@ fn a_file_that_is_not_this_invoice_is_not_reused() {
     // What was there is put aside, not destroyed.
     let aside = fs::read_dir(file.parent().unwrap().join("replaced")).unwrap().next().unwrap().unwrap().path();
     assert_eq!(fs::read(aside).unwrap(), b"another invoice");
+}
+
+/// Review finding 3: a corrective invoice of itself, of a later one, or towards whom the AEAT does not take.
+#[test]
+fn the_aeat_and_the_law_refuse_what_they_say_they_refuse() {
+    let t = Temp::new("refused-by-source");
+    made(&t.0, &order("a"));
+    let refused = |request: Value| {
+        let e = try_issue(&t.0, &request, NOW).unwrap_err();
+        assert_eq!((e.class, count(&t.0)), (Class::InvalidInput, 1), "{}", e.message);
+        e.message
+    };
+    let mut itself = credit("b", "CR-1", "R1");
+    itself["number"] = "CR-1".into();
+    itself["corrects"]["issueDate"] = "2026-12-29".into();
+    assert!(refused(itself).contains("art. 15.4"));
+    let mut later = credit("c", "OLD-1", "R1");
+    later["corrects"]["issueDate"] = "2029-01-01".into();
+    assert!(refused(later).contains("art. 15.4"));
+    let passport = json!({ "country": "FR", "kind": "passport", "id": "X123" });
+    for (reason, code) in [("R2", "1192"), ("R3", "1191")] {
+        let mut request = credit("d", "F2026-0001", reason);
+        request["customer"].as_object_mut().unwrap().remove("nif");
+        request["customer"]["foreign"] = passport.clone();
+        assert!(refused(request).contains(code), "{reason}");
+    }
+    let mut own = order("e");
+    own["customer"]["nif"] = "89890001K".into();
+    assert!(refused(own).contains("1193"));
+}
+
+/// Review finding 3: a simplified invoice of 3001 euros passed with a warning.
+#[test]
+fn a_simplified_invoice_stops_at_the_limits_of_art_4() {
+    let t = Temp::new("simplified-limit");
+    let sale = |id: &str, cents: i64, activity: Option<&str>| {
+        let mut request = simple(id);
+        request["lines"] = json!([{ "description": "Venta", "unitPriceCents": cents, "treatment": "E1" }]);
+        if let Some(activity) = activity {
+            request["simplifiedActivity"] = activity.into();
+        }
+        try_issue(&t.0, &request, NOW)
+    };
+    assert!(sale("a", 40_000, None).is_ok());
+    assert!(sale("b", 40_001, None).unwrap_err().message.contains("art. 4"));
+    assert!(sale("c", 300_000, Some("e")).is_ok());
+    assert!(sale("d", 300_001, Some("e")).unwrap_err().message.contains("art. 4.2"));
+    assert!(sale("f", 50_000, Some("z")).is_err());
+    assert_eq!(count(&t.0), 2);
+}
+
+/// Review finding 4: numbers given by hand jumped, repeated a number in another shape, or had no number at all.
+#[test]
+fn a_number_given_by_hand_is_the_next_of_its_series() {
+    let t = Temp::new("by-hand");
+    let given = |id: &str, number: &str| {
+        let mut request = order(id);
+        request["number"] = number.into();
+        try_issue(&t.0, &request, NOW).map(|e| e.record.number)
+    };
+    // An empty series starts wherever the issuer had got to elsewhere.
+    assert_eq!(given("a", "F2026-0017").unwrap(), "F2026-0017");
+    for wrong in ["F2026-0019", "F2026-0016", "F2026-9"] {
+        let e = given("b", wrong).unwrap_err();
+        assert!(e.message.contains("art. 6.1.a") && e.message.contains("18"), "{wrong}: {}", e.message);
+    }
+    assert_eq!(given("c", "F2026-0018").unwrap(), "F2026-0018");
+    assert!(given("d", "../test/ABC").unwrap_err().message.contains("art. 6.1.a"));
+    assert_eq!(count(&t.0), 2);
+}
+
+/// Review finding 4: complete and simplified corrective invoices shared one series.
+#[test]
+fn simplified_corrections_have_a_series_of_their_own() {
+    let t = Temp::new("four-series");
+    made(&t.0, &order("a"));
+    made(&t.0, &simple("b"));
+    let mut of_simple = simple("c");
+    of_simple["corrects"] = json!({ "number": "S2026-0001", "reason": "R5", "explanation": "Devolución" });
+    of_simple["lines"][0]["unitPriceCents"] = (-150).into();
+    assert_eq!(number(&t.0, &credit("d", "F2026-0001", "R1")), "R2026-0001");
+    assert_eq!(number(&t.0, &of_simple), "RS2026-0001");
+    let mut shared = of_simple.clone();
+    shared["requestId"] = "e".into();
+    shared["series"] = "R2026-".into();
+    let refused = try_issue(&t.0, &shared, NOW).unwrap_err();
+    assert!(refused.message.contains("art. 7.1.a"), "{}", refused.message);
+}
+
+/// Review finding 4: with the clock set back, a December invoice carried a January time.
+#[test]
+fn nothing_is_sealed_before_the_time_of_the_last_record() {
+    let t = Temp::new("clock-back");
+    let new_year = 1_798_758_010; // 2027-01-01 00:00:10 in Madrid.
+    try_issue(&t.0, &order("a"), new_year).unwrap();
+    let back = try_issue(&t.0, &order("b"), new_year - 3600).unwrap_err();
+    assert_eq!((back.code, count(&t.0)), ("clock", 1));
+    assert!(back.message.contains("art. 7"), "{}", back.message);
+    // Within the minute that the law allows, the date follows the time of the record, not the clock that lags.
+    let (entry, _) = made_at(&t.0, &order("c"), new_year - 20);
+    assert_eq!((entry.record.sealed_at, entry.record.issue_date.as_str()), (new_year, "2027-01-01"));
+}
+
+fn made_at(dir: &Path, request: &Value, now: i64) -> (Entry, Document) {
+    let entry = try_issue(dir, request, now).unwrap();
+    let document = Document::load(&entry).unwrap().unwrap();
+    (entry, document)
 }

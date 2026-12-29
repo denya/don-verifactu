@@ -216,9 +216,9 @@ fn records_chain_across_series_and_a_clock_set_back() {
     let t = Temp::new("chain");
     issue(&t.0, "F-1");
     issue(&t.0, "R-1");
-    // A few seconds keep the order; after a real correction the record says the true time.
+    // A minute keeps the order; a clock that lags more seals nothing, rather than a time before the last one.
     assert_eq!(seal_at(&t.0, invoice("F-2"), NOW - 60).unwrap().record.sealed_at, NOW);
-    assert_eq!(seal_at(&t.0, invoice("F-3"), NOW - 3600).unwrap().record.sealed_at, NOW - 3600);
+    assert_eq!(seal_at(&t.0, invoice("F-3"), NOW - 3600).unwrap_err().code, "clock");
     let journal = Journal::open(&t.0).unwrap();
     assert!(journal.entries[0].record.xml.contains("<sf:PrimerRegistro>S</sf:PrimerRegistro>"));
     assert!(journal.entries[2].record.xml.contains(&journal.entries[1].record.hash));
