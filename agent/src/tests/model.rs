@@ -956,6 +956,7 @@ fn invoices_are_numbered_as_in_the_model() {
         "number: not_next",
         "number: number_used",
         "number: number",
+        "number: ambiguous_series",
         "cancel: new",
     ]);
 }
@@ -996,7 +997,14 @@ fn numbers_after_records_without_a_series_are_those_of_the_model() {
         let request = json!({ "do": "number", "records": records, "usual": "F2026-", "series": stated, "number": asked });
         let model = w.call(&request);
         let date = Stamp::new(NOW).date();
-        match series::number(&journal, (stated, asked.as_deref()), Sort::Complete, date, &mut Vec::new()) {
+        let say = |number: Option<&str>| series::number(&journal, (stated, number), Sort::Complete, date, &mut Vec::new());
+        let open = asked.is_some() && stated.is_some() && say(None).is_err_and(|fail| fail.code == "ambiguous_series");
+        let said = say(asked.as_deref());
+        if open {
+            let code = said.as_ref().map_or_else(|fail| fail.code, |_| "ok");
+            w.saw(&format!("by hand: {code} where an old invoice begins like the series"));
+        }
+        match said {
             Err(fail) => {
                 assert_eq!(json!(fail.code), model["says"], "{request}");
                 w.saw(&format!("{} {}", if asked.is_some() { "by hand:" } else { "automatic:" }, fail.code));
@@ -1014,8 +1022,10 @@ fn numbers_after_records_without_a_series_are_those_of_the_model() {
         "by hand: number",
         "automatic: ok",
         "automatic: ambiguous_series",
-        "automatic: not_next",
         "automatic: number_used",
+        "by hand: ambiguous_series",
+        "by hand: ok where an old invoice begins like the series",
+        "by hand: not_next where an old invoice begins like the series",
     ]);
 }
 

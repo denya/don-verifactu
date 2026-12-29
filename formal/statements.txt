@@ -63,8 +63,14 @@ theorem Verifactu.Series.number_follows :
     (∃ k, k ∈ ks ∧ k.number = n) ∨ Verifactu.Series.Follows ks s n
 
 theorem Verifactu.Series.no_number_in_doubt :
-∀ {ks : List Verifactu.Series.Kept} {usual : String} {stated : Option String} {n s : String},
-  Verifactu.Series.number ks usual stated Option.none = Except.ok (n, s) → Verifactu.Series.doubts ks s = []
+∀ {ks : List Verifactu.Series.Kept} {usual : String} {stated asked : Option String} {n s : String},
+  Verifactu.Series.number ks usual stated asked = Except.ok (n, s) →
+    Verifactu.Series.unsettled ks s = Bool.true → stated = Option.some s ∧ asked = Option.some n
+
+theorem Verifactu.Series.said_once :
+∀ {ks : List Verifactu.Series.Kept} {n s : String},
+  (∀ (k : Verifactu.Series.Kept), k ∈ ks → k.number ≠ n) →
+    Verifactu.Series.unsettled (ks ++ [{ alta := Bool.true, number := n, series := Option.some s }]) s = Bool.false
 
 theorem Verifactu.Series.no_gaps :
 ∀ {ks : List Verifactu.Series.Kept},
@@ -643,7 +649,7 @@ B6C1F65FD83E89E2 Verifactu.Queue.Step.sealNew
 425D15E8A836B0A3 Verifactu.Queue.at_
 081586E97A29DA3C Verifactu.Queue.start
 E6EC32838AD4B968 Verifactu.Sealed.records
-58E0A9F2A713FA8F Verifactu.Series.Follows
+66CABC5DD4D6E2EE Verifactu.Series.Follows
 CFAECC36D60A780C Verifactu.Series.Kept
 B90789E57AA8EEC5 Verifactu.Series.Kept.alta
 B54410A5E4A10BB5 Verifactu.Series.Kept.mk
@@ -658,53 +664,36 @@ D3650C953E03AD90 Verifactu.Series.Refusal
 9D646BDF4CFFA480 Verifactu.Series.Refusal.notNext
 9D646BDF4CFFA480 Verifactu.Series.Refusal.number
 9D646BDF4CFFA480 Verifactu.Series.Refusal.numberUsed
-DE618B990E222FB2 Verifactu.Series.Standing
-4C65E65256A318C3 Verifactu.Series.Standing.casesOn
-07FBFD11F3CC6C7C Verifactu.Series.Standing.ctorIdx
-DF00A5E88201F1FA Verifactu.Series.Standing.maybe
-DF00A5E88201F1FA Verifactu.Series.Standing.no
-A7A280D1B844C253 Verifactu.Series.Standing.rec
-DF00A5E88201F1FA Verifactu.Series.Standing.sure
 5EFD872238DA7201 Verifactu.Series.after
 0B17DA3E1F132F13 Verifactu.Series.alike
-E7371EABAA8A4FD2 Verifactu.Series.automatic
+9170B13B828445AB Verifactu.Series.automatic
 FD45533E10DC98FF Verifactu.Series.bump
 42E855D2E184BA06 Verifactu.Series.bump._f
-7E91A7047612DB4B Verifactu.Series.byHand
-8AA068B8C1BB726C Verifactu.Series.counter
-31FA343EA8C3D987 Verifactu.Series.counts
+EA857D69FE500B28 Verifactu.Series.byHand
+F8803EE9F4C22BDE Verifactu.Series.counter
+25B46537D59C826E Verifactu.Series.counts
 316C8AF8A2323FB8 Verifactu.Series.digit
 9F55BB3CA56DF4AF Verifactu.Series.digits
-48D0C8B2A53FB801 Verifactu.Series.doubts
-C0EF318109C09965 Verifactu.Series.followers
-5D90793AF6B1015E Verifactu.Series.further
+0BE6E63AA26DD064 Verifactu.Series.fits
+F10ED42D0583AD15 Verifactu.Series.further
 A7FDB700676E4B1C Verifactu.Series.further.match_1
-8E826B7264B2F349 Verifactu.Series.instDecidableEqStanding
-FA74496C7AC974BB Verifactu.Series.last
+DCC4B59760ED13A4 Verifactu.Series.last
 32685A7927AE2DAF Verifactu.Series.nextIn
-00DA48053E021E29 Verifactu.Series.number
+CCAF3E3C201EB0D8 Verifactu.Series.number
 3259BF30273A0042 Verifactu.Series.number.match_1
 9EA7A0F37BA49393 Verifactu.Series.ofInvoice
-27D124767989D9CE Verifactu.Series.ofNumber
+E9991408558B439C Verifactu.Series.ofNumber
 0A71B643E86ABFC3 Verifactu.Series.ofNumber.match_1
 40A7E44773D38D11 Verifactu.Series.originals
-FD42601C0DF2F01A Verifactu.Series.pick
-73C7A596E3936AB3 Verifactu.Series.pick._f
-4FF0295A9B66E2D2 Verifactu.Series.pick.match_1
-99F6B143B175CC3D Verifactu.Series.possible
-F9736A061F2A9A27 Verifactu.Series.possible._sparseCasesOn_3
-2E1BB3B206380CC2 Verifactu.Series.possible.match_1
-998DD562D844D5E5 Verifactu.Series.possible.match_3
-EB9358F3B43777E6 Verifactu.Series.readings
 E5E3B9EB7BC124E7 Verifactu.Series.rest
 B2F1A81886B441EE Verifactu.Series.see
 7B07111D7211AE9D Verifactu.Series.seriesOf
-08D03E020EA6CEE0 Verifactu.Series.standing
-5C3307E3642281D9 Verifactu.Series.standing.match_1
 C01D2BA9085259F9 Verifactu.Series.strip
 09F2D2E3BCCCD79A Verifactu.Series.strip._f
 18C986962E6D8E51 Verifactu.Series.strip.match_1
-A1188AAE88B53EA0 Verifactu.Series.unreadable
+21F0881ABACF03EC Verifactu.Series.turn
+9DB3625391B806C5 Verifactu.Series.turn.match_1
+2F6202A8F6287392 Verifactu.Series.unsettled
 2446F88D5E15E2E9 Verifactu.Series.value
 E4418EF0547D8A2B Verifactu.Series.valueRev
 B0019DA4C0E45166 Verifactu.Series.valueRev._f

@@ -1221,6 +1221,25 @@ fn once_said_nothing_about_an_old_invoice_asks_again() {
     assert_eq!(upcoming(&t.0, "B", "p", NOW), "B0003");
 }
 
+/// The number that the person gives after an old invoice goes past those that this program numbered in the series: with
+/// «series» and «number», one already behind it (even the same one, written «B00005») used to be taken.
+#[test]
+fn a_number_given_for_an_old_series_does_not_go_back() {
+    let t = Temp::new("not-back");
+    made(&t.0, &ordered("a", Some("B"), Some("B0005")));
+    issue(&t.0, "B10017");
+    as_before(&t.0);
+    // «as_before» takes the series from every record: this one is numbered and keeps it.
+    made(&t.0, &ordered("b", Some("B"), Some("B20001")));
+    issue(&t.0, "Bx");
+    for back in ["B0006", "B20000", "B020001"] {
+        let refused = try_issue(&t.0, &ordered("p", Some("B"), Some(back)), NOW).unwrap_err();
+        assert!(refused.code == "not_next" && refused.message.contains("20001"), "{back}: {}", refused.message);
+    }
+    assert_eq!(number(&t.0, &ordered("c", Some("B"), Some("B20004"))), "B20004");
+    assert_eq!(upcoming(&t.0, "B", "p", NOW), "B20005");
+}
+
 /// What `contracts/document.example.json` shows is what a program that draws the invoice itself is given: the request of
 /// `contracts/issue.example.json` with a logo, an account to pay into and a way to reach the seller.
 #[test]

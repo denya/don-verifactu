@@ -153,8 +153,9 @@ fn after(counter: &str) -> String {
     next.into_iter().rev().collect()
 }
 
-fn next_in(journal: &Journal, series: &str) -> Option<String> {
-    journal.entries.iter().filter_map(|e| counter(e, series)).max_by_key(|c| value(c)).map(after)
+/// The digits of the last invoice that keeps this series.
+fn last_in<'a>(journal: &'a Journal, series: &str) -> Option<&'a str> {
+    journal.entries.iter().filter_map(|e| counter(e, series)).max_by_key(|c| value(c))
 }
 
 /// An invoice without a series whose number begins like this one, with no invoice of the series issued after it.
@@ -213,15 +214,23 @@ fn by_hand(
     if let Some(old) = old.filter(|_| !stated) {
         return Err(ask_for_both(old, series));
     }
-    if let Some(next) = next_in(journal, series).filter(|_| old.is_none())
-        && value(asked) != value(&next)
-        && !used
-    {
-        let message = format!(
-            "en la serie «{series}» sigue la {next}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD \
-             1619/2012). Si la suya es otra serie, dígala en «series»"
-        );
-        return Err(taken("not_next", message));
+    if let Some(last) = last_in(journal, series).filter(|_| !used) {
+        let next = after(last);
+        // Where an old invoice leaves the series open, the person knows its last number, but not one before those kept here.
+        if old.is_some() && value(asked) <= value(last) {
+            let message = format!(
+                "en la serie «{series}» ya está la {last}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD \
+                 1619/2012), así que el siguiente al último número usado es posterior a ese"
+            );
+            return Err(taken("not_next", message));
+        }
+        if old.is_none() && value(asked) != value(&next) {
+            let message = format!(
+                "en la serie «{series}» sigue la {next}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD \
+                 1619/2012). Si la suya es otra serie, dígala en «series»"
+            );
+            return Err(taken("not_next", message));
+        }
     }
     Ok((number.to_owned(), series.to_owned()))
 }
@@ -231,7 +240,7 @@ fn automatic(journal: &Journal, series: String) -> Result<(String, String), Fail
     if let Some(old) = unsettled(journal, &series) {
         return Err(ask_for_both(old, &series));
     }
-    let next = next_in(journal, &series).unwrap_or_else(|| "0001".to_owned());
+    let next = last_in(journal, &series).map_or_else(|| "0001".to_owned(), after);
     let number = format!("{series}{next}");
     if let Some(e) = journal.entries.iter().find(|e| e.record.number == number) {
         let other = kept(e).map_or_else(String::new, |own| format!(" en la serie «{own}»"));

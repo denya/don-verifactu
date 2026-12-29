@@ -14,7 +14,7 @@ A model, in core Lean 4 (4.37.1, no Mathlib), of the part of the program where a
 |---|---|
 | `Hash.lean` | Two records that differ in a hashed field never give the same text to hash, nor does an invoice give that of a cancellation. If a field could hold `&`, they could: a counterexample says so |
 | `Chain.lean` | `verify` finds nothing exactly when every link is right. If two chains end in the same hash, the hashed fields of all their records are equal, or two of the texts hashed in them collide. Two limits are proved too: whoever redoes the end of the chain is not noticed, and what is not hashed can change |
-| `Series.lean` | A number given by `issue` is the next of its series, or opens it; if every invoice keeps its series, there is no gap and no number twice. While an invoice of an earlier version may be the last one of two series, no number is given unasked |
+| `Series.lean` | A number given by `issue` is the next of its series, or opens it; if every invoice keeps its series, there is no gap and no number twice. An invoice that keeps no series (of an earlier version, or whose number does not end in digits) counts nowhere: a series that its number begins with goes on only with a number that the person gives together with the series, after those of the series that are there, and by itself again from then on |
 | `Queue.lean` | For everything that can happen from an empty journal, with a stop of the program at any step: records stay as they were sealed; messages carry what was sealed, in order, at most 1000; none overtakes an older one, except after a message that the AEAT could not read; the pause is kept; what is settled stays settled; a record counts as held by the AEAT only if an answer, a look-up or a person said so |
 | `Sealed.lean` | The chain verifies at any moment; a request seals once; a number belongs to one invoice; no record follows an accepted cancellation; times do not go back |
 | `Installation.lean` | Every real record went in with a declaration for that version, an accepted test of it, and a yes to both. After a notice to leave that went out, nothing real after its year without a new yes |
@@ -25,7 +25,7 @@ The accepted test and the yes are safeguards of this program: no norm that we kn
 
 `agent/src/tests/model.rs` lets the real functions and the model take the same steps, and compares the whole state after each: records, statuses, the next message, notices, gates. The steps are random, with fixed seeds; each test also fails if a kind of case on its list never came up. The answers of the AEAT are made up from its schemas.
 
-To see whether these tests notice anything, `scripts/mutations.py` breaks the program in 29 ways, one at a time. On 29 December 2026 all 29 were noticed. At first two were not (`restart` and `settled`), and the steps that show them were added.
+To see whether these tests notice anything, `scripts/mutations.py` breaks the program in 31 ways, one at a time. On 29 December 2026 all 31 were noticed. At first two were not (`restart` and `settled`), and the steps that show them were added.
 
 | Change | What it breaks | Tests that fail |
 |---|---|---|
@@ -56,10 +56,12 @@ To see whether these tests notice anything, `scripts/mutations.py` breaks the pr
 | `restart` | a new yes forgets the notice of this year | 2 |
 | `next` | a number skips one | 2 |
 | `follow` | a number by hand need not follow | 2 |
-| `guess` | a number is given while an old invoice reads two ways | 1 |
-| `settled` | what a later invoice tells about an old one is passed over | 1 |
+| `guess` | a series goes on by itself after an old invoice that begins like it | 2 |
+| `alone` | after such an invoice a number is taken without its series | 2 |
+| `back` | after such an invoice a number may go back | 1 |
+| `settled` | a later invoice of the series does not settle it | 2 |
 
-The comparison also found a mistake in the program: if a person said what the AEAT holds while the program was asking the AEAT the same, the program settled the record a second time. It is corrected, with a test.
+The comparison also found a mistake in the program: if a person said what the AEAT holds while the program was asking the AEAT the same, the program settled the record a second time. It is corrected, with a test. A theorem found another: with an old invoice that keeps no series in the way, a person could give a number at or before the last one of the series (`B05` after `B5`). That is refused now, with a test.
 
 ## What none of this covers
 

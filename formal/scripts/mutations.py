@@ -48,9 +48,11 @@ MUTATIONS = [
     ("unsent", "a notice that never left closes the real service", LEAVE, "|(year, n)| **year < this && n.carried", "|(year, _)| **year < this"),
     ("restart", "a new yes forgets the notice of this year", JOURNAL, "self.notices.retain(|year, _| *year >= now);", "self.notices.retain(|year, _| *year > now);"),
     ("next", "a number skips one", SERIES, "char::from_digit(n.saturating_add(1), 10)", "char::from_digit(n.saturating_add(2), 10)"),
-    ("follow", "a number by hand need not follow", SERIES, "next.iter().all(|next| value(asked) != value(next))", "next.iter().all(|next| value(asked) < value(next))"),
-    ("guess", "a number is given while an old invoice reads two ways", SERIES, "= count.doubts.last()", "= count.doubts.last().filter(|d| d.number.is_empty())"),
-    ("settled", "what a later invoice tells about an old one is passed over", SERIES, "if followed.is_empty() { open } else { followed }", "if followed.len() < 9 { open } else { followed }"),
+    ("follow", "a number by hand need not follow", SERIES, "old.is_none() && value(asked) != value(&next)", "old.is_none() && value(asked) < value(&next)"),
+    ("guess", "a series goes on by itself after an old invoice that begins like it", SERIES, "if let Some(old) = unsettled(journal, &series) {", "if let Some(old) = unsettled(journal, &series).filter(|old| old.is_empty()) {"),
+    ("alone", "after such an invoice a number is taken without its series", SERIES, "old.filter(|_| !stated)", "old.filter(|old| !stated && old.is_empty())"),
+    ("back", "after such an invoice a number may go back", SERIES, "old.is_some() && value(asked) <= value(last)", "old.is_some() && value(asked) < value(last) && series.is_empty()"),
+    ("settled", "a later invoice of the series does not settle it", SERIES, "Some(own) if own == series => open = None,", "Some(own) if own == series && own.is_empty() => open = None,"),
 ]
 
 
