@@ -1141,43 +1141,50 @@ fn an_old_correction_takes_the_series_of_its_invoice() {
     assert_eq!(upcoming(&t.0, "B2026", "p2", NOW + 200), "B20260018");
 }
 
-/// Second review: the next number was given first and the doubt said afterwards; other years and series went unnoticed.
+/// Third review: whatever is read from the text of an old number is a guess («B10017» may be 17 of «B1»). None is made: a
+/// series that such a number begins with is numbered again once the person has said both the series and the number.
 #[test]
-fn an_old_invoice_that_reads_two_ways_is_asked_about_before_a_number_is_given() {
-    for (old, longer) in [("B20260017", "B2026"), ("B20250017", "B2025"), ("B1230017", "B123")] {
-        let t = Temp::new(&format!("two-ways-{old}"));
+fn a_series_that_an_old_invoice_may_be_of_is_asked_about_once() {
+    for (old, series, next, then) in [
+        ("B10017", "B", "B10018", "B10019"),
+        ("B10017", "B1", "B10018", "B10019"),
+        ("B20260017", "B2026", "B20260018", "B20260019"),
+        ("B1230017", "B", "B1230018", "B1230019"),
+        ("F-11999", "F-", "F-12000", "F-12001"),
+        ("F-20240", "F-", "F-20241", "F-20242"),
+    ] {
+        let t = Temp::new(&format!("unsettled-{old}-{series}"));
         made(&t.0, &ordered("a", Some("B"), None));
         issue(&t.0, old);
         as_before(&t.0);
-        for series in ["B", longer] {
-            let refused = try_issue(&t.0, &ordered("p", Some(series), None), NOW).unwrap_err();
-            assert_eq!(refused.code, "ambiguous_series", "{series}: {}", refused.message);
-            let said = [old, "«B»", &format!("«{longer}»"), "«number»"];
+        // Neither the next number nor a number alone: the series too.
+        for request in [ordered("p", Some(series), None), ordered("p", None, Some(next))] {
+            let refused = try_issue(&t.0, &request, NOW).unwrap_err();
+            assert_eq!(refused.code, "ambiguous_series", "{old} {series}: {}", refused.message);
+            let said = [old, "«series»", "«number»", "último número"];
             assert!(said.iter().all(|s| refused.message.contains(s)), "{}", refused.message);
         }
         assert_eq!(count(&t.0), 2);
-        // Said once, it is settled: the next number of «B» is the second, so the old one was of the other series.
-        assert_eq!(number(&t.0, &ordered("b", Some("B"), Some("B0002"))), "B0002");
-        assert_eq!(upcoming(&t.0, "B", "p1", NOW), "B0003");
-        assert_eq!(upcoming(&t.0, longer, "p2", NOW), format!("{longer}0018"));
+        assert_eq!(number(&t.0, &ordered("b", Some(series), Some(next))), next);
+        assert_eq!(upcoming(&t.0, series, "p", NOW), then);
+        // A series that no old number begins with is numbered as ever.
+        assert_eq!(upcoming(&t.0, "F2026-", "q", NOW), "F2026-0001");
     }
 }
 
 #[test]
-fn the_other_reading_of_an_old_number_can_be_chosen_too() {
-    let t = Temp::new("other-way");
+fn once_said_nothing_about_an_old_invoice_asks_again() {
+    let t = Temp::new("said-once");
     made(&t.0, &ordered("a", Some("B"), None));
-    issue(&t.0, "B20260017");
+    issue(&t.0, "B10017");
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
     as_before(&t.0);
-    let refused = try_issue(&t.0, &ordered("p", Some("B"), Some("B0005")), NOW).unwrap_err();
-    assert_eq!(refused.code, "not_next");
-    assert!(refused.message.contains("B0002") && refused.message.contains("B20260018"), "{}", refused.message);
-    assert_eq!(number(&t.0, &ordered("b", Some("B"), Some("B20260018"))), "B20260018");
-    assert_eq!(upcoming(&t.0, "B", "p1", NOW), "B20260019");
-    // An old number with one reading only is followed as before.
-    issue(&t.0, "Y-1017");
-    as_before(&t.0);
-    assert_eq!(upcoming(&t.0, "Y-", "p2", NOW), "Y-1018");
+    let used = try_issue(&t.0, &ordered("p", Some("B"), Some("B0001")), NOW).unwrap_err();
+    assert_eq!(used.code, "number_used", "{}", used.message);
+    assert_eq!(number(&t.0, &ordered("b", Some("B"), Some("B0002"))), "B0002");
+    // What is recorded later about the old invoice does not open the question again.
+    cancel(&t.0, "B10017", "c").unwrap();
+    assert_eq!(upcoming(&t.0, "B", "p", NOW), "B0003");
 }
 
 /// What `contracts/document.example.json` shows is what a program that draws the invoice itself is given.
