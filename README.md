@@ -1,13 +1,26 @@
-# verifactu
+# Don Verifactu
 
-Records Spanish invoices in **VERI\*FACTU** and sends them to the AEAT from the taxpayer's own computer, with their own certificate. One program, `verifactu`, for one taxpayer (autónomo or company) of mainland Spain or the Balearic Islands, driven by an accounting program or by an AI assistant.
+`verifactu` is a local Rust CLI for AI agents and accounting programs that use VERI\*FACTU. It turns [invoice JSON](contracts/seal.example.json) into a billing record, chained to the previous one, and the QR code to print on the invoice.
 
-> **Not ready for real invoices.** The producer's *declaración responsable* is a draft, and no record has been sent to the AEAT yet, not even to its test service. The program refuses the real service until both are done.
+> **For testing only.** No record has reached Spain’s tax agency (AEAT) yet, not even its test service. The program refuses the real service until the producer’s *declaración responsable* is complete and the test service has accepted a record from this version.
 
-- **Nothing in between.** It talks to two addresses of the AEAT and to nobody else.
-- **The certificate stays where it is.** The program keeps its path; the person types the password, which goes to the macOS Keychain. The assistant or program that calls it sees neither.
-- **A record is never lost or doubled.** Each one is on disk before it is acknowledged and is always sent as the same bytes.
-- **VERI\*FACTU only.** The other mode (local signature and event log) does not exist here.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
+  <img src="assets/hero-light.png" alt="verifactu seal takes test invoice data and returns the XML record and QR data for invoice 2026-0001">
+</picture>
+
+- **The caller numbers and prints the invoice.** `seal` saves the record on disk and makes no network call.
+- **`flush` sends pending records straight to the AEAT** with the taxpayer’s own certificate. It talks to nobody else.
+- **The caller never sees the certificate password.** The person types it, and it goes to the macOS Keychain. [SECURITY.md](SECURITY.md) lists what is protected and what is not.
+- **One installation serves one taxpayer:** an autónomo or a company in mainland Spain or the Balearic Islands. The Canary Islands, Ceuta and Melilla are not covered.
+
+[Kani](core/src/proofs.rs) proves four narrow properties: sums, 21% VAT, dates and tax ID parsing. Tests cover the rest. None of this shows that the program complies with the law: [CONFORMITY.md](CONFORMITY.md) lists each requirement and the gaps.
+
+## En español: una CLI local, todavía solo para pruebas
+
+Si desarrollas un programa de facturación o un agente de IA, puedes probar `verifactu` en tu equipo. Tu programa numera la factura y la imprime con el QR que devuelve la herramienta. Cada registro queda encadenado con el anterior.
+
+Aún no se ha enviado ningún registro a la AEAT, ni siquiera a su entorno de pruebas, y el programa rechaza el entorno real. Los requisitos y lo que falta están en [CONFORMITY.md](CONFORMITY.md).
 
 ## Use
 
