@@ -462,11 +462,9 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
 fn said_of(journal: &Journal, request: &input::SealRequest) -> Vec<String> {
     let mut said: Vec<String> = issue::doubts(&request.invoice).into_iter().map(str::to_owned).collect();
     let number = &request.invoice.number;
-    if let Ok(date) = verifactu_core::Date::parse("issueDate", &request.invoice.issue_date)
-        && !journal.entries.iter().any(|e| &e.record.number == number)
-    {
+    if !journal.entries.iter().any(|e| &e.record.number == number) {
         // A series that does not fit is refused by the sealing itself.
-        series::of_number(journal, request.series.as_deref(), number, date.year(), &mut said).map(drop).unwrap_or_default();
+        series::of_number(journal, request.series.as_deref(), number, &mut said).map(drop).unwrap_or_default();
     }
     said
 }
@@ -543,7 +541,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     if dir(home, Env::Production).join("journal.jsonl").exists()
         && let Err(e) = leave::admits(&open(home, Env::Production)?, unix()?)
     {
-        missing.push(format!("left: {}", e.message));
+        missing.push(format!("{}: {}", e.code, e.message));
     }
     let now = unix()?;
     let mut warnings: Vec<String> = certificate.as_ref().and_then(|c| c.warning(now)).into_iter().collect();
@@ -597,6 +595,12 @@ fn next_step(missing: &str) -> Value {
             "tras la renuncia a VERI*FACTU, abrir de nuevo el entorno real solo si la persona quiere volver (art. 17.1)",
             "verifactu go-live --accept",
         ),
+        "notice_unreadable" => (
+            "person",
+            "production",
+            "comprobar en la AEAT si tomó el aviso de renuncia y apartar el fichero leave.json, sin borrarlo",
+            "verifactu doctor",
+        ),
         _ => (
             "person",
             "production",
@@ -620,6 +624,7 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value
         let text = format!("desde la primera factura real, {COMMITMENT}. Repita con --accept");
         return Err(Fail::new(Class::Setup, "not_accepted", text));
     }
+    leave::readable(&open(home, Env::Production)?)?;
     let declared = config.declared.as_ref().map(|d| format!("{} (NIF {})", d.name, d.nif)).unwrap_or_default();
     let issuer = &config.issuer;
     let question = format!(

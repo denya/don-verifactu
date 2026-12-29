@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -82,6 +82,15 @@ pub(crate) enum Event {
     /// The person has opened the real service again: the notices of past years are done with.
     Resumed {
         at: i64,
+    },
+    /// The notice that an earlier version of this program kept in «leave.json», taken in once, with what the events before
+    /// this one tell about it.
+    LeaveFile {
+        year: i64,
+        accepted_at: i64,
+        /// Whether a message gave it, and whether the AEAT accepted a record of one.
+        carried: bool,
+        confirmed: bool,
     },
     Failed {
         at: i64,
@@ -189,6 +198,12 @@ pub(crate) struct Journal {
     pub(crate) notices: BTreeMap<i64, Notice>,
     /// The year that the last message gave: its answer counts for that one only.
     carrying: Option<i64>,
+    /// When each message left, and whether the AEAT accepted a record of it.
+    pub(crate) messages: Vec<(i64, bool)>,
+    /// The notice of an earlier version has been taken in: its file says nothing more.
+    pub(crate) notice_taken_in: bool,
+    /// A notice of an earlier version that cannot be understood.
+    pub(crate) unreadable_notice: Option<PathBuf>,
 }
 
 /// Records that one message may carry (art. 16.2 of Orden HAC/1177/2024).
@@ -233,6 +248,9 @@ impl Journal {
             refused: None,
             notices: BTreeMap::new(),
             carrying: None,
+            messages: Vec::new(),
+            notice_taken_in: false,
+            unreadable_notice: None,
         };
         for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
             let place = n.saturating_add(1);
@@ -249,6 +267,7 @@ impl Journal {
             journal.last_line = sha256(json);
             journal.apply(stored.event)?;
         }
+        crate::leave::take_in(&mut journal, dir)?;
         Ok(journal)
     }
 
@@ -273,6 +292,7 @@ impl Journal {
             }
             Event::Sending { at, records, leaving, .. } => {
                 self.last_sent = Some(at);
+                self.messages.push((at, false));
                 self.carrying = leaving;
                 if let Some(year) = leaving {
                     self.notice(year, at).carried = true;
@@ -308,6 +328,12 @@ impl Journal {
             Event::Leaving { at, year } => {
                 self.notice(year, at);
             }
+            Event::LeaveFile { year, accepted_at, carried, confirmed } => {
+                let notice = self.notice(year, accepted_at);
+                notice.carried |= carried;
+                notice.confirmed |= confirmed;
+                self.notice_taken_in = true;
+            }
             Event::Resumed { at } => {
                 let now = Stamp::new(at).date().year();
                 self.notices.retain(|year, _| *year >= now);
@@ -317,16 +343,20 @@ impl Journal {
                 self.take(result)?;
                 self.entry(seq)?.stated = true;
             }
-            Event::Answered { at, wait_seconds, csv, results, .. } => {
+            Event::Answered { wait_seconds, csv, results, .. } => {
                 self.wait_seconds = wait_seconds;
                 self.batch = MAX_RECORDS;
                 self.set_aside = 0;
                 self.refused = None;
                 let accepted = |r: &RecordResult| matches!(r.status, Status::Accepted | Status::AcceptedWithErrors);
-                if let Some(year) = self.carrying
-                    && results.iter().any(accepted)
-                {
-                    self.notice(year, at).confirmed = true;
+                if results.iter().any(accepted) {
+                    if let Some(message) = self.messages.last_mut() {
+                        message.1 = true;
+                    }
+                    // A notice that a new go-live has done with stays done with, however late its answer is taken in.
+                    if let Some(notice) = self.carrying.and_then(|year| self.notices.get_mut(&year)) {
+                        notice.confirmed = true;
+                    }
                 }
                 for result in results {
                     // The receipt of a message is that of the records that it brought in.
