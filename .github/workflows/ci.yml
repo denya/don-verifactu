@@ -29,7 +29,8 @@ jobs:
         run: choco install -y poppler xsltproc
       - run: rustup toolchain install 1.89 --profile minimal -c clippy && rustup default 1.89
       - run: cargo clippy --locked --all-targets
-      - run: cargo test --locked
+      # Every test target, so that one run shows all that fails on a system that cannot be had here.
+      - run: cargo test --locked --no-fail-fast
   proofs:
     runs-on: ubuntu-latest
     steps:

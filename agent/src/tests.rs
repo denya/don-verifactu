@@ -750,8 +750,9 @@ fn make_certificate(dir: &Path, password: &str) {
     };
     let subject = "/CN=PRUEBA/serialNumber=IDCES-89890001K";
     run(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", subject, "-keyout", "k", "-out", "c"]);
-    let pass = format!("pass:{password}");
-    run(&["pkcs12", "-export", "-inkey", "k", "-in", "c", "-out", "me.p12", "-passout", &pass]);
+    // In a file, not an argument: on Windows `openssl` reads its arguments in the local code page.
+    fs::write(dir.join("pw"), password).unwrap();
+    run(&["pkcs12", "-export", "-inkey", "k", "-in", "c", "-out", "me.p12", "-passout", "file:pw"]);
 }
 
 #[test]
