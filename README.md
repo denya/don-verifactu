@@ -1,6 +1,6 @@
-# Factotum for VERI\*FACTU
+# Don Verifactu
 
-`verifactu` is a local Rust CLI for AI agents and accounting programs. It turns [invoice JSON](contracts/seal.example.json) into a VERI\*FACTU record, chained to the previous one, and the QR code to print on the invoice.
+`verifactu` is a local Rust CLI for AI agents and accounting programs that use VERI\*FACTU. It turns [invoice JSON](contracts/seal.example.json) into a billing record, chained to the previous one, and the QR code to print on the invoice.
 
 > **For testing only.** No record has reached Spain’s tax agency (AEAT) yet, not even its test service. The program refuses the real service until the producer’s *declaración responsable* is complete and the test service has accepted a record from this version.
 

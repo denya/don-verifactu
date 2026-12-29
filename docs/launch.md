@@ -1,10 +1,10 @@
 # Launch drafts
 
-Nothing here is published. The name is a working title: see the [README](../README.md). For the artwork, edit `NAME` in [render.py](../assets/render.py) and run `python3 assets/render.py` with librsvg, Inter and Menlo installed. Use [social-preview](../assets/social-preview.png) for GitHub, [og](../assets/og.png) for link cards and [square](../assets/square.png) for feeds. The QR icon carries no data.
+Nothing here is published. [Don Verifactu](../README.md) keeps the command name `verifactu`. The links below assume the repository has been renamed at release. For the artwork, edit `NAME` in [render.py](../assets/render.py) and run `python3 assets/render.py` with librsvg and Python fontTools installed. [Inter and Space Mono subsets](../assets/fonts/OFL.txt) are included. Use [social-preview](../assets/social-preview.png) for GitHub, [og](../assets/og.png) for link cards and [square](../assets/square.png) for feeds. The QR icon carries no data.
 
 ## GitHub description
 
-Verifactu (VERI*FACTU) for AI agents and accounting software: a local Rust CLI. Invoice JSON in, chained record and QR code out. Test only: nothing sent to the AEAT yet.
+Don Verifactu (VERI*FACTU) for AI agents and accounting software: a local Rust CLI. Invoice JSON in, chained record and QR code out. Test only: nothing sent to the AEAT yet.
 
 The plain word `Verifactu` must stay in the description. The repository is found by it even if the name changes.
 
@@ -18,7 +18,7 @@ Add `agent-skills` when the agent skill is merged.
 
 - Lead with `verifactu cli`, `verifactu rust` and `verifactu ai agent`. On 29 December 2026 GitHub listed 439 repositories for `verifactu`: 7 with `cli` and 6 in Rust. These are repository counts. Search volume is unknown.
 - The crate name `verifactu` on crates.io belongs to another project, [curriedsoftware/verifactu](https://github.com/curriedsoftware/verifactu), a Rust library for the same system. Publishing this program as a crate needs a different name.
-- Use `VERI*FACTU` in the heading. Keep `verifactu` for the command.
+- Use `Don Verifactu` in the heading and `VERI*FACTU` in the first sentence. Keep `verifactu` for the command.
 - Do not call this *factura electrónica*. That is a different obligation (Facturae, Ley Crea y Crece). For Spanish searches like `AEAT` and `autónomo`, say who numbers the invoice and who prepares the record. Link to the [sample input](../contracts/seal.example.json) and the [requirements and gaps](../CONFORMITY.md).
 - After a usable release, consider [Awesome Rust](https://github.com/rust-unofficial/awesome-rust) and [Awesome CLI Apps](https://github.com/agarrharr/awesome-cli-apps). Check their inclusion criteria first.
 
@@ -34,7 +34,7 @@ I did not want my AI agent to fill in a web form for every Spanish invoice. So I
 
 Test only. Nothing has been sent to the AEAT yet.
 
-https://github.com/denya/verifactu
+https://github.com/denya/don-verifactu
 
 ## LinkedIn · Borrador en español
 
@@ -45,7 +45,7 @@ Tu programa le pasa los datos de la factura en JSON. La herramienta guarda el re
 Es solo para pruebas. Aún no he enviado ningún registro a la AEAT, ni siquiera a su entorno de pruebas, y la declaración responsable sigue en borrador.
 
 El código es abierto:
-https://github.com/denya/verifactu
+https://github.com/denya/don-verifactu
 
 ## Telegram · Черновик на русском
 
@@ -56,13 +56,13 @@ https://github.com/denya/verifactu
 Пока только для тестов: в AEAT я ещё ничего не отправлял, даже на тестовый сервер. Суммы, НДС 21% и даты проверяет Kani, инструмент формальной проверки кода на Rust. Соответствие закону он не доказывает.
 
 Код открыт:
-https://github.com/denya/verifactu
+https://github.com/denya/don-verifactu
 
 ## After `verifactu issue` is merged
 
 Not checked against that code: the branch had no commits when this was written. Check each claim before use.
 
 - Image headline: `Invoice JSON in` / `PDF with QR out`. Terminal line: `$ verifactu issue`.
-- GitHub description: Verifactu (VERI*FACTU) for AI agents: a local Rust CLI. Short JSON in, numbered invoice PDF with the QR code out. Test only: nothing sent to the AEAT yet.
+- GitHub description: Don Verifactu (VERI*FACTU) for AI agents: a local Rust CLI. Short JSON in, numbered invoice PDF with the QR code out. Test only: nothing sent to the AEAT yet.
 - README first sentence: `verifactu` is a local Rust CLI for AI agents. It turns short invoice JSON into a numbered invoice PDF with the VERI\*FACTU QR code, and keeps the chained record.
 - Posts: replace “a chained XML record and the QR code come back” with “a numbered invoice PDF with the QR code comes back”. Keep the test-only line until the AEAT’s test service has accepted a record.

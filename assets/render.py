@@ -1,22 +1,41 @@
-"""Run python3 assets/render.py with librsvg, Inter and Menlo installed."""
+"""Run python3 assets/render.py with librsvg and fontTools installed."""
 from pathlib import Path
 from subprocess import run
-from xml.sax.saxutils import escape
 
-NAME = "Factotum"
-FOOT = "github.com/denya/verifactu · test only"
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.ttLib import TTFont
+
+NAME = "Don Verifactu"
+FOOT = "github.com/denya/don-verifactu · test only"
 HERE = Path(__file__).resolve().parent
 MARK = (HERE / "emblem.svg").read_text().split(">", 1)[1].split("</svg>")[0]
 
 
-def label(x, y, value, size, color, weight=500, tracking=0, font="Inter"):
-    return (f'<text x="{x}" y="{y}" xml:space="preserve" font-family="{font}" font-size="{size}" '
-            f'font-weight="{weight}" letter-spacing="{tracking}" fill="{color}">'
-            f'{escape(value)}</text>')
+INTER = TTFont(HERE / "fonts/Inter.ttf")
+MONO = TTFont(HERE / "fonts/SpaceMono.ttf")
+
+
+def label(x, y, value, size, color, weight=500, tracking=0, font=INTER, suffix_color=None):
+    # Draw bundled glyphs directly so the host cannot substitute a system font.
+    scale = size / font["head"].unitsPerEm
+    glyphs = font.getGlyphSet(location={"wght": weight} if font is INTER else None)
+    cmap = font.getBestCmap()
+    parts = []
+    for char in value:
+        glyph = glyphs[cmap[ord(char)]]
+        pen = SVGPathPen(glyphs)
+        glyph.draw(pen)
+        if char != " ":
+            parts.append(f'<path transform="translate({x} {y}) scale({scale} {-scale})" '
+                         f'fill="{color}" d="{pen.getCommands()}"/>')
+        x += glyph.width * scale + (size * 0.05 if char == " " and font is INTER else tracking)
+    if suffix_color:
+        parts.append(label(x + 8, y, "for AI agents", size, suffix_color, 500, tracking))
+    return "".join(parts)
 
 
 def mono(x, y, value, size=18, color="#bdbfbe"):
-    return label(x, y, value, size, color, 400, 0, "Menlo, monospace")
+    return label(x, y, value, size, color, font=MONO)
 
 
 # An icon with three corners only. No encoded data.
@@ -37,7 +56,7 @@ PANEL = f"""
   {label(24, 40, 'Factura 2026-0001', 21, '#222523', 650, -0.6)}
   {mono(24, 68, '29/12/2026', 15, '#525954')}
   <path d="M24 86H239" stroke="#c7ccc7"/>
-  {label(24, 128, '1.210,00 €', 34, '#181818', 700, -1.6)}
+  {label(24, 128, '1.210,00 €', 34, '#181818', 700, -0.5)}
   <g transform="translate(281 35)" fill="none" stroke="#21312b" stroke-width="7">
     <path d="M4 4h27v27H4zM51 4h27v27H51zM4 51h27v27H4z"/>
     <path d="M51 48v15h13v15m0-30h17M48 78h7m23-18v21"/>
@@ -50,14 +69,12 @@ PANEL = f"""
 def render(file, width, height, light=False):
     square = width == height
     bg, ink, grey = ("#fafafa", "#181818", "#545454") if light else ("#181818", "#ededed", "#a6a6a6")
-    title = (f'<text x="52" y="29" font-family="Inter" font-size="27" letter-spacing="-1" '
-             f'font-weight="700" fill="{ink}">{escape(NAME)}'
-             f'<tspan dx="7" fill="{grey}" font-weight="500">for VERI*FACTU</tspan></text>')
+    title = label(52, 29, NAME, 27, ink, 700, -0.8, suffix_color=grey)
     left = f"""
     <g transform="scale(.6)">{MARK}</g>
     {title}
-    {label(0, 149, 'Invoice JSON in', 68, ink, 750, -3.7)}
-    {label(0, 224, 'Record + QR out', 68, ink, 750, -3.7)}
+    {label(0, 149, 'Invoice JSON in', 68, ink, 750, -2)}
+    {label(0, 224, 'Record + QR out', 68, ink, 750, -2)}
     {label(2, 302, 'A local Rust CLI for AI agents', 27, grey, 500, -0.8)}
     {label(2, 338, 'and accounting software', 27, grey, 500, -0.8)}
     """
