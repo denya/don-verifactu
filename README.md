@@ -1,13 +1,21 @@
-# verifactu
+# Factotum for VERI\*FACTU
 
-Records Spanish invoices in **VERI\*FACTU** and sends them to the AEAT from the taxpayer's own computer, with their own certificate. One program, `verifactu`, for one taxpayer (autónomo or company) of mainland Spain or the Balearic Islands, driven by an accounting program or by an AI assistant.
+`verifactu` is a local Rust CLI that turns [invoice JSON](contracts/seal.example.json) into a linked VERI\*FACTU record and a QR code for the invoice.
 
-> **Not ready for real invoices.** The producer's *declaración responsable* is a draft, and no record has been sent to the AEAT yet, not even to its test service. The program refuses the real service until both are done.
+> **For testing only.** No record has been sent to Spain’s tax agency (AEAT), even in its test environment. Production is locked while the producer’s *declaración responsable* is a draft and the first accepted test is still pending.
 
-- **Nothing in between.** It talks to two addresses of the AEAT and to nobody else.
-- **The certificate stays where it is.** The program keeps its path; the person types the password, which goes to the macOS Keychain. The assistant or program that calls it sees neither.
-- **A record is never lost or doubled.** Each one is on disk before it is acknowledged and is always sent as the same bytes.
-- **VERI\*FACTU only.** The other mode (local signature and event log) does not exist here.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
+  <img src="assets/hero-light.png" alt="verifactu seal takes test invoice data and returns the XML record and QR data for invoice 2026-0001">
+</picture>
+
+An AI agent or accounting program supplies the invoice number and prints the document. `seal` saves the record locally without a network call. A separate command, `flush`, handles submission directly to the AEAT with the taxpayer’s own [certificate](SECURITY.md). Each installation serves one autónomo or company in mainland Spain or the Balearic Islands.
+
+**Kani today, Lean in progress.** [Kani checks](core/src/proofs.rs) cover specific properties of sums, 21% VAT, dates and tax ID parsing. Legal compliance is a separate question. See the [requirements and gaps](CONFORMITY.md).
+
+## VERI\*FACTU para autónomos y empresas
+
+Si desarrollas un programa de facturación o un agente de IA, puedes probar `verifactu` en tu equipo. Tu programa numera la factura y la imprime con el QR que devuelve la herramienta. Cada registro queda enlazado con el anterior. Aún no se ha enviado ningún registro a la AEAT, ni siquiera en pruebas. El entorno de producción sigue bloqueado.
 
 ## Use
 
