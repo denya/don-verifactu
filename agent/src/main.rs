@@ -4,6 +4,7 @@
 mod answer;
 mod cert;
 mod config;
+mod declaration;
 mod fail;
 mod input;
 mod issue;
@@ -25,7 +26,8 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use config::{Config, Issuer, Producer};
+use config::{Config, Issuer};
+use declaration::{Release, Signer};
 use fail::{Class, Fail};
 use input::Env;
 use issue::{Document, IssueRequest};
@@ -50,6 +52,8 @@ verifactu <mandato>
   state            lee {\"requestId\",\"environment\",\"held\"}: lo que la persona ha visto en la AEAT de un registro en «needs_review»
   status <test|production>           estado de los registros
   verify <test|production>           recalcula la cadena completa
+  declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"contact\"} del productor y muestra la declaración responsable;
+                   --accept la firma: solo tras el sí de la persona, nunca del asistente por su cuenta
   go-live --accept                   abre el entorno real; compromete hasta el 31 de diciembre
   declaration      declaración responsable de esta versión
 ";
@@ -150,7 +154,7 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     }
     let now = now()?;
     let installation = format!("{}-{:09}", now.as_secs(), now.subsec_nanos());
-    let config = Config { issuer: Issuer { nif, name }, installation, certificate: None, live: None };
+    let config = Config { issuer: Issuer { nif, name }, installation, certificate: None, live: None, declared: None };
     config.save(home)?;
     if let Some(address) = &address {
         config::save_address(home, address)?;
@@ -383,7 +387,7 @@ fn info(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer,
-        "live": config.is_live()?, "wentLive": config.live, "certificateChosen": config.certificate.is_some(),
+        "live": config.is_live(), "wentLive": config.live, "certificateChosen": config.certificate.is_some(),
     }))
 }
 
@@ -421,6 +425,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer, "certificate": certificate,
         "aeatReachable": clock.is_ok(), "clockAheadSeconds": clock.ok().flatten(), "live": config.live,
+        "declaration": config.declared.as_ref().map(|d| json!({ "producer": d.name, "source": d.source })),
         "ready": { "test": test, "production": test && missing.is_empty() }, "missing": missing, "steps": steps,
     }))
 }
@@ -454,10 +459,12 @@ fn next_step(missing: &str) -> Value {
             "verifactu go-live --accept",
         ),
         _ => (
-            "producer",
+            "person",
             "production",
-            "quien produce el programa completa y firma declarations/producer.json y compila esa versión; el usuario no puede",
-            "cargo install --locked --path agent",
+            "firmar como productor la declaración responsable de esta versión: el mandato muestra el texto y lo que implica, \
+             y solo tras su sí se repite con --accept. Si solo instala una versión publicada sin modificarla, las preguntas \
+             frecuentes de la AEAT no resuelven si le corresponde: lo decide la persona",
+            "verifactu declare < productor.json",
         ),
     };
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
@@ -465,7 +472,10 @@ fn next_step(missing: &str) -> Value {
 
 /// What stands between this installation and the real service.
 fn go_live_blockers(home: &Path, config: &Config) -> Result<Vec<String>, Fail> {
-    let mut missing: Vec<String> = Producer::load()?.missing().into_iter().map(|f| format!("declaration.{f}")).collect();
+    let mut missing = Vec::new();
+    if config.declared.is_none() {
+        missing.push("declaration: nadie ha firmado la declaración responsable de esta versión".to_owned());
+    }
     let tests = open(home, Env::Test)?;
     let version = format!("<sf:Version>{}</sf:Version>", env!("CARGO_PKG_VERSION"));
     // The word of a person is not a test.
@@ -491,6 +501,24 @@ fn go_live(home: &Path, accepted: bool) -> Result<Value, Fail> {
     config.live = Some(env!("CARGO_PKG_VERSION").to_owned());
     config.save(home)?;
     Ok(json!({ "live": config.live }))
+}
+
+/// The declaration that counts here, or a draft that says that it is one.
+fn declaration_of(home: &Path) -> Result<Value, Fail> {
+    Ok(match declaration::current(home)? {
+        Some(d) => json!({ "valid": true, "missing": [], "source": d.source, "text": d.text }),
+        None => json!({ "valid": false, "missing": Release::load()?.missing(), "text": declaration::draft()? }),
+    })
+}
+
+/// Shows the declaration that these data would make; keeps it only with the person's yes.
+fn declare(home: &Path, accepted: bool) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let signer: Signer = read_input()?;
+    let now = unix()?;
+    let text = signer.text(now)?;
+    let file = accepted.then(|| declaration::sign(home, signer, now)).transpose()?;
+    Ok(json!({ "accepted": accepted, "file": file, "warnings": declaration::WARNINGS, "text": text }))
 }
 
 fn run(args: &[&str]) -> Result<Value, Fail> {
@@ -543,10 +571,9 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         }
         ["go-live"] => go_live(&home, false),
         ["go-live", "--accept"] => go_live(&home, true),
-        ["declaration"] => {
-            let producer = Producer::load()?;
-            Ok(json!({ "valid": producer.missing().is_empty(), "missing": producer.missing(), "text": producer.text() }))
-        }
+        ["declare"] => declare(&home, false),
+        ["declare", "--accept"] => declare(&home, true),
+        ["declaration"] => declaration_of(&home),
         _ => Err(Fail::new(Class::InvalidInput, "command", HELP)),
     }
 }

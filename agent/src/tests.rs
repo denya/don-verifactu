@@ -17,13 +17,15 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 use crate::answer::read;
-use crate::config::{Config, Issuer, Producer};
+use crate::config::{Config, Issuer};
+use crate::declaration::{self, Signer};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Entry, Journal, Status};
 use crate::send::{Transport, Turn, http_date, message, question, settle, turn};
 use crate::{cert, go_live_blockers, seal};
 
+mod declare;
 mod issue;
 
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
@@ -50,6 +52,7 @@ fn config() -> Config {
         installation: "1".into(),
         certificate: None,
         live: None,
+        declared: None,
     }
 }
 
@@ -593,8 +596,10 @@ fn each_version_opens_the_real_service_anew() {
     assert_eq!(live("0.0.1").admits(Env::Production).unwrap_err().code, "not_live");
     assert!(live("0.0.1").admits(Env::Test).is_ok());
     // This version also needs the producer's signature.
-    let signed = Producer::load().unwrap().missing().is_empty();
-    assert_eq!(live(env!("CARGO_PKG_VERSION")).admits(Env::Production).is_ok(), signed);
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(live(version).admits(Env::Production).unwrap_err().code, "not_live");
+    let declared = declaration::signed_release().or_local(Path::new("/nonexistent")).unwrap();
+    assert!(Config { declared, ..live(version) }.admits(Env::Production).is_ok());
 }
 
 #[test]

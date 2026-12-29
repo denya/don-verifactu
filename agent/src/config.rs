@@ -1,4 +1,4 @@
-//! Settings of this installation and the producer's declaration.
+//! Settings of this installation.
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use verifactu_core::{Nif, Software, Text};
 
+use crate::declaration::{self, Declaration, Release};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 
@@ -30,7 +31,7 @@ pub(crate) fn save_address(home: &Path, address: &str) -> Result<(), Fail> {
 }
 
 /// Replaces a file of the installation: it is there whole or as it was.
-fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
+pub(crate) fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
     let next = home.join(format!("{name}.new"));
     let mut file = File::create(&next)?;
     file.write_all(bytes)?;
@@ -39,9 +40,6 @@ fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
     File::open(home)?.sync_all()?;
     Ok(())
 }
-
-const PRODUCER: &str = include_str!("../../declarations/producer.json");
-const TEMPLATE: &str = include_str!("../../declarations/template.txt");
 
 /// The taxpayer whose invoices this installation records.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -61,12 +59,15 @@ pub(crate) struct Config {
     pub(crate) certificate: Option<PathBuf>,
     /// Version of this program with which the person accepted to go live.
     pub(crate) live: Option<String>,
+    /// The producer's declaration for this version, if somebody has signed one. It is not part of `config.json`.
+    #[serde(skip)]
+    pub(crate) declared: Option<Declaration>,
 }
 
 impl Config {
     pub(crate) fn load(home: &Path) -> Result<Self, Fail> {
         match fs::read(home.join("config.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => Ok(Self { declared: declaration::current(home)?, ..serde_json::from_slice(&bytes)? }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(Fail::new(Class::Setup, "not_set_up", "ejecute primero «verifactu setup»"))
             }
@@ -82,14 +83,14 @@ impl Config {
         write(home, "config.json", &serde_json::to_vec_pretty(self)?)
     }
 
-    /// Whether the person accepted to go live with this very version, and the producer signed for it.
-    pub(crate) fn is_live(&self) -> Result<bool, Fail> {
-        Ok(self.live.as_deref() == Some(env!("CARGO_PKG_VERSION")) && Producer::load()?.missing().is_empty())
+    /// Whether the person accepted to go live with this very version, and its producer's declaration is signed.
+    pub(crate) fn is_live(&self) -> bool {
+        self.live.as_deref() == Some(env!("CARGO_PKG_VERSION")) && self.declared.is_some()
     }
 
     /// Lets a new record through to the real service, or not. Tests are always open.
     pub(crate) fn admits(&self, env: Env) -> Result<(), Fail> {
-        if env == Env::Test || self.is_live()? {
+        if env == Env::Test || self.is_live() {
             Ok(())
         } else {
             Err(Fail::new(Class::Setup, "not_live", "el entorno real está cerrado: vea «verifactu doctor»"))
@@ -98,17 +99,14 @@ impl Config {
 
     /// The block that identifies this system in every record.
     pub(crate) fn software(&self, env: Env) -> Result<Software, Fail> {
-        let p = Producer::load()?;
-        // The AEAT's test service needs some existing tax id. Until the producer has one, its tests use the taxpayer's.
-        let (name, nif) = match (&p.nif, env) {
-            (Some(nif), _) => (p.name.as_str(), nif.as_str()),
+        let release = Release::load()?;
+        let (system, id) = release.system();
+        // The AEAT's test service needs some existing tax id. Until somebody has signed, its tests use the taxpayer's.
+        let (name, nif) = match (&self.declared, env) {
+            (Some(declared), _) => (declared.name.as_str(), declared.nif.as_str()),
             (None, Env::Test) => (self.issuer.name.as_str(), self.issuer.nif.as_str()),
             (None, Env::Production) => {
-                return Err(Fail::new(
-                    Class::Setup,
-                    "producer_incomplete",
-                    "la declaración responsable no tiene el NIF del productor",
-                ));
+                return Err(Fail::new(Class::Setup, "producer_incomplete", "nadie ha firmado la declaración responsable"));
             }
         };
         let suffix = match env {
@@ -118,61 +116,10 @@ impl Config {
         Ok(Software {
             producer: Text::new("producer", name)?,
             producer_nif: Nif::new(nif)?,
-            name: Text::new("system", &p.system)?,
-            id: Text::new("systemId", &p.id)?,
+            name: Text::new("system", system)?,
+            id: Text::new("systemId", id)?,
             version: Text::new("version", env!("CARGO_PKG_VERSION"))?,
             installation: Text::new("installation", &format!("{}-{suffix}", self.installation))?,
         })
-    }
-}
-
-/// `declarations/producer.json`, compiled into the program: each release carries its own declaration.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Producer {
-    #[serde(rename = "producer")]
-    name: String,
-    nif: Option<String>,
-    address: Option<String>,
-    contact: Option<String>,
-    system: String,
-    id: String,
-    signed_on: Option<String>,
-    signed_version: Option<String>,
-    place: Option<String>,
-}
-
-impl Producer {
-    pub(crate) fn load() -> Result<Self, Fail> {
-        Ok(serde_json::from_str(PRODUCER)?)
-    }
-
-    /// What art. 15.1 of Orden HAC/1177/2024 asks for and is not there yet.
-    pub(crate) fn missing(&self) -> Vec<&'static str> {
-        [("nif", &self.nif), ("address", &self.address), ("signedOn", &self.signed_on), ("place", &self.place)]
-            .into_iter()
-            .filter_map(|(name, value)| value.as_deref().is_none_or(|v| v.trim().is_empty()).then_some(name))
-            .chain((self.signed_version.as_deref() != Some(env!("CARGO_PKG_VERSION"))).then_some("signedVersion"))
-            .collect()
-    }
-
-    /// The declaration, or a draft that says that it is one.
-    pub(crate) fn text(&self) -> String {
-        let or = |v: &Option<String>| v.clone().unwrap_or_else(|| "[PENDIENTE]".to_owned());
-        let body = [
-            ("{system}", self.system.clone()),
-            ("{id}", self.id.clone()),
-            ("{version}", env!("CARGO_PKG_VERSION").to_owned()),
-            ("{producer}", self.name.clone()),
-            ("{nif}", or(&self.nif)),
-            ("{address}", or(&self.address)),
-            ("{contact}", self.contact.clone().unwrap_or_else(|| "Ninguna".to_owned())),
-            ("{signedOn}", or(&self.signed_on)),
-            ("{place}", or(&self.place)),
-            ("{repository}", env!("CARGO_PKG_REPOSITORY").to_owned()),
-        ]
-        .into_iter()
-        .fold(TEMPLATE.to_owned(), |text, (key, value)| text.replace(key, &value));
-        if self.missing().is_empty() { body } else { format!("BORRADOR SIN VALIDEZ: faltan datos del productor\n\n{body}") }
     }
 }
