@@ -1,6 +1,7 @@
 //! Who signs the declaración responsable, and what the signature changes. All data is made up.
 use super::*;
 use crate::declaration::{Source, WARNINGS, current, draft, sign};
+use crate::issue::{IssueRequest, issue as run};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -117,4 +118,50 @@ fn the_declaration_names_every_component_that_the_program_is_made_of() {
             assert!(text.contains(name), "«{name}» falta en declarations/template.txt");
         }
     }
+}
+
+/// The order of the skill (`skills/verifactu/SKILL.md`), with the AEAT played by a pretend one.
+#[test]
+fn from_the_signature_to_a_cancelled_real_invoice() {
+    let t = Temp::new("flow");
+    config().save(&t.0).unwrap();
+    let address = Some("Calle de la Prueba 1, 08001 Barcelona");
+    let dir = |environment: &str| t.0.join(environment);
+    let make = |environment: &str, id: &str, corrects: Option<&str>| {
+        let mut request = json!({
+            "requestId": id, "environment": environment,
+            "customer": { "name": "CLIENTE", "nif": "A28015865", "address": "Calle 2, 28013 Madrid" },
+            "lines": [{ "description": "Consultoría", "unitPriceCents": 10_000, "rateBps": 2100 }],
+        });
+        if let Some(number) = corrects {
+            request["corrects"] = json!({ "number": number, "reason": "R1", "explanation": "Descuento" });
+            request["lines"][0]["unitPriceCents"] = (-1000).into();
+        }
+        let config = Config::load(&t.0)?;
+        let request: IssueRequest = serde_json::from_value(request)?;
+        run(&mut Journal::open(&dir(environment))?, &config, address, &request, NOW)
+    };
+    let why = |accepted| crate::go_live(&t.0, accepted).unwrap_err();
+
+    assert_eq!(make("production", "a", None).unwrap_err().code, "not_live");
+    assert!(why(true).message.contains("declaration:") && why(true).message.contains("test:"));
+    sign(&t.0, signer(person()), NOW).unwrap();
+    make("test", "rehearsal", None).unwrap();
+    send(&dir("test"), &Pretend::says(OK), NOW).unwrap();
+    assert_eq!(why(false).code, "not_accepted");
+    crate::go_live(&t.0, true).unwrap();
+
+    let number = make("production", "a", None).unwrap().record.number;
+    assert_eq!(number, "F2026-0001");
+    assert_eq!(make("production", "b", Some(&number)).unwrap().record.number, "R2026-0001");
+    let aeat = Pretend::says(OK);
+    // A cancellation waits until the AEAT has answered about the invoice.
+    send(&dir("production"), &aeat, NOW).unwrap();
+    let request = json!({ "requestId": "c", "environment": "production", "number": number, "issueDate": "2026-12-29" });
+    let config = Config::load(&t.0).unwrap();
+    seal::cancel(&mut Journal::open(&dir("production")).unwrap(), &config, serde_json::from_value(request).unwrap(), NOW)
+        .unwrap();
+    send(&dir("production"), &aeat, NOW + 100).unwrap();
+    let journal = Journal::open(&dir("production")).unwrap();
+    assert!(journal.entries.iter().all(|e| e.status == Status::Accepted), "{:?}", aeat.seen);
 }
