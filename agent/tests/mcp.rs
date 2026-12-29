@@ -481,3 +481,33 @@ fn connect_says_what_the_assistant_will_be_able_to_read() {
         assert!(["producción", "NIF", "importes", "proveedor"].iter().all(|w| access.contains(w)), "{client}: {answer}");
     }
 }
+
+#[test]
+fn an_assistant_dresses_the_invoice_or_draws_it_itself() {
+    let home = Home::new("look");
+    let mut own = order("b", "test");
+    own["pdf"] = json!(false);
+    let answers = home.tools(
+        "no",
+        &[
+            ("setup", issuer()),
+            ("set_style", json!({ "iban": "ES82 0000 0000 0000 0000 0000", "accent": "#1a237e" })),
+            ("preview_invoice", order("a", "test")),
+            ("issue_invoice", order("a", "test")),
+            ("issue_invoice", own),
+        ],
+    );
+    assert!(answers.iter().all(|a| a["ok"] == true), "{answers:?}");
+    assert_eq!(answers[2]["result"]["payment"]["lines"][0], "IBAN  ES82 0000 0000 0000 0000 0000");
+    let (ours, theirs) = (&answers[3]["result"], &answers[4]["result"]);
+    assert_eq!(theirs["file"], Value::Null);
+    assert_eq!(theirs["document"]["accent"], "#1a237e");
+    // Our own PDF stands for one drawn elsewhere: it is right for its invoice and not for the other.
+    let check = |number: &Value| ("check_pdf", json!({ "environment": "test", "number": number, "file": ours["file"] }));
+    let checked = home.tools("no", &[check(&ours["number"]), check(&theirs["number"])]);
+    assert_eq!(checked[0]["result"]["verdict"], "ok", "{}", checked[0]);
+    assert_eq!(checked[1]["result"]["verdict"], "differs", "{}", checked[1]);
+    let lines = [request(1, "resources/list", &json!({}))];
+    let listed = serve(home.program(&["mcp"], "no"), &lines);
+    assert_eq!(listed[0]["result"]["resources"].as_array().unwrap().len(), 1);
+}

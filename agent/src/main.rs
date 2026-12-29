@@ -390,6 +390,8 @@ fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Val
         let mut told = printed(&document);
         if let Value::Object(told) = &mut told {
             told.insert("valid".to_owned(), json!(true));
+            // Where the money is asked to go is part of what a person says yes to.
+            told.insert("payment".to_owned(), json!(content::of(&document, "", env).payment));
             // What the person says yes to; a real «issue» asks for it back.
             told.insert("approved".to_owned(), json!(issue::approval(env, &document)?));
         }

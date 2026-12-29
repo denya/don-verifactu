@@ -43,7 +43,9 @@ Rules. Never ask for the certificate's password or accept it in the chat: the pr
 tax id, address, amount, rate or tax treatment: ask. A real invoice: preview_invoice, show the user number, date, customer, \
 lines and total, wait for their yes, then issue_invoice with the same arguments plus `approved`. The program then asks them \
 once more in a window. Use declare with accept=true and go_live only after you have explained them and the user has clearly \
-said yes. A call that opens a window waits for the person: tell them to look at it. ChatGPT or Claude in a browser cannot run \
+said yes. The user's logo, colour, IBAN and contacts go on the PDF with set_style, or `print` on one invoice: never invent an \
+IBAN. To draw the invoice yourself, pass pdf=false, take everything from `document` and compare your file with check_pdf. A \
+call that opens a window waits for the person: tell them to look at it. ChatGPT or Claude in a browser cannot run \
 this program on the user's computer.";
 
 struct Tool {
@@ -85,6 +87,17 @@ fn customer() -> Value {
     })
 }
 
+/// What a person may add to the paper.
+fn look() -> Value {
+    json!({
+        "logo": text("Path of a PNG, or of an SVG of filled paths; empty takes it away"),
+        "accent": text("«#rrggbb» for the headings and the total"),
+        "iban": text("Where the customer is to pay; only as the user gives it"),
+        "email": text("Printed under the seller"), "phone": text("Printed under the seller"),
+        "fonts": { "type": "array", "items": { "type": "string" }, "description": "Up to 3 font files for Chinese, Japanese, Korean and other scripts that the built-in font lacks" },
+    })
+}
+
 /// The arguments of `issue` (see `contracts/issue*.example.json`). The command checks them and refuses what it does not know.
 fn invoice_request() -> Value {
     json!({
@@ -115,6 +128,9 @@ fn invoice_request() -> Value {
         "description": text("What the record says the invoice is for"),
         "notes": { "type": "array", "items": { "type": "string" }, "description": "Printed at the foot: payment, due date" },
         "approved": text("From preview_invoice, only after the user's yes to exactly what it showed; required in production"),
+        "pdf": flag("false: no PDF is written; draw the invoice from `document`, then check_pdf it"),
+        "print": { "type": "object", "description": "The look of this invoice, over set_style",
+                   "properties": with(look(), json!({ "dueDate": text("AAAA-MM-DD"), "reference": text("What the payer is to quote") })) },
     })
 }
 
@@ -179,6 +195,14 @@ fn onboarding() -> Vec<Tool> {
             true,
         ),
         tool(
+            "set_style",
+            "Logo, colour, IBAN and contacts for the invoices issued from now on. It replaces all that was set: give everything that is to stay.",
+            look(),
+            &[],
+            false,
+            false,
+        ),
+        tool(
             "rehearse",
             "Sends a made-up invoice of 1.21 euros to the AEAT's test service with the certificate. No legal effect.",
             json!({}),
@@ -232,6 +256,14 @@ fn invoicing() -> Vec<Tool> {
             "The issued invoices; with number, one of them with its records, data, PDF path (`file`) and the request to correct its record.",
             json!({ "environment": environment(), "number": text("One invoice") }),
             &["environment"],
+            true,
+            false,
+        ),
+        tool(
+            "check_pdf",
+            "Compares a PDF that you or another program drew with the record: «ok», «differs» (read `differences`) or «unreadable». Never hand out one that is not «ok».",
+            json!({ "environment": environment(), "number": text("The invoice"), "file": text("Path of the PDF on this computer") }),
+            &["environment", "number", "file"],
             true,
             false,
         ),
@@ -345,8 +377,10 @@ fn to_issue(check: &Value, arguments: &Value, send: bool) -> String {
     let customer = check.pointer("/result/customer").and_then(Value::as_str).unwrap_or("sin cliente (simplificada)");
     let corrects = arguments.pointer("/corrects/number").and_then(Value::as_str);
     let corrects = corrects.map(|n| format!("\nRectifica: {n}")).unwrap_or_default();
+    let pay = check.pointer("/result/payment/lines").and_then(Value::as_array).into_iter().flatten();
+    let pay: String = pay.filter_map(Value::as_str).flat_map(|line| ["\n", line]).collect();
     let mut question = format!(
-        "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}\nCliente: {customer}{corrects}\nTotal: {}\nA pagar: {}\n\nQueda \
+        "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}\nCliente: {customer}{corrects}\nTotal: {}\nA pagar: {}{pay}\n\nQueda \
          registrada en VERI*FACTU{}.",
         field(check, "/result/number"),
         field(check, "/result/issueDate"),
@@ -449,6 +483,11 @@ fn call(name: &str, mut arguments: Map<String, Value>) -> Option<Value> {
         "setup" => command(&["setup"], Some(&Value::Object(arguments))),
         "choose_certificate" => command(&["cert"], None),
         "rehearse" => command(&["rehearse"], None),
+        "set_style" => command(&["style"], Some(&Value::Object(arguments))),
+        "check_pdf" => {
+            let said = |name: &str| arguments.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+            command(&["check-pdf", &said("number"), &said("file"), &said("environment")], None)
+        }
         "declare" => {
             let accepted = accept(&mut arguments);
             if arguments.is_empty() && !accepted {
@@ -488,6 +527,10 @@ fn resources() -> Value {
     for environment in ["production", "test"] {
         let told = command(&["invoices", environment], None);
         for invoice in told.pointer("/result/invoices").and_then(Value::as_array).into_iter().flatten() {
+            // An invoice that another program draws has none here.
+            if field(invoice, "/file").is_empty() {
+                continue;
+            }
             let number = field(invoice, "/number");
             list.push(json!({
                 "uri": format!("{URI}{environment}/{number}"), "name": format!("{number}.pdf"), "mimeType": "application/pdf",
@@ -704,9 +747,11 @@ mod tests {
     #[test]
     fn the_window_shows_the_warnings_of_the_check() {
         let check = json!({ "result": { "number": "B20260017", "issueDate": "2026-12-29", "warnings": ["se lee de dos maneras"],
-                                        "totals": { "totalCents": 12100, "payableCents": 12100 } } });
+                                        "totals": { "totalCents": 12100, "payableCents": 12100 },
+                                        "payment": { "lines": ["IBAN  ES82 0000 0000 0000 0000 0000"] } } });
         let question = to_issue(&check, &json!({}), true);
         assert!(question.contains("B20260017") && question.contains("sin cliente"), "{question}");
         assert!(question.ends_with("Atención: se lee de dos maneras"), "{question}");
+        assert!(question.contains("\nIBAN  ES82 0000"), "{question}");
     }
 }
