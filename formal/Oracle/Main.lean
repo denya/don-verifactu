@@ -184,12 +184,16 @@ def entryOf (j : Journal) (requestId : String) : Read Entry :=
   | none => .error s!"no request {requestId}"
 
 def number (m : Memory) (j : Json) : Read Json := do
-  let ks := ledger (m.journal (← str j "env"))
+  let ks ← match j.getObjVal? "records" with
+    | .error _ => pure (ledger (m.journal (← str j "env")))
+    | .ok rs => (← rs.getArr?).toList.mapM fun r =>
+        return ({ alta := ← (← r.getObjVal? "alta").getBool?, number := ← str r "number", series := ← opt r "series" } : Series.Kept)
   match Series.number ks (← str j "usual") (← opt j "series") (← opt j "number") with
   | .ok (n, s) => return .mkObj [("says", "ok"), ("number", n), ("series", s)]
   | .error .number => return .mkObj [("says", "number")]
   | .error .numberUsed => return .mkObj [("says", "number_used")]
   | .error .notNext => return .mkObj [("says", "not_next")]
+  | .error .ambiguous => return .mkObj [("says", "ambiguous_series")]
 
 def chainRecord (j : Json) : Read Chain.Rec := do
   let link : Option Chain.Named ← match j.getObjVal? "link" with

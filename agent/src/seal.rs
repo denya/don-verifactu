@@ -202,7 +202,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
     // Decided once, with the first record of the invoice: every later one carries it.
     let number = alta.id().number.as_str();
     let series = if history.last.is_none() {
-        let read = series::of_number(journal, request.series.as_deref(), number, alta.id().date.year(), &mut Vec::new())?;
+        let read = series::of_number(journal, request.series.as_deref(), number, &mut Vec::new())?;
         // A number that does not end in digits has no series to read off it: it is left unsaid.
         Some(read).filter(|series| series != number)
     } else {

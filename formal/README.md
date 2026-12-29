@@ -14,7 +14,7 @@ A model, in core Lean 4 (4.37.1, no Mathlib), of the part of the program where a
 |---|---|
 | `Hash.lean` | Two records that differ in a hashed field never give the same text to hash, nor does an invoice give that of a cancellation. If a field could hold `&`, they could: a counterexample says so |
 | `Chain.lean` | `verify` finds nothing exactly when every link is right. If two chains end in the same hash, the hashed fields of all their records are equal, or two of the texts hashed in them collide. Two limits are proved too: whoever redoes the end of the chain is not noticed, and what is not hashed can change |
-| `Series.lean` | A number given by `issue` is the next of its series, or opens it; the series has no gap and no number twice |
+| `Series.lean` | A number given by `issue` is the next of its series, or opens it; if every invoice keeps its series, there is no gap and no number twice. While an invoice of an earlier version may be the last one of two series, no number is given unasked |
 | `Queue.lean` | For everything that can happen from an empty journal, with a stop of the program at any step: records stay as they were sealed; messages carry what was sealed, in order, at most 1000; none overtakes an older one, except after a message that the AEAT could not read; the pause is kept; what is settled stays settled; a record counts as held by the AEAT only if an answer, a look-up or a person said so |
 | `Sealed.lean` | The chain verifies at any moment; a request seals once; a number belongs to one invoice; no record follows an accepted cancellation; times do not go back |
 | `Installation.lean` | Every real record went in with a declaration for that version, an accepted test of it, and a yes to both. After a notice to leave that went out, nothing real after its year without a new yes |
@@ -62,9 +62,10 @@ The comparison also found a mistake in the program: if a person said what the AE
 ## What none of this covers
 
 - Whether our reading of the norms is right.
-- What the AEAT does. No record has reached it yet, not even its test service.
+- What the AEAT does. Its test service has accepted one invoice (29 December 2026); no real record has been sent.
 - Every step that was not tried. The comparison is a test, not a proof about the Rust code. Only the four [Kani](../core/src/proofs.rs) proofs are about the code itself.
 - The content of the declaration, of the XML and of the PDF: there are Rust tests for them. The warnings of `issue`, and which sort of invoice may go in which series, are tested in Rust as well.
+- The notice to leave that an earlier version kept in `leave.json`: taking it into the journal is tested in Rust (`agent/src/tests/upgrade.rs`), not modelled. Nor are the windows, MCP and the installers.
 - Files changed by hand, and a disk that loses what it said it had written. The model takes a line of the journal as written whole or not at all, and one sender at a time.
 - Who presses the button: the program cannot tell a person from another program in their session.
 - A clock set back a whole year: the theorem on leaving takes it that years do not go back.
@@ -75,7 +76,7 @@ The comparison also found a mistake in the program: if a person said what the AE
 
 - `scripts/toolchain.sh` downloads Lean and compares its SHA-256 with the one written there.
 - `scripts/check-proofs.sh` fails if any declaration, theorem or not, rests on `sorry` or on an axiom other than `propext`, `Classical.choice` and `Quot.sound`; and if a listed theorem, or a definition that it speaks of, is not the one in `statements.txt`. After a change that is meant, `UPDATE=1 ./formal/scripts/check-proofs.sh` writes the file again: read its diff.
-- `scripts/diff-test.sh` fails unless all seven tests ran and each compared something.
+- `scripts/diff-test.sh` fails unless all eight tests ran and each compared something.
 - `scripts/traceability.py` fails if a quote is not in the text of the norm (`law/`), if an article has no row, or if a test, theorem or symbol does not exist.
 
 `LEAN_BIN` names the folder of `lake` and `lean`, if they are neither on the `PATH` nor put there by `toolchain.sh`.

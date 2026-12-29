@@ -27,6 +27,7 @@ def listed : List Name := [
   `Verifactu.Chain.a_rewritten_tail_verifies,
   `Verifactu.Chain.the_rest_is_not_protected,
   `Verifactu.Series.number_follows,
+  `Verifactu.Series.no_number_in_doubt,
   `Verifactu.Series.no_gaps,
   `Verifactu.Series.one_invoice_each,
   `Verifactu.Queue.sealed_records_stay,

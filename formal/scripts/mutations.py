@@ -48,7 +48,9 @@ MUTATIONS = [
     ("unsent", "a notice that never left closes the real service", LEAVE, "|(year, n)| **year < this && n.carried", "|(year, _)| **year < this"),
     ("restart", "a new yes forgets the notice of this year", JOURNAL, "self.notices.retain(|year, _| *year >= now);", "self.notices.retain(|year, _| *year > now);"),
     ("next", "a number skips one", SERIES, "char::from_digit(n.saturating_add(1), 10)", "char::from_digit(n.saturating_add(2), 10)"),
-    ("follow", "a number by hand need not follow", SERIES, "&& value(asked) != value(&next)", "&& value(asked) < value(&next)"),
+    ("follow", "a number by hand need not follow", SERIES, "next.iter().all(|next| value(asked) != value(next))", "next.iter().all(|next| value(asked) < value(next))"),
+    ("guess", "a number is given while an old invoice reads two ways", SERIES, "= count.doubts.last()", "= count.doubts.last().filter(|d| d.number.is_empty())"),
+    ("settled", "what a later invoice tells about an old one is passed over", SERIES, "if followed.is_empty() { open } else { followed }", "if followed.len() < 9 { open } else { followed }"),
 ]
 
 
@@ -71,7 +73,7 @@ def main() -> int:
     env = {**os.environ, "CARGO_TARGET_DIR": target, "VERIFACTU_ORACLE": oracle}
     command = ["cargo", "test", "--locked", "-p", "verifactu", "tests::model", "--", "--ignored"]
     before = subprocess.run(command, cwd=copy, env=env, capture_output=True, text=True, timeout=600)
-    if before.returncode != 0 or "7 passed" not in before.stdout:
+    if before.returncode != 0 or "8 passed" not in before.stdout:
         sys.exit(f"the comparison fails before any change:\n{before.stdout[-2000:]}{before.stderr[-2000:]}")
     survived = 0
     print("| Change | What it breaks | Noticed by |\n|---|---|---|", flush=True)

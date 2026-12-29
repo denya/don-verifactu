@@ -164,6 +164,11 @@ def note (year : Int) (f : Notice → Notice) (ns : List Notice) : List Notice :
   if ns.any (·.year == year) then ns.map fun n => if n.year = year then f n else n
   else ns ++ [f { year, carried := false, confirmed := false }]
 
+/-- The AEAT accepted a record of a message that gave this year. A notice that a new go-live has done with stays done with,
+    however late the answer is taken in. -/
+def confirm (year : Int) (ns : List Notice) : List Notice :=
+  ns.map fun n => if n.year = year then { n with confirmed := true } else n
+
 /-- `Journal::apply`: the state is what the lines add up to. -/
 def apply (j : Journal) (ev : Event) : Journal :=
   let entries := j.entries.mapIdx (touch j ev) ++ (match ev with | .sealed r => [fresh r] | _ => [])
@@ -186,7 +191,7 @@ def apply (j : Journal) (ev : Event) : Journal :=
                notices := match j.carrying with
                  | none => j.notices
                  | some year =>
-                     if results.any (·.status.held) then note year (fun n => { n with confirmed := true }) j.notices
+                     if results.any (·.status.held) then confirm year j.notices
                      else j.notices }
 
 /-! ### Sending -/

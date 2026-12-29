@@ -5,6 +5,9 @@ A model of `agent/src/series.rs`, which also runs in the oracle.
 
 Sources: RD 1619/2012, art. 6.1.a («la numeración de las facturas dentro de cada serie será correlativa») and 7.1.a.
 
+The series of an invoice is that of its first record. Records of earlier versions may not keep one: what their numbers can
+mean is part of the model.
+
 Left out, and tested in Rust (`agent/src/tests/issue.rs`): which sorts of invoice may share a series, and the warnings.
 -/
 
@@ -32,9 +35,9 @@ def rest (series number : String) : Option (List Char) := strip series.toList nu
 /-- What goes before the digits at the end of a number: its series when nobody has named one. -/
 def seriesOf (number : String) : String := String.ofList (number.toList.reverse.dropWhile Char.isDigit).reverse
 
-/-- The digits that follow a series in the number of an invoice of it. -/
+/-- The digits that follow a series in the number of an invoice that keeps that series. -/
 def counter (series : String) (k : Kept) : Option (List Char) :=
-  if k.alta && k.series.all (· == series) then (rest series k.number).filter digits else none
+  if k.series = some series then (rest series k.number).filter digits else none
 
 /-! ### Digits. The program compares and adds them as text, so none is too long; here they have their value. -/
 
@@ -57,18 +60,76 @@ def after (cs : List Char) : List Char := (bump cs.reverse).reverse
 
 /-! ### The next number -/
 
-/-- The one of two that counts further; of two alike, the later one. -/
+/-- The records with the first one of the next invoice, if this is one: corrections and cancellations count nothing. -/
+def see (seen : List Kept) (k : Kept) : List Kept :=
+  if k.alta && !seen.any (·.number == k.number) then seen ++ [k] else seen
+
+/-- The first record of each invoice. -/
+def originals (ks : List Kept) : List Kept := ks.foldl see []
+
+/-- Every series that a number can be of: what goes before its last digits and, unless those begin with a zero, what ends
+    among them in a year or before a run of zeros. -/
+def readings (number : String) : List String :=
+  let base := seriesOf number
+  let tail := number.toList.drop base.toList.length
+  if tail.head? = some '0' then [base]
+  else base :: ((List.range tail.length).drop 1).filterMap fun i =>
+    let head := tail.take i
+    let year := i == 4 && (head.take 2 == ['1', '9'] || head.take 2 == ['2', '0'])
+    let filled := decide (1 < i) && tail[i]? == some '0' && head.getLast? != some '0' && decide (2 < tail.length - i)
+    if year || filled then some (base ++ String.ofList head) else none
+
+/-- The series that an invoice whose records keep none can be of, as far as the invoices after it tell: one that was given
+    the number following it settles it, and one that was given a number not after it rules that series out. -/
+def possible (number : String) (later : List Kept) : List String :=
+  let fits := (readings number).filterMap fun s =>
+    ((rest s number).filter digits).map fun own => (s, value own, (later.filterMap (counter s)).map value)
+  match fits.filter fun (_, own, theirs) => theirs.any (· == own + 1) with
+  | [] => (fits.filter fun (_, own, theirs) => !theirs.any fun v => decide (v ≤ own)).map (·.1)
+  | followed => followed.map (·.1)
+
+inductive Standing where
+  | no | sure | maybe
+deriving DecidableEq, Repr
+
+/-- Whether an invoice is of a series, given those after it. -/
+def standing (series : String) (k : Kept) (later : List Kept) : Standing :=
+  match k.series with
+  | some own => if own = series then .sure else .no
+  | none =>
+    let among := possible k.number later
+    if !among.contains series then .no else if among.all (· == series) then .sure else .maybe
+
+/-- The digits of the invoices that stand so to a series. -/
+def pick (wanted : Standing) (series : String) : List Kept → List (List Char)
+  | [] => []
+  | k :: later =>
+    (if standing series k later = wanted then ((rest series k.number).filter digits).toList else []) ++
+      pick wanted series later
+
+/-- The invoices that are of a series for certain: their digits. -/
+def counts (ks : List Kept) (series : String) : List (List Char) := pick .sure series (originals ks)
+
+/-- The one of two that counts further; of two alike, the first one. -/
 def further (best : Option (List Char)) (c : List Char) : Option (List Char) :=
   match best with
   | none => some c
-  | some b => if value b ≤ value c then some c else some b
+  | some b => if value b < value c then some c else some b
 
-def last (ks : List Kept) (series : String) : Option (List Char) := (ks.filterMap (counter series)).foldl further none
+def last (ks : List Kept) (series : String) : Option (List Char) := (counts ks series).foldl further none
+
+/-- The invoices that may be of a series or not, and would come after the last one. -/
+def doubts (ks : List Kept) (series : String) : List (List Char) :=
+  (pick .maybe series (originals ks)).filter fun d => (last ks series).all fun l => decide (value l < value d)
 
 def nextIn (ks : List Kept) (series : String) : Option (List Char) := (last ks series).map after
 
+/-- The digits that a person may give: after the last one, or after one that may be the last. -/
+def followers (ks : List Kept) (series : String) : List (List Char) :=
+  ((last ks series).toList ++ doubts ks series).map after
+
 inductive Refusal where
-  | number | numberUsed | notNext
+  | number | numberUsed | notNext | ambiguous
 deriving DecidableEq, Repr
 
 /-- The series of a number that somebody else chose: the one that they state, or else the longest one known that the number
@@ -97,7 +158,7 @@ def byHand (ks : List Kept) (stated : Option String) (number : String) : Except 
     match (rest series number).filter digits with
     | none => .error .number
     | some asked =>
-      let wrong := (nextIn ks series).any fun next => value asked != value next
+      let wrong := (last ks series).isSome && (followers ks series).all fun next => value asked != value next
       if wrong && !ks.any (alike number ·.number) then .error .notNext else .ok (number, series)
 
 /-- A record of the series, as far as its text says, whose number cannot be read. -/
@@ -106,6 +167,7 @@ def unreadable (series : String) (k : Kept) : Bool :=
 
 def automatic (ks : List Kept) (series : String) : Except Refusal (String × String) :=
   if ks.any (unreadable series) then .error .notNext
+  else if !(doubts ks series).isEmpty then .error .ambiguous
   else
     let number := series ++ String.ofList ((nextIn ks series).getD "0001".toList)
     if ks.any (·.number == number) then .error .numberUsed else .ok (number, series)
@@ -197,7 +259,7 @@ private theorem foldl_further (cs : List (List Char)) (best : Option (List Char)
           · exact h3 d hd
       | some b =>
         simp only [further] at h1 h2
-        by_cases hbc : value b ≤ value c
+        by_cases hbc : value b < value c
         · simp only [hbc, ite_true, Option.some.injEq] at h1 h2
           have hc := h2 c rfl
           refine ⟨Or.inr ?_, ?_, ?_⟩
@@ -219,41 +281,47 @@ private theorem foldl_further (cs : List (List Char)) (best : Option (List Char)
             · omega
             · exact h3 d hd
 
-/-- The records of a series that count: their digits. -/
-def counts (ks : List Kept) (series : String) : List (List Char) := ks.filterMap (counter series)
+private theorem pick_digits {w : Standing} {series : String} : ∀ {ks : List Kept} {c : List Char},
+    c ∈ pick w series ks → digits c = true := by
+  intro ks
+  induction ks with
+  | nil => intro c h; cases h
+  | cons k later ih =>
+    intro c h
+    simp only [pick, List.mem_append] at h
+    rcases h with h | h
+    · split at h
+      · exact (Option.filter_eq_some_iff.mp (Option.mem_toList.mp h)).2
+      · cases h
+    · exact ih h
 
-private theorem counts_digits {ks : List Kept} {series : String} {c : List Char} (h : c ∈ counts ks series) :
-    digits c = true := by
-  obtain ⟨k, _, hk⟩ := List.mem_filterMap.mp h
-  unfold counter at hk
-  split at hk
-  · exact (Option.filter_eq_some_iff.mp hk).2
-  · cases hk
-
-/-- The next number of a series is one more than one that is there, and more than all of them. -/
-theorem nextIn_spec {ks : List Kept} {series : String} {n : List Char} (h : nextIn ks series = some n) :
-    digits n = true ∧ (∃ c ∈ counts ks series, value n = value c + 1) ∧ ∀ c ∈ counts ks series, value c < value n := by
-  unfold nextIn at h
-  obtain ⟨m, hm, rfl⟩ := Option.map_eq_some_iff.mp h
-  have hf := foldl_further (counts ks series) none
-  unfold last at hm
-  unfold counts at hf
-  rw [hm] at hf
-  dsimp only at hf
-  have hmem : m ∈ counts ks series := by
-    rcases hf.1 with h | h
-    · cases h
-    · exact h
-  have hv := value_after (counts_digits hmem)
-  exact ⟨hv.2.1, ⟨m, hmem, hv.1⟩, fun c hc => by have := hf.2.2 c hc; omega⟩
-
-theorem nextIn_none {ks : List Kept} {series : String} (h : nextIn ks series = none) : counts ks series = [] := by
-  unfold nextIn at h
+private theorem last_spec {ks : List Kept} {series : String} {m : List Char} (h : last ks series = some m) :
+    m ∈ counts ks series ∧ ∀ c ∈ counts ks series, value c ≤ value m := by
   have hf := foldl_further (counts ks series) none
   unfold last at h
-  unfold counts at hf ⊢
-  rw [Option.map_eq_none_iff.mp h] at hf
+  rw [h] at hf
+  dsimp only at hf
+  refine ⟨?_, hf.2.2⟩
+  rcases hf.1 with h | h
+  · cases h
+  · exact h
+
+private theorem last_none {ks : List Kept} {series : String} (h : last ks series = none) : counts ks series = [] := by
+  have hf := foldl_further (counts ks series) none
+  unfold last at h
+  rw [h] at hf
   exact hf.2
+
+private theorem doubts_spec {ks : List Kept} {series : String} {d : List Char} (h : d ∈ doubts ks series) :
+    digits d = true ∧ ∀ c ∈ counts ks series, value c < value d := by
+  obtain ⟨h1, h2⟩ := List.mem_filter.mp h
+  refine ⟨pick_digits h1, fun c hc => ?_⟩
+  cases hl : last ks series with
+  | none => rw [last_none hl] at hc; cases hc
+  | some l =>
+    have := (last_spec hl).2 c hc
+    simp only [hl, Option.all_some, decide_eq_true_eq] at h2
+    omega
 
 private theorem strip_append (ps cs : List Char) : strip ps (ps ++ cs) = some cs := by
   induction ps with
@@ -268,10 +336,11 @@ theorem rest_self (series : String) : rest series series = some [] := by
   have := strip_append series.toList []
   unfold rest; simpa using this
 
-/-- What is meant by a number that follows in its series. -/
+/-- What is meant by a number that follows in its series: it is after all of the series, and one more than one of them, or
+    than an old invoice that may be of it. -/
 def Follows (ks : List Kept) (series number : String) : Prop :=
   ∃ c, rest series number = some c ∧ digits c = true ∧ (∀ d ∈ counts ks series, value d < value c) ∧
-    (counts ks series = [] ∨ ∃ d ∈ counts ks series, value c = value d + 1)
+    (counts ks series = [] ∨ ∃ d ∈ counts ks series ++ doubts ks series, value c = value d + 1)
 
 /-- **Correlative numbering (art. 6.1.a).** A number that the program gives or lets through is either one that already has
     a record, which `Journal.judge` refuses, or it follows in its series: it is one more than the last one, whichever the
@@ -293,15 +362,19 @@ theorem number_follows {ks : List Kept} {usual : String} {stated asked : Option 
       · exact he
       · exact absurd (List.any_eq_true.mpr ⟨k, hk, by simp [he, ha]⟩) hc
   have follows : ∀ (c : List Char), rest s n = some c → digits c = true →
-      (∀ next, nextIn ks s = some next → value c = value next) → Follows ks s n := by
+      (last ks s = none ∨ ∃ next ∈ followers ks s, value c = value next) → Follows ks s n := by
     intro c h1 h2 h3
     refine ⟨c, h1, h2, ?_⟩
-    cases hn : nextIn ks s with
-    | none => rw [nextIn_none hn]; simp
-    | some next =>
-      rw [h3 next hn]
-      have := nextIn_spec hn
-      exact ⟨this.2.2, Or.inr this.2.1⟩
+    rcases h3 with h3 | ⟨next, h3, hv⟩
+    · rw [last_none h3]; simp
+    · obtain ⟨d, hd, rfl⟩ := List.mem_map.mp h3
+      rcases List.mem_append.mp hd with hd | hd
+      · have hl := last_spec (Option.mem_toList.mp hd)
+        have ha := (value_after (pick_digits hl.1)).1
+        exact ⟨fun x hx => by have := hl.2 x hx; omega, Or.inr ⟨d, List.mem_append_left _ hl.1, by omega⟩⟩
+      · have hs := doubts_spec hd
+        have ha := (value_after hs.1).1
+        exact ⟨fun x hx => by have := hs.2 x hx; omega, Or.inr ⟨d, List.mem_append_right _ hd, by omega⟩⟩
   unfold number at h
   cases asked with
   | some a =>
@@ -327,10 +400,13 @@ theorem number_follows {ks : List Kept} {usual : String} {stated asked : Option 
             · exact Or.inl (hu ha)
             · right
               apply follows c h1 h2
-              intro next hnext
-              by_cases hv : value c = value next
-              · exact hv
-              · exact absurd (by simp [hnext, hv, ha]) hw
+              cases hl : last ks s with
+              | none => exact Or.inl rfl
+              | some l =>
+                right
+                simp only [hl, Option.isSome_some, Bool.true_and, ha, Bool.not_false, Bool.and_true, Bool.not_eq_true,
+                  List.all_eq_false, bne_iff_ne, ne_eq, Decidable.not_not] at hw
+                exact hw
   | none =>
     simp only [bind, Except.bind] at h
     split at h
@@ -340,16 +416,45 @@ theorem number_follows {ks : List Kept} {usual : String} {stated asked : Option 
       unfold automatic at hp
       split at hp
       · cases hp
-      · dsimp only at hp
-        split at hp
+      · split at hp
         · cases hp
+        · dsimp only at hp
+          split at hp
+          · cases hp
+          · cases hp
+            right
+            refine follows _ (rest_append _ _) ?_ ?_
+            · cases hl : last ks (stated.getD usual) with
+              | none => simp only [nextIn, hl]; decide
+              | some l =>
+                simp only [nextIn, hl, Option.map_some, Option.getD_some]
+                exact (value_after (pick_digits (last_spec hl).1)).2.1
+            · cases hl : last ks (stated.getD usual) with
+              | none => exact Or.inl rfl
+              | some l => exact Or.inr ⟨after l, by simp [followers, hl], by simp [nextIn, hl]⟩
+
+/-- **No guess.** While an invoice of an earlier version may be the last one of a series or of another one, the program
+    gives no number of it: the person says one. -/
+theorem no_number_in_doubt {ks : List Kept} {usual : String} {stated : Option String} {n s : String}
+    (h : number ks usual stated none = .ok (n, s)) : doubts ks s = [] := by
+  unfold number at h
+  simp only [bind, Except.bind] at h
+  split at h
+  · cases h
+  · rename_i p hp
+    split at h
+    · cases h
+    · cases h
+      unfold automatic at hp
+      split at hp
+      · cases hp
+      · split at hp
         · cases hp
-          right
-          refine follows _ (rest_append _ _) ?_ ?_
-          · cases hn : nextIn ks (stated.getD usual) with
-            | none => decide
-            | some next => exact (nextIn_spec hn).1
-          · intro next hn; rw [hn]; rfl
+        · rename_i hd
+          dsimp only at hp
+          split at hp
+          · cases hp
+          · cases hp; simpa using hd
 
 /-- The records of an environment whose new invoices are all numbered by `number` (`verifactu issue`). -/
 inductive Ledger : List Kept → Prop where
@@ -360,31 +465,136 @@ inductive Ledger : List Kept → Prop where
   /-- A correction or a cancellation of an invoice that has a record: the same number, in the same series. -/
   | again {ks : List Kept} {k : Kept} (alta : Bool) : Ledger ks → k ∈ ks → k.alta = true → Ledger (ks ++ [{ k with alta }])
 
-private theorem counts_append (ks : List Kept) (k : Kept) (series : String) :
-    counts (ks ++ [k]) series = counts ks series ++ (counter series k).toList := by
-  unfold counts
-  rw [List.filterMap_append]
-  congr 1
+private theorem pick_append {w : Standing} {series : String} {ls : List Kept} : ∀ {ks : List Kept},
+    (∀ k ∈ ks, k.series ≠ none) → pick w series (ks ++ ls) = pick w series ks ++ pick w series ls := by
+  intro ks
+  induction ks with
+  | nil => intro _; rfl
+  | cons k later ih =>
+    intro h
+    have same : standing series k (later ++ ls) = standing series k later := by
+      have := h k (by simp)
+      unfold standing
+      split
+      · rfl
+      · rename_i hn; exact absurd hn this
+    simp only [List.cons_append, pick, same, ih fun k hk => h k (by simp [hk]), List.append_assoc]
 
-private theorem counter_new {ks : List Kept} {n s : String} (hf : Follows ks s n) (series : String) :
+private theorem originals_append (ks : List Kept) (k : Kept) : originals (ks ++ [k]) = see (originals ks) k := by
+  simp [originals, List.foldl_append]
+
+/-- Every record keeps its series, and every invoice has its first record. -/
+private theorem ledger_facts {ks : List Kept} (h : Ledger ks) : (∀ k ∈ ks, k.series ≠ none) ∧
+    (∀ k ∈ originals ks, k ∈ ks) ∧ ∀ k ∈ ks, k.alta = true → (originals ks).any (·.number == k.number) = true := by
+  induction h with
+  | empty => simp [originals]
+  | @new ks usual n s stated asked hl hn hu ih =>
+    obtain ⟨h1, h2, h3⟩ := ih
+    have fresh : (originals ks).any (·.number == n) = false := by
+      rw [List.any_eq_false]; intro k hk; simpa using hu k (h2 k hk)
+    have he : originals (ks ++ [{ alta := true, number := n, series := some s }]) =
+        originals ks ++ [{ alta := true, number := n, series := some s }] := by
+      rw [originals_append]; simp [see, fresh]
+    refine ⟨?_, ?_, ?_⟩
+    · intro k hk
+      rcases List.mem_append.mp hk with hk | hk
+      · exact h1 k hk
+      · rw [List.mem_singleton.mp hk]; simp
+    · intro k hk
+      rw [he] at hk
+      rcases List.mem_append.mp hk with hk | hk
+      · exact List.mem_append_left _ (h2 k hk)
+      · exact List.mem_append_right _ hk
+    · intro k hk ha
+      rw [he, List.any_append]
+      rcases List.mem_append.mp hk with hk | hk
+      · rw [h3 k hk ha]; rfl
+      · rw [List.mem_singleton.mp hk]; simp
+  | @again ks k alta hl hk ha ih =>
+    obtain ⟨h1, h2, h3⟩ := ih
+    have he : originals (ks ++ [{ k with alta }]) = originals ks := by
+      rw [originals_append]; simp [see, h3 k hk ha]
+    refine ⟨?_, ?_, ?_⟩
+    · intro l hl
+      rcases List.mem_append.mp hl with hl | hl
+      · exact h1 l hl
+      · rw [List.mem_singleton.mp hl]; exact h1 k hk
+    · intro l hl; rw [he] at hl; exact List.mem_append_left _ (h2 l hl)
+    · intro l hl hb
+      rw [he]
+      rcases List.mem_append.mp hl with hl | hl
+      · exact h3 l hl hb
+      · rw [List.mem_singleton.mp hl]; exact h3 k hk ha
+
+private theorem no_doubts {ks : List Kept} (h : Ledger ks) (series : String) : doubts ks series = [] := by
+  obtain ⟨h1, h2, _⟩ := ledger_facts h
+  have : ∀ ls : List Kept, (∀ k ∈ ls, k.series ≠ none) → pick .maybe series ls = [] := by
+    intro ls
+    induction ls with
+    | nil => intro _; rfl
+    | cons k later ih =>
+      intro hs
+      have : standing series k later ≠ .maybe := by
+        unfold standing
+        split
+        · split <;> simp
+        · rename_i hn; exact absurd hn (hs k (by simp))
+      simp [pick, this, ih fun k hk => hs k (by simp [hk])]
+  unfold doubts
+  rw [this _ fun k hk => h1 k (h2 k hk)]; rfl
+
+private theorem counts_new {ks : List Kept} (h : Ledger ks) {n s : String} (hu : ∀ k ∈ ks, k.number ≠ n) (series : String) :
+    counts (ks ++ [{ alta := true, number := n, series := some s }]) series =
+      counts ks series ++ (counter series { alta := true, number := n, series := some s }).toList := by
+  obtain ⟨h1, h2, _⟩ := ledger_facts h
+  have fresh : (originals ks).any (·.number == n) = false := by
+    rw [List.any_eq_false]; intro k hk; simpa using hu k (h2 k hk)
+  have he : originals (ks ++ [{ alta := true, number := n, series := some s }]) =
+      originals ks ++ [{ alta := true, number := n, series := some s }] := by
+    rw [originals_append]; simp [see, fresh]
+  unfold counts
+  rw [he, pick_append fun k hk => h1 k (h2 k hk)]
+  congr 1
+  by_cases hs : s = series <;> simp [pick, standing, counter, hs]
+
+private theorem counts_again {ks : List Kept} (h : Ledger ks) {k : Kept} (hk : k ∈ ks) (ha : k.alta = true) (alta : Bool)
+    (series : String) : counts (ks ++ [{ k with alta }]) series = counts ks series := by
+  unfold counts
+  rw [originals_append]; simp [see, (ledger_facts h).2.2 k hk ha]
+
+/-- What a record of the series has after it is in the count. -/
+private theorem counted {ks : List Kept} (h : Ledger ks) (series : String) :
+    ∀ k ∈ ks, ∀ c, counter series k = some c → c ∈ counts ks series := by
+  induction h with
+  | empty => intro k hk; cases hk
+  | @new ks usual n s stated asked hl hn hu ih =>
+    intro k hk c hc
+    rw [counts_new hl hu]
+    rcases List.mem_append.mp hk with hk | hk
+    · exact List.mem_append_left _ (ih k hk c hc)
+    · rw [List.mem_singleton.mp hk] at hc; exact List.mem_append_right _ (by simp [hc])
+  | @again ks k alta hl hk ha ih =>
+    intro l hl' c hc
+    rw [counts_again hl hk ha]
+    rcases List.mem_append.mp hl' with h | h
+    · exact ih l h c hc
+    · rw [List.mem_singleton.mp h] at hc; exact ih k hk c hc
+
+private theorem follows_new {ks : List Kept} (h : Ledger ks) {usual n s : String} {stated asked : Option String}
+    (hn : number ks usual stated asked = .ok (n, s)) (hu : ∀ k ∈ ks, k.number ≠ n) (series : String) :
     (series ≠ s ∧ counter series { alta := true, number := n, series := some s } = none) ∨
     (series = s ∧ ∃ c, counter series { alta := true, number := n, series := some s } = some c ∧
       (∀ d ∈ counts ks series, value d < value c) ∧ (counts ks series = [] ∨ ∃ d ∈ counts ks series, value c = value d + 1)) := by
-  by_cases h : series = s
-  · subst h
+  have hf : Follows ks s n := by
+    rcases number_follows hn with ⟨k, hk, he⟩ | hf
+    · exact absurd he (hu k hk)
+    · exact hf
+  by_cases hs : series = s
+  · subst hs
     obtain ⟨c, h1, h2, h3⟩ := hf
+    rw [no_doubts h, List.append_nil] at h3
     exact Or.inr ⟨rfl, c, by simp [counter, h1, h2], h3⟩
-  · exact Or.inl ⟨h, by simp [counter, Ne.symm h]⟩
-
-private theorem counter_again {ks : List Kept} {k : Kept} (hk : k ∈ ks) (ha : k.alta = true) (alta : Bool) (series : String) :
-    ∀ c, counter series { k with alta } = some c → counter series k = some c ∧ c ∈ counts ks series := by
-  intro c hc
-  have : counter series k = some c := by
-    unfold counter at hc ⊢
-    cases alta
-    · simp at hc
-    · simpa [ha] using hc
-  exact ⟨this, List.mem_filterMap.mpr ⟨k, hk, this⟩⟩
+  · exact Or.inl ⟨hs, by simp [counter, Ne.symm hs]⟩
 
 /-- **No gaps.** Between two numbers of a series, every one in between is there. -/
 theorem no_gaps {ks : List Kept} (h : Ledger ks) (series : String) {c d : List Char} (hc : c ∈ counts ks series)
@@ -392,12 +602,8 @@ theorem no_gaps {ks : List Kept} (h : Ledger ks) (series : String) {c d : List C
   induction h generalizing c d with
   | empty => cases hc
   | @new ks usual n s stated asked hl hn hu ih =>
-    have hf : Follows ks s n := by
-      rcases number_follows hn with ⟨k, hk, he⟩ | hf
-      · exact absurd he (hu k hk)
-      · exact hf
-    rw [counts_append] at hc hd ⊢
-    rcases counter_new hf series with ⟨_, h⟩ | ⟨_, x, hx, h3, h4⟩
+    rw [counts_new hl hu] at hc hd ⊢
+    rcases follows_new hl hn hu series with ⟨_, h⟩ | ⟨_, x, hx, h3, h4⟩
     · rw [h] at hc hd ⊢
       simp only [Option.toList_none, List.append_nil] at hc hd ⊢
       exact ih hc hd h1 h2
@@ -419,14 +625,8 @@ theorem no_gaps {ks : List Kept} (h : Ledger ks) (series : String) {c d : List C
           exact ⟨e, Or.inl he, hv⟩
         · have := h3 d' hd'; omega
   | @again ks k alta hl hk ha ih =>
-    have old : ∀ x, x ∈ counts (ks ++ [{ k with alta }]) series → x ∈ counts ks series := by
-      intro x hx
-      rw [counts_append, List.mem_append] at hx
-      rcases hx with hx | hx
-      · exact hx
-      · exact (counter_again hk ha alta series x (by simpa using hx)).2
-    obtain ⟨e, he, hv⟩ := ih (old c hc) (old d hd) h1 h2
-    exact ⟨e, by rw [counts_append]; simp [he], hv⟩
+    rw [counts_again hl hk ha] at hc hd ⊢
+    exact ih hc hd h1 h2
 
 /-- **No repetition.** Two records of a series with the same place in the count are of the same invoice. -/
 theorem one_invoice_each {ks : List Kept} (h : Ledger ks) (series : String) {k l : Kept} (hk : k ∈ ks) (hl : l ∈ ks)
@@ -435,16 +635,12 @@ theorem one_invoice_each {ks : List Kept} (h : Ledger ks) (series : String) {k l
   induction h generalizing k l c d with
   | empty => cases hk
   | @new ks usual n s stated asked hs hn hu ih =>
-    have hf : Follows ks s n := by
-      rcases number_follows hn with ⟨k, hk, he⟩ | hf
-      · exact absurd he (hu k hk)
-      · exact hf
     have low : ∀ k' ∈ ks, ∀ c' d', counter series k' = some c' →
         counter series { alta := true, number := n, series := some s } = some d' → value c' < value d' := by
       intro k' hk' c' d' h1 h2
-      rcases counter_new hf series with ⟨_, h⟩ | ⟨_, x, hx, h3, _⟩
+      rcases follows_new hs hn hu series with ⟨_, h⟩ | ⟨_, x, hx, h3, _⟩
       · rw [h] at h2; cases h2
-      · rw [hx] at h2; cases h2; exact h3 c' (List.mem_filterMap.mpr ⟨k', hk', h1⟩)
+      · rw [hx] at h2; cases h2; exact h3 c' (counted hs series k' hk' c' h1)
     simp only [List.mem_append, List.mem_singleton] at hk hl
     rcases hk with hk | rfl <;> rcases hl with hl | rfl
     · exact ih hk hl hc hd hv
@@ -455,8 +651,8 @@ theorem one_invoice_each {ks : List Kept} (h : Ledger ks) (series : String) {k l
     simp only [List.mem_append, List.mem_singleton] at hk hl
     rcases hk with hk | rfl <;> rcases hl with hl | rfl
     · exact ih hk hl hc hd hv
-    · have := ih (l := o) hk ho hc (counter_again ho ha alta series d hd).1 hv; exact this
-    · have := ih (k := o) ho hl (counter_again ho ha alta series c hc).1 hd hv; exact this
+    · have := ih (l := o) hk ho hc hd hv; exact this
+    · have := ih (k := o) ho hl hc hd hv; exact this
     · rfl
 
 end Verifactu.Series

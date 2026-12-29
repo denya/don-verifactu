@@ -646,6 +646,6 @@ pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(next, path)?;
-    File::open(dir)?.sync_all()?;
+    crate::system::sync_dir(dir)?;
     Ok(())
 }

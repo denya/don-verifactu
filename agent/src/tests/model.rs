@@ -960,6 +960,63 @@ fn invoices_are_numbered_as_in_the_model() {
     ]);
 }
 
+/// Records of earlier versions may not keep their series: the journal is made up here, as no version writes it any more.
+#[test]
+#[ignore = "needs the Lean model: formal/scripts/diff-test.sh"]
+fn numbers_after_records_without_a_series_are_those_of_the_model() {
+    const HEADS: [&str; 5] = ["B", "B2026", "F-", "B1", "B20260"];
+    const TAILS: [&str; 17] = [
+        "20260017", "20260018", "20260019", "0017", "0018", "17", "18", "19", "1", "01", "1000001", "100017", "0001", "19990003",
+        "9", "10", "x",
+    ];
+    let w = World::new("model-old-series", 0x5151_0000_2626_0003);
+    let mut journal = w.journal(Env::Test);
+    let first = seal::alta(&mut journal, &config(), serde_json::from_value(invoice("F-1")).unwrap(), NOW).unwrap();
+    let cases = 6000;
+    for _ in 0..cases {
+        let mut records = Vec::new();
+        journal.entries.clear();
+        for _ in 0..w.below(6) {
+            let mut entry = first.clone();
+            let head = w.of(&HEADS);
+            entry.record.number = format!("{head}{}", w.of(&TAILS));
+            entry.record.series = w.one_in(2).then(|| head.to_owned());
+            if w.one_in(6) {
+                entry.record.operation = Operation::Cancel;
+            }
+            records.push(json!({
+                "alta": entry.record.operation == Operation::Alta, "number": entry.record.number, "series": entry.record.series
+            }));
+            journal.entries.push(entry);
+        }
+        let stated = (!w.one_in(4)).then(|| w.of(&HEADS));
+        let asked = w.one_in(2).then(|| format!("{}{}", stated.unwrap_or("B"), w.of(&TAILS)));
+        let request = json!({ "do": "number", "records": records, "usual": "F2026-", "series": stated, "number": asked });
+        let model = w.call(&request);
+        let date = Stamp::new(NOW).date();
+        match series::number(&journal, (stated, asked.as_deref()), Sort::Complete, date, &mut Vec::new()) {
+            Err(fail) => {
+                assert_eq!(json!(fail.code), model["says"], "{request}");
+                w.saw(&format!("{} {}", if asked.is_some() { "by hand:" } else { "automatic:" }, fail.code));
+            }
+            Ok((number, series)) => {
+                assert_eq!(json!({ "says": "ok", "number": number, "series": series }), model, "{request}");
+                w.saw(if asked.is_some() { "by hand: ok" } else { "automatic: ok" });
+            }
+        }
+        w.saw("states compared");
+    }
+    w.all_seen(&[
+        "by hand: ok",
+        "by hand: not_next",
+        "by hand: number",
+        "automatic: ok",
+        "automatic: ambiguous_series",
+        "automatic: not_next",
+        "automatic: number_used",
+    ]);
+}
+
 /// Chains that somebody has touched: both name the same places.
 #[test]
 #[ignore = "needs the Lean model: formal/scripts/diff-test.sh"]

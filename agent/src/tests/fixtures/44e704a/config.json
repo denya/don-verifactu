@@ -1,0 +1,9 @@
+{
+  "issuer": {
+    "nif": "89890001K",
+    "name": "EMISOR & PRUEBA"
+  },
+  "installation": "1",
+  "certificate": null,
+  "live": "0.2.0"
+}

@@ -4,7 +4,7 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-TESTS=7
+TESTS=8
 
 (cd "$FORMAL_DIR" && lake build --wfail verifactu-oracle)
 export VERIFACTU_ORACLE="$FORMAL_DIR/.lake/build/bin/verifactu-oracle"

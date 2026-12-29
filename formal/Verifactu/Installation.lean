@@ -303,7 +303,10 @@ private theorem told_apply {j : Journal} {ev : Event} {y : Int} (h : Told j y)
     split
     · exact h
     · split
-      · exact told_note (f := fun n => { n with confirmed := true }) (fun _ => ⟨rfl, id⟩) h
+      · rename_i year _ _
+        obtain ⟨n, hn, h1, h2⟩ := h
+        refine ⟨if n.year = year then { n with confirmed := true } else n, List.mem_map.mpr ⟨n, hn, rfl⟩, ?_⟩
+        split <;> exact ⟨h1, h2⟩
       · exact h
   | failed f => cases f <;> exact h
   | _ => exact h

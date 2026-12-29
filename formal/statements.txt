@@ -62,6 +62,10 @@ theorem Verifactu.Series.number_follows :
   Verifactu.Series.number ks usual stated asked = Except.ok (n, s) →
     (∃ k, k ∈ ks ∧ k.number = n) ∨ Verifactu.Series.Follows ks s n
 
+theorem Verifactu.Series.no_number_in_doubt :
+∀ {ks : List Verifactu.Series.Kept} {usual : String} {stated : Option String} {n s : String},
+  Verifactu.Series.number ks usual stated Option.none = Except.ok (n, s) → Verifactu.Series.doubts ks s = []
+
 theorem Verifactu.Series.no_gaps :
 ∀ {ks : List Verifactu.Series.Kept},
   Verifactu.Series.Ledger ks →
@@ -526,21 +530,22 @@ F66288D33EC3F01D Verifactu.Journal.Verdict.casesOn
 07CC5CF49A2DA5D5 Verifactu.Journal.Verdict.other
 6528A39885FCA47A Verifactu.Journal.Verdict.rec
 E6FC40212CDDC599 Verifactu.Journal.alreadyHeld
-8552A8ADA0C204DF Verifactu.Journal.apply
-6B79FAE24195751A Verifactu.Journal.apply._sparseCasesOn_10
+A63F635E615673E4 Verifactu.Journal.apply
+9A8948963809451D Verifactu.Journal.apply._sparseCasesOn_10
 EEBE7B4D628DE140 Verifactu.Journal.apply._sparseCasesOn_3
 544737E9B2E6197A Verifactu.Journal.apply._sparseCasesOn_4
-8A65791EE2773B45 Verifactu.Journal.apply._sparseCasesOn_7
+9FF16158D4DA59F3 Verifactu.Journal.apply._sparseCasesOn_7
 12D8273BF4D545B4 Verifactu.Journal.apply.match_1
-75FC63CE35237A6B Verifactu.Journal.apply.match_10
+CDDA21BD7B0DA997 Verifactu.Journal.apply.match_10
 3F15F1CB5868C0FA Verifactu.Journal.apply.match_3
-78D4AE5AB5DD2F0B Verifactu.Journal.apply.match_7
+83E456B846088656 Verifactu.Journal.apply.match_7
 9A8ED4B8AF0E6AD0 Verifactu.Journal.carried
 CB40593BF379FC66 Verifactu.Journal.choice
 CE5B2B957B951B51 Verifactu.Journal.choice.match_1
 758A8AC1F54D9861 Verifactu.Journal.conclude
 202DF90356FE1664 Verifactu.Journal.conclude._sparseCasesOn_1
 BCF55C4DF840FFEC Verifactu.Journal.conclude.match_1
+4EDE2BB1607F1297 Verifactu.Journal.confirm
 437470E9EA8C436D Verifactu.Journal.fresh
 BB8D92657247E89F Verifactu.Journal.gone
 2BD70C1EA85619F9 Verifactu.Journal.heldBy
@@ -638,7 +643,7 @@ B6C1F65FD83E89E2 Verifactu.Queue.Step.sealNew
 425D15E8A836B0A3 Verifactu.Queue.at_
 081586E97A29DA3C Verifactu.Queue.start
 E6EC32838AD4B968 Verifactu.Sealed.records
-81C236EBE061B50F Verifactu.Series.Follows
+58E0A9F2A713FA8F Verifactu.Series.Follows
 CFAECC36D60A780C Verifactu.Series.Kept
 B90789E57AA8EEC5 Verifactu.Series.Kept.alta
 B54410A5E4A10BB5 Verifactu.Series.Kept.mk
@@ -648,32 +653,54 @@ E2C49B196AFE0569 Verifactu.Series.Kept.series
 CE536ED69307DAD8 Verifactu.Series.Ledger.again
 9DDCAEE4C6C7E318 Verifactu.Series.Ledger.empty
 5FCCBA9EDF1CB078 Verifactu.Series.Ledger.new
-25A9E31756F6BC2B Verifactu.Series.Refusal
+D3650C953E03AD90 Verifactu.Series.Refusal
+9D646BDF4CFFA480 Verifactu.Series.Refusal.ambiguous
 9D646BDF4CFFA480 Verifactu.Series.Refusal.notNext
 9D646BDF4CFFA480 Verifactu.Series.Refusal.number
 9D646BDF4CFFA480 Verifactu.Series.Refusal.numberUsed
+DE618B990E222FB2 Verifactu.Series.Standing
+4C65E65256A318C3 Verifactu.Series.Standing.casesOn
+07FBFD11F3CC6C7C Verifactu.Series.Standing.ctorIdx
+DF00A5E88201F1FA Verifactu.Series.Standing.maybe
+DF00A5E88201F1FA Verifactu.Series.Standing.no
+A7A280D1B844C253 Verifactu.Series.Standing.rec
+DF00A5E88201F1FA Verifactu.Series.Standing.sure
 5EFD872238DA7201 Verifactu.Series.after
 0B17DA3E1F132F13 Verifactu.Series.alike
-B7BE753A56CE6EA7 Verifactu.Series.automatic
+E7371EABAA8A4FD2 Verifactu.Series.automatic
 FD45533E10DC98FF Verifactu.Series.bump
 42E855D2E184BA06 Verifactu.Series.bump._f
-3C99A6AE3B3D70FC Verifactu.Series.byHand
-42E4832F6720E87E Verifactu.Series.counter
-25B46537D59C826E Verifactu.Series.counts
+7E91A7047612DB4B Verifactu.Series.byHand
+8AA068B8C1BB726C Verifactu.Series.counter
+31FA343EA8C3D987 Verifactu.Series.counts
 316C8AF8A2323FB8 Verifactu.Series.digit
 9F55BB3CA56DF4AF Verifactu.Series.digits
-F10ED42D0583AD15 Verifactu.Series.further
+48D0C8B2A53FB801 Verifactu.Series.doubts
+C0EF318109C09965 Verifactu.Series.followers
+5D90793AF6B1015E Verifactu.Series.further
 A7FDB700676E4B1C Verifactu.Series.further.match_1
-DCC4B59760ED13A4 Verifactu.Series.last
+8E826B7264B2F349 Verifactu.Series.instDecidableEqStanding
+FA74496C7AC974BB Verifactu.Series.last
 32685A7927AE2DAF Verifactu.Series.nextIn
-810D0B2553EAA4B4 Verifactu.Series.number
+00DA48053E021E29 Verifactu.Series.number
 3259BF30273A0042 Verifactu.Series.number.match_1
 9EA7A0F37BA49393 Verifactu.Series.ofInvoice
-156899E41C549C81 Verifactu.Series.ofNumber
+27D124767989D9CE Verifactu.Series.ofNumber
 0A71B643E86ABFC3 Verifactu.Series.ofNumber.match_1
-25CDF47462265E0B Verifactu.Series.ofNumber.match_3
+40A7E44773D38D11 Verifactu.Series.originals
+FD42601C0DF2F01A Verifactu.Series.pick
+73C7A596E3936AB3 Verifactu.Series.pick._f
+4FF0295A9B66E2D2 Verifactu.Series.pick.match_1
+99F6B143B175CC3D Verifactu.Series.possible
+F9736A061F2A9A27 Verifactu.Series.possible._sparseCasesOn_3
+2E1BB3B206380CC2 Verifactu.Series.possible.match_1
+998DD562D844D5E5 Verifactu.Series.possible.match_3
+EB9358F3B43777E6 Verifactu.Series.readings
 E5E3B9EB7BC124E7 Verifactu.Series.rest
+B2F1A81886B441EE Verifactu.Series.see
 7B07111D7211AE9D Verifactu.Series.seriesOf
+08D03E020EA6CEE0 Verifactu.Series.standing
+5C3307E3642281D9 Verifactu.Series.standing.match_1
 C01D2BA9085259F9 Verifactu.Series.strip
 09F2D2E3BCCCD79A Verifactu.Series.strip._f
 18C986962E6D8E51 Verifactu.Series.strip.match_1
