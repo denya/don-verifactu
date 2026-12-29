@@ -2,7 +2,7 @@
 
 `verifactu` is a local Rust CLI for AI agents. It turns short [invoice JSON](contracts/issue.example.json) into a numbered invoice PDF with the VERI\*FACTU QR code, records it in a chain and sends the record to the AEAT with the taxpayer’s own certificate.
 
-> **Works with the AEAT’s test service.** On 29 December 2026 it accepted the first invoice sent with this program and a real certificate. No real invoice has been sent yet. The release carries no *declaración responsable*, so the program refuses the real service until the person who issues the invoices has signed one and the test service has accepted a record from this version. Known defects being fixed, both only in data written by an earlier build: automatic numbering can continue the wrong series, and a pending notice to leave VERI\*FACTU can be taken for a confirmed one.
+> **Works with the AEAT’s test service.** On 29 December 2026 it accepted the first invoice sent with this program and a real certificate. No real invoice has been sent yet. The release carries no *declaración responsable*, so the program refuses the real service until the person who issues the invoices has signed one and the test service has accepted a record from this version.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
