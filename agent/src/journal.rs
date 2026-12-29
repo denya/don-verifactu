@@ -35,6 +35,10 @@ pub(crate) struct Record {
     pub(crate) issuer: String,
     pub(crate) number: String,
     pub(crate) issue_date: String,
+    /// The series that the invoice was issued in; a correction and a cancellation carry that of the first record. Records of
+    /// an earlier version do not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) series: Option<String>,
     pub(crate) sealed_at: i64,
     pub(crate) hash: String,
     pub(crate) qr_url: Option<String>,

@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::fail::{Class, Fail};
 use crate::input::{CancelRequest, Env, SealRequest, StatedRecord, invoice_id};
 use crate::journal::{Entry, Event, Journal, Operation, Record, RecordResult, Status, sha256};
-use crate::{leave, paper};
+use crate::{leave, paper, series};
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Conflict, code, message)
@@ -68,6 +68,7 @@ struct New {
     digest: String,
     operation: Operation,
     qr_url: Option<String>,
+    series: Option<String>,
     stamp: Stamp,
     sealed: Sealed,
     document: Option<serde_json::Value>,
@@ -82,6 +83,7 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
         issuer: new.sealed.link.issuer.to_string(),
         number: new.sealed.link.number.to_string(),
         issue_date: new.sealed.link.date.iso(),
+        series: new.series,
         sealed_at: new.stamp.unix(),
         hash: new.sealed.link.hash.to_string(),
         qr_url: new.qr_url,
@@ -184,6 +186,19 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
         paper::keeps(journal, &request.invoice, request.environment)?;
     }
     let history = history(journal, alta.id())?;
+    // Decided once, with the first record of the invoice: every later one carries it.
+    let number = alta.id().number.as_str();
+    let series = if history.last.is_none() {
+        let read = series::of_number(journal, request.series.as_deref(), number, alta.id().date.year(), &mut Vec::new())?;
+        // A number that does not end in digits has no series to read off it: it is left unsaid.
+        Some(read).filter(|series| series != number)
+    } else {
+        let own = series::of_invoice(journal, number);
+        if request.series.as_ref().is_some_and(|stated| own.as_ref() != Some(stated)) {
+            return Err(Fail::new(Class::InvalidInput, "series", "una corrección no cambia la serie de la factura"));
+        }
+        own
+    };
     let correction = match (request.corrects_record, history.last) {
         (false, None) => Correction::None,
         (false, Some(_)) => return Err(conflict("number_used", format!("{} ya tiene registro", alta.id().number))),
@@ -199,7 +214,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
     let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
     let request_id = request.request_id;
     let operation = Operation::Alta;
-    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, stamp, sealed, document: None })))
+    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, series, stamp, sealed, document: None })))
 }
 
 /// Seals the cancellation of an invoice that should not have been issued.
@@ -221,7 +236,8 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
     let request_id = request.request_id;
     let operation = Operation::Cancel;
-    store(journal, New { request_id, digest, operation, qr_url: None, stamp, sealed, document: None })
+    let series = series::of_invoice(journal, &request.number);
+    store(journal, New { request_id, digest, operation, qr_url: None, series, stamp, sealed, document: None })
 }
 
 /// Settles a record that the program cannot settle, with what a person has seen at the AEAT.

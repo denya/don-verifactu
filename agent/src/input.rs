@@ -17,6 +17,9 @@ pub(crate) struct SealRequest {
     /// Corrects the record of an invoice that is already recorded; the invoice itself does not change.
     #[serde(default)]
     pub(crate) corrects_record: bool,
+    /// The series of a new invoice, for a caller that keeps its own count. Without it, what goes before its last digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) series: Option<String>,
     pub(crate) invoice: Invoice,
 }
 

@@ -1,7 +1,7 @@
 //! An invoice from end to end: numbers, sums, interruptions and the paper itself.
 use super::*;
 use crate::issue::{Document, IssueRequest, issue as run, preview};
-use crate::{document_file, pdf};
+use crate::{document_file, pdf, seal};
 
 const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
 
@@ -910,4 +910,114 @@ fn a_slow_clock_is_refused_as_this_program_s_own_safeguard() {
     assert_eq!(refused.code, "clock");
     assert!(refused.message.contains("salvaguarda de este programa"), "{}", refused.message);
     assert!(!refused.message.contains("7."), "{}", refused.message);
+}
+
+/// The number that an invoice of this series would take now.
+fn upcoming(dir: &Path, series: &str, id: &str, now: i64) -> String {
+    let request: IssueRequest = serde_json::from_value(ordered(id, Some(series), None)).unwrap();
+    preview(&Journal::open(dir).unwrap(), &config(), Some(ADDRESS), &request, now).unwrap().invoice.number
+}
+
+fn cancel_at(dir: &Path, number: &str, id: &str, now: i64) -> Result<Entry, Fail> {
+    let request = json!({ "requestId": id, "environment": "test", "number": number, "issueDate": "2026-12-29" });
+    seal::cancel(&mut Journal::open(dir)?, &config(), serde_json::from_value(request)?, now)
+}
+
+/// Closing review: a rejected cancellation of «B20260017» moved the series «B» to «B20260018».
+#[test]
+fn a_cancellation_or_a_correction_moves_no_counter() {
+    let t = Temp::new("counters");
+    made(&t.0, &ordered("a", Some("B"), None));
+    made(&t.0, &ordered("b", Some("B2026"), Some("B20260017")));
+    assert_eq!(upcoming(&t.0, "B", "p1", NOW), "B0002");
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    cancel_at(&t.0, "B20260017", "c", NOW + 100).unwrap();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(upcoming(&t.0, "B", "p2", NOW + 200), "B0002");
+    assert_eq!(upcoming(&t.0, "B2026", "p3", NOW + 200), "B20260018");
+}
+
+/// Issues, seals, sends, rejects, cancels and corrects at random in series whose numbers read into one another. The model is
+/// one counter for each series, and nothing but a new invoice moves it.
+#[test]
+fn numbers_follow_a_simple_model_whatever_happens_to_invoices() {
+    const SERIES: [&str; 3] = ["B", "B2026", "B2026-"];
+    for seed in [1_u64, 7, 2026, 99_991] {
+        let t = Temp::new(&format!("model-{seed}"));
+        let mut state = seed;
+        let mut roll = |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(sides).unwrap()).unwrap()
+        };
+        let mut next = [1_u32; 3];
+        // Every invoice made here, as the record of it was written.
+        let mut invoices: Vec<Value> = Vec::new();
+        let mut clock = NOW;
+        for step in 0..70 {
+            clock += 100;
+            let entries = Journal::open(&t.0).unwrap().entries;
+            match roll(7) {
+                0 | 1 => {
+                    let i = roll(3);
+                    let entry = try_issue(&t.0, &ordered(&format!("i{step}"), Some(SERIES[i]), None), clock).unwrap();
+                    assert_eq!(entry.record.number, format!("{}{:04}", SERIES[i], next[i]), "seed {seed}, step {step}");
+                    invoices.push(serde_json::to_value(Document::load(&entry).unwrap().unwrap().invoice).unwrap());
+                    next[i] += 1;
+                }
+                // The caller keeps the count itself and only seals.
+                2 => {
+                    let i = roll(3);
+                    let number = format!("{}{:04}", SERIES[i], next[i]);
+                    let mut request = invoice(&number);
+                    request["requestId"] = format!("s{step}").into();
+                    request["series"] = SERIES[i].into();
+                    seal_at(&t.0, request.clone(), clock).unwrap();
+                    invoices.push(request["invoice"].clone());
+                    next[i] += 1;
+                }
+                3 | 4 => {
+                    send(&t.0, &Pretend::says([OK, REJECTED][roll(2)]), clock).unwrap();
+                }
+                5 if !entries.is_empty() => {
+                    let number = entries[roll(entries.len())].record.number.clone();
+                    let done = cancel_at(&t.0, &number, &format!("c{step}"), clock);
+                    assert!(done.map_or_else(|e| ["not_settled", "cancelled"].contains(&e.code), |_| true));
+                }
+                6 if !invoices.is_empty() => {
+                    let invoice = &invoices[roll(invoices.len())];
+                    let request = json!({
+                        "requestId": format!("r{step}"), "environment": "test", "correctsRecord": true, "invoice": invoice,
+                    });
+                    let done = seal_at(&t.0, request, clock);
+                    assert!(done.map_or_else(|e| ["not_settled", "cancelled"].contains(&e.code), |_| true));
+                }
+                _ => {}
+            }
+            for (i, series) in SERIES.iter().enumerate() {
+                let said = upcoming(&t.0, series, &format!("p{step}-{i}"), clock);
+                assert_eq!(said, format!("{series}{:04}", next[i]), "seed {seed}, step {step}");
+            }
+        }
+        // Each record keeps the series of its invoice, whatever kind of record it is.
+        for entry in Journal::open(&t.0).unwrap().entries {
+            let series = SERIES.iter().rev().find(|s| entry.record.number.starts_with(*s)).unwrap();
+            let kept = serde_json::to_value(&entry.record).unwrap();
+            assert_eq!(kept["series"].as_str(), Some(*series), "{}", entry.record.number);
+        }
+    }
+}
+
+/// A number given without its series, whose digits start with the year, can be read in two ways: that is said.
+#[test]
+fn a_series_read_from_the_number_is_said_to_be_a_guess() {
+    let t = Temp::new("guess");
+    let warnings = made(&t.0, &ordered("a", None, Some("B20260017"))).1.warnings;
+    assert!(said(&warnings, "«B2026»"), "{warnings:?}");
+    // Another series reads the same numbers: before starting it, that is said too.
+    let warnings = made(&t.0, &ordered("b", Some("B2026"), None)).1.warnings;
+    assert!(said(&warnings, "B20260017"), "{warnings:?}");
+    let warnings = made(&t.0, &ordered("c", None, Some("F-0001"))).1.warnings;
+    assert!(!said(&warnings, "se ha leído"), "{warnings:?}");
 }
