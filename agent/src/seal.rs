@@ -98,8 +98,9 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
 
 /// The exact time of a new record (art. 7.e of Orden HAC/1177/2024), once the last ones are seen to be in order.
 ///
-/// A clock that lags less than the minute that the law allows does not break the order of the records. One that lags more
-/// would write a time before that of the last record: nothing is sealed until it is right.
+/// A safeguard of this program, not a rule that it quotes: records follow one another in the order in which they are made,
+/// so a clock that lags more than a minute behind the last one stops the sealing until it is right. A smaller lag takes the
+/// time of the last record.
 pub(crate) fn stamp(journal: &Journal, now: i64) -> Result<Stamp, Fail> {
     if let Some(problem) = check_chain(journal.entries.get(journal.entries.len().saturating_sub(2)..).unwrap_or_default()).first()
     {
@@ -109,8 +110,8 @@ pub(crate) fn stamp(journal: &Journal, now: i64) -> Result<Stamp, Fail> {
     let lag = last.saturating_sub(now);
     if lag > 60 {
         let message = format!(
-            "el reloj de este equipo va {lag} s por detrás del último registro: corríjalo antes de registrar (los registros van \
-             por orden de generación, con un margen de un minuto: art. 7.a y 7.i Orden HAC/1177/2024)"
+            "el reloj de este equipo va {lag} s por detrás del último registro: corríjalo antes de registrar. Es una \
+             salvaguarda de este programa, para que ningún registro lleve una hora anterior a la del que le precede"
         );
         return Err(Fail::new(Class::Setup, "clock", message));
     }

@@ -458,7 +458,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     };
     let test = certificate.is_some();
     let clock = Aeat::new(Env::Test, None).clock_ahead(unix()?);
-    // One minute is the margin of art. 7.f of Orden HAC/1177/2024.
+    // A safeguard of this program: the AEAT warns of a time ahead of its own (error 2004).
     if let Ok(Some(ahead)) = clock
         && ahead.unsigned_abs() > 60
     {

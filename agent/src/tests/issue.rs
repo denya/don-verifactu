@@ -542,8 +542,8 @@ fn nothing_is_sealed_before_the_time_of_the_last_record() {
     try_issue(&t.0, &order("a"), new_year).unwrap();
     let back = try_issue(&t.0, &order("b"), new_year - 3600).unwrap_err();
     assert_eq!((back.code, count(&t.0)), ("clock", 1));
-    assert!(back.message.contains("art. 7"), "{}", back.message);
-    // Within the minute that the law allows, the date follows the time of the record, not the clock that lags.
+    assert!(back.message.contains("salvaguarda"), "{}", back.message);
+    // Within a minute, the date follows the time of the record, not the clock that lags.
     let (entry, _) = made_at(&t.0, &order("c"), new_year - 20);
     assert_eq!((entry.record.sealed_at, entry.record.issue_date.as_str()), (new_year, "2027-01-01"));
 }
@@ -899,4 +899,15 @@ fn a_simplified_corrective_invoice_may_share_the_series_of_the_simplified_ones()
     let (entry, document) = made(&t.0, &corrective);
     assert_eq!(entry.record.number, "S2026-0002");
     assert!(said(&document.warnings, "7.1.a"), "{:?}", document.warnings);
+}
+
+/// Review round 3: the refusal of a slow clock cited articles that do not ask for it (art. 3 sets 7.f and 7.i aside).
+#[test]
+fn a_slow_clock_is_refused_as_this_program_s_own_safeguard() {
+    let t = Temp::new("own-clock");
+    issue(&t.0, "F-1");
+    let refused = try_issue(&t.0, &order("a"), NOW - 600).unwrap_err();
+    assert_eq!(refused.code, "clock");
+    assert!(refused.message.contains("salvaguarda de este programa"), "{}", refused.message);
+    assert!(!refused.message.contains("7."), "{}", refused.message);
 }
