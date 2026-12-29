@@ -1,0 +1,147 @@
+//! Every kind of record against the AEAT's own XSD, with `xmllint`, and the rules between fields.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_imports,
+    reason = "a test stops at the first surprise"
+)]
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+
+use verifactu_core::*;
+
+fn id(number: &str) -> InvoiceId {
+    InvoiceId {
+        issuer: Nif::new("89890001K").unwrap(),
+        number: SeriesNumber::new(number).unwrap(),
+        date: Date::parse("d", "2026-12-29").unwrap(),
+    }
+}
+
+fn cents(n: i64) -> Cents {
+    Cents::new(n).unwrap()
+}
+
+fn line(regime: Regime, tax: Tax) -> Line {
+    Line { regime, base: cents(10_000), tax }
+}
+
+fn vat21() -> Line {
+    line(Regime::General, Tax::Charged { rate: Rate::General, tax: cents(2100) })
+}
+
+fn local() -> Party {
+    Party { name: Text::new("n", "Ñandú & <Cía>").unwrap(), id: PartyId::Nif(Nif::new("A28015865").unwrap()) }
+}
+
+fn abroad(kind: IdKind) -> Party {
+    let (country, id) = (Country::new("DE").unwrap(), Text::new("id", "DE123456789").unwrap());
+    Party { name: Text::new("n", "GmbH").unwrap(), id: PartyId::Foreign { country, kind, id } }
+}
+
+fn parts(kind: Kind, recipient: impl Into<Option<Party>>, lines: Vec<Line>) -> AltaParts {
+    AltaParts {
+        id: id("F-2026-001"),
+        issuer_name: Text::new("n", "EMISOR DE PRUEBA").unwrap(),
+        kind,
+        operation_date: Some(Date::parse("d", "2026-12-01").unwrap()),
+        description: Text::new("d", "Servicios ]]> de consultoría").unwrap(),
+        recipient: recipient.into(),
+        lines,
+    }
+}
+
+fn software() -> Software {
+    Software {
+        producer: Text::new("p", "PRODUCTOR").unwrap(),
+        producer_nif: Nif::new("89890001K").unwrap(),
+        name: Text::new("n", "Verifactu").unwrap(),
+        id: Text::new("i", "V1").unwrap(),
+        version: Text::new("v", "0.1.0").unwrap(),
+        installation: Text::new("i", "prueba-1").unwrap(),
+    }
+}
+
+fn corrective(code: RectifyCode, how: Rectified) -> Kind {
+    Kind::Corrective { code, how, of: vec![id("F-2026-000")] }
+}
+
+#[test]
+fn every_kind_of_record_satisfies_the_schema() {
+    let exempt = |regime, e| line(regime, Tax::Exempt(e));
+    let minus =
+        Line { regime: Regime::General, base: cents(-10_000), tax: Tax::Charged { rate: Rate::General, tax: cents(-2100) } };
+    let substitution = Rectified::BySubstitution { base: cents(10_000), tax: cents(2100) };
+    let place = line(Regime::General, Tax::NotSubject(NoSubject::Place));
+    let cases = [
+        parts(Kind::Complete, local(), vec![vat21(), line(Regime::General, Tax::Reverse)]),
+        parts(Kind::Complete, abroad(IdKind::Vat), vec![place, line(Regime::General, Tax::NotSubject(NoSubject::Law))]),
+        parts(Kind::Complete, abroad(IdKind::Vat), vec![exempt(Regime::General, Exemption::Art25)]),
+        parts(Kind::Complete, abroad(IdKind::Other), vec![exempt(Regime::Export, Exemption::Art21)]),
+        parts(Kind::Simplified, None, vec![vat21()]),
+        parts(corrective(RectifyCode::R1, Rectified::ByDifference), local(), vec![minus]),
+        parts(corrective(RectifyCode::R4, substitution), local(), vec![vat21()]),
+        parts(corrective(RectifyCode::R5, Rectified::ByDifference), None, vec![minus]),
+    ];
+    let (software, reference) = (software(), Text::new("r", "1").unwrap());
+    let at = Stamp::new(1_798_542_000, Zone::Peninsula);
+    let mut records = String::new();
+    let mut previous: Option<Link> = None;
+    let mut push = |sealed: Sealed| {
+        write!(records, "<lr:RegistroFactura>{}</lr:RegistroFactura>", sealed.xml).unwrap();
+        Some(sealed.link)
+    };
+    let corrections = [Correction::None, Correction::OfAccepted, Correction::OfRejected, Correction::OfRejectedCorrection];
+    for (case, correction) in cases.into_iter().zip(corrections.into_iter().cycle()) {
+        let alta = Alta::new(case).unwrap();
+        previous = push(seal(&alta, correction, &software, previous.as_ref(), &reference, at));
+    }
+    for state in [(Prior::Held, Rejected::No), (Prior::NotHeld, Rejected::Yes)] {
+        previous = push(seal_cancellation(&id("F-2026-001"), state, &software, previous.as_ref(), &reference, at));
+    }
+    let ns = "https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws";
+    let message = format!(
+        "<lr:RegFactuSistemaFacturacion xmlns:lr=\"{ns}/SuministroLR.xsd\" xmlns:sf=\"{ns}/SuministroInformacion.xsd\"><lr:Cabecera><sf:ObligadoEmision><sf:NombreRazon>E</sf:NombreRazon><sf:NIF>89890001K</sf:NIF></sf:ObligadoEmision></lr:Cabecera>{records}</lr:RegFactuSistemaFacturacion>"
+    );
+    let schema = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/aeat/SuministroLR.xsd");
+    let catalog = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/aeat/catalog.xml");
+    let mut lint = Command::new("xmllint")
+        .args(["--nonet", "--noout", "--schema", schema, "-"])
+        .env("XML_CATALOG_FILES", catalog)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    lint.stdin.take().unwrap().write_all(message.as_bytes()).unwrap();
+    let out = lint.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn rules_between_fields() {
+    let refused = |p: AltaParts, field: &str| assert_eq!(Alta::new(p).unwrap_err().field, field);
+    refused(parts(Kind::Complete, None, vec![vat21()]), "recipient");
+    refused(parts(Kind::Simplified, local(), vec![vat21()]), "recipient");
+    refused(parts(Kind::Complete, local(), vec![]), "lines");
+    refused(parts(Kind::Complete, local(), vec![vat21(); 13]), "lines");
+    refused(parts(Kind::Complete, local(), vec![line(Regime::Export, Tax::Reverse)]), "lines");
+    refused(parts(Kind::Complete, local(), vec![line(Regime::General, Tax::Exempt(Exemption::Art21))]), "lines");
+    refused(parts(Kind::Complete, local(), vec![line(Regime::General, Tax::Exempt(Exemption::Art25))]), "lines");
+    let wrong = line(Regime::General, Tax::Charged { rate: Rate::General, tax: cents(9000) });
+    refused(parts(Kind::Complete, local(), vec![wrong]), "lines");
+    let big = Line { regime: Regime::General, base: cents(400_000), tax: Tax::NotSubject(NoSubject::Law) };
+    refused(parts(Kind::Simplified, None, vec![big]), "lines");
+    let mut late = parts(Kind::Complete, local(), vec![vat21()]);
+    late.operation_date = Some(Date::parse("d", "2026-12-30").unwrap());
+    refused(late, "operationDate");
+    let mut old = parts(Kind::Complete, local(), vec![vat21()]);
+    old.id.date = Date::parse("d", "2024-10-27").unwrap();
+    old.operation_date = None;
+    refused(old, "issueDate");
+    let good = Alta::new(parts(Kind::Complete, local(), vec![vat21(), vat21()])).unwrap();
+    assert_eq!((good.tax().get(), good.total().get()), (4200, 24_200));
+}

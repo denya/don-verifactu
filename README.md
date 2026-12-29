@@ -1,0 +1,56 @@
+# verifactu
+
+Records Spanish invoices in **VERI\*FACTU** and sends them to the AEAT from the taxpayer's own computer, with their own certificate. One program, `verifactu`, for one taxpayer (autónomo or company), driven by an accounting program or by an AI assistant.
+
+> **Not ready for real invoices.** The producer's *declaración responsable* is a draft, and no record has been sent to the AEAT yet, not even to its test service. The program refuses the real service until both are done.
+
+- **Nothing in between.** It talks to two addresses of the AEAT and to nobody else.
+- **The certificate stays where it is.** The program keeps its path; the person types the password, which goes to the macOS Keychain. The assistant or program that calls it sees neither.
+- **A record is never lost or doubled.** Each one is on disk before it is acknowledged and is always sent as the same bytes.
+- **VERI\*FACTU only.** The other mode (local signature and event log) does not exist here.
+
+## Use
+
+Each command writes one JSON object: `{"contract":1,"ok":true,"result":…}` or `{"contract":1,"ok":false,"error":{"class","code","message"}}`.
+
+```sh
+cargo install --locked --path agent
+
+echo '{"nif":"…","name":"…","zone":"peninsula"}' | verifactu setup
+verifactu cert ~/Certificados/mio.p12     # asks the person for the password
+verifactu doctor                          # what is missing
+verifactu rehearse                        # a made-up invoice, to the AEAT's test service
+verifactu go-live --accept                # opens the real service
+
+verifactu seal < contracts/seal.example.json   # records, and returns the QR code to print
+verifactu flush production --wait              # sends what is pending
+```
+
+`verifactu help` lists the rest. The caller numbers the invoice, prints it with the returned QR code, and calls `flush` after each invoice and at least every hour while something is pending.
+
+`seal` is idempotent by `requestId`: after an error of class `network`, `store` or no answer at all, repeat the same request. After `invalid_input`, `conflict` or `setup` nothing was recorded.
+
+**Going live is a commitment** until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024). The notice to leave (art. 17.3) is not implemented yet.
+
+## How it is checked
+
+| What | How |
+|---|---|
+| Hash | The AEAT's three official examples |
+| XML | Each kind of record and the whole message against the AEAT's schemas (`contracts/aeat`) |
+| Amounts, dates, tax ids | Proved for every input with [Kani](https://github.com/model-checking/kani) (`core/src/proofs.rs`) |
+| Power cuts, altered files, several writers | Tests that cut the journal at many bytes, alter it and write from eight threads |
+| Certificate and TLS | A test server that demands the client certificate |
+| Code | `unsafe` forbidden; clippy `pedantic` plus no panics, no casts, no floats, no unchecked arithmetic in the lints of `Cargo.toml` |
+
+```sh
+cargo fmt --check && cargo clippy --all-targets && cargo test
+cargo kani -p verifactu-core
+```
+
+`xmllint` and `openssl` are needed for the tests.
+
+- [CONFORMITY.md](CONFORMITY.md): each legal requirement and where it is met (in Spanish; it is part of the declaration).
+- [SECURITY.md](SECURITY.md): what is protected, and what is not.
+
+Apache-2.0.

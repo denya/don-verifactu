@@ -1,0 +1,14 @@
+[package]
+name = "verifactu-core"
+description = "Pure rules of VERI*FACTU records: money, hash chain, XML and QR. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+
+[lints]
+workspace = true

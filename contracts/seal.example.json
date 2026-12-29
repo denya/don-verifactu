@@ -1,0 +1,14 @@
+{
+  "requestId": "2026-0001",
+  "environment": "test",
+  "invoice": {
+    "issuerNif": "89890001K",
+    "number": "2026-0001",
+    "issueDate": "2026-12-29",
+    "type": "F1",
+    "description": "Servicios de consultoría",
+    "recipient": { "name": "CLIENTE DE PRUEBA", "nif": "A28015865" },
+    "lines": [{ "treatment": "S1", "baseCents": 100000, "rateBps": 2100, "taxCents": 21000 }],
+    "totalCents": 121000
+  }
+}

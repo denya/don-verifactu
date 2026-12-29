@@ -1,0 +1,49 @@
+DECLARACIÓN RESPONSABLE DEL SISTEMA INFORMÁTICO DE FACTURACIÓN
+
+1.a) Nombre del sistema informático a que se refiere esta declaración responsable:
+     {system}
+
+1.b) Código identificador del sistema informático a que se refiere el apartado a) de esta declaración responsable:
+     {id}
+
+1.c) Identificador completo de la versión concreta del sistema informático a que se refiere esta declaración responsable:
+     {version}
+
+1.d) Componentes, hardware y software, de que consta el sistema informático a que se refiere esta declaración responsable, junto con una breve descripción de lo que hace dicho sistema informático y de sus principales funcionalidades:
+     Componente de software de código abierto (licencia Apache-2.0), sin hardware propio. Se ejecuta en el equipo del obligado tributario. Genera y encadena los registros de facturación de alta y de anulación, calcula su huella, produce el código QR, remite los registros a la Agencia Tributaria con el certificado del propio obligado y guarda las respuestas. No numera las facturas ni genera el documento de factura: lo hace el sistema que lo integra, que debe disponer de su propia declaración responsable e indicar en ella la versión de este componente. Los componentes de terceros y sus versiones constan en el fichero Cargo.lock de esta versión.
+
+1.e) Indicación de si el sistema informático a que se refiere esta declaración responsable se ha producido de tal manera que, a los efectos de cumplir con el Reglamento, solo pueda funcionar exclusivamente como «VERI*FACTU»:
+     S - Sí
+
+1.f) Indicación de si el sistema informático a que se refiere la declaración responsable permite ser usado por varios obligados tributarios o por un mismo usuario para dar soporte a la facturación de varios obligados tributarios:
+     N - No
+
+1.g) Tipos de firma utilizados para firmar los registros de facturación y de evento en el caso de que el sistema informático a que se refiere esta declaración responsable no sea utilizado como «VERI*FACTU»:
+     Producto exclusivamente «VERI*FACTU»: no se realiza una firma electrónica expresa de los registros de facturación generados, ya que la normativa considera que quedan firmados al ser remitidos correctamente a los servicios electrónicos de la Agencia Tributaria con la debida autenticación mediante el adecuado certificado electrónico cualificado.
+
+1.h) Razón social de la entidad productora del sistema informático a que se refiere esta declaración responsable:
+     {producer}
+
+1.i) Número de identificación fiscal (NIF) español de la entidad productora del sistema informático a que se refiere esta declaración responsable:
+     {nif}
+
+1.j) Dirección postal completa de contacto de la entidad productora del sistema informático a que se refiere esta declaración responsable:
+     {address}
+
+1.k) La entidad productora del sistema informático a que se refiere esta declaración responsable hace constar que dicho sistema informático, en la versión indicada en ella, cumple con lo dispuesto en el artículo 29.2.j) de la Ley 58/2003, de 17 de diciembre, General Tributaria, en el Reglamento que establece los requisitos que deben adoptar los sistemas y programas informáticos o electrónicos que soporten los procesos de facturación de empresarios y profesionales, y la estandarización de formatos de los registros de facturación, aprobado por el Real Decreto 1007/2023, de 5 de diciembre, en la Orden HAC/1177/2024, de 17 de octubre, y en la sede electrónica de la Agencia Estatal de Administración Tributaria para todo aquello que complete las especificaciones de dicha orden.
+
+1.l) Fecha en que la entidad productora de este sistema informático suscribe esta declaración responsable del mismo:
+     {signedOn}
+     Lugar en que la entidad productora de este sistema informático suscribe esta declaración responsable del mismo:
+     {place}
+
+ANEXO
+
+2.a) Otras formas de contacto con la entidad productora del sistema informático a que se refiere esta declaración responsable:
+     {contact}
+
+2.b) Direcciones de internet de la entidad productora e histórico de declaraciones responsables:
+     {repository}
+
+2.c) Forma en que se cumplen las especificaciones técnicas y funcionales:
+     Consta, requisito a requisito, en el fichero CONFORMITY.md de esta versión.

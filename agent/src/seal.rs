@@ -1,0 +1,201 @@
+//! Decides what a request means for the chain, and seals it. No network.
+use serde::Serialize;
+use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
+
+use crate::answer::recompute;
+use crate::config::Config;
+use crate::fail::{Class, Fail};
+use crate::input::{CancelRequest, SealRequest, invoice_id};
+use crate::journal::{Entry, Event, Journal, Operation, Record, Status, sha256};
+
+fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
+    Fail::new(Class::Conflict, code, message)
+}
+
+/// What the journal knows of one invoice.
+struct History {
+    held: bool,
+    cancelled: bool,
+    last: Option<(Operation, Status)>,
+}
+
+fn history(journal: &Journal, id: &InvoiceId) -> Result<History, Fail> {
+    let mut h = History { held: false, cancelled: false, last: None };
+    for e in journal.entries.iter().filter(|e| e.record.number == id.number.as_str()) {
+        if e.record.issue_date != id.date.iso() {
+            return Err(conflict("number_used", format!("{} ya se expidió con fecha {}", id.number, e.record.issue_date)));
+        }
+        if matches!(e.status, Status::Accepted | Status::AcceptedWithErrors) {
+            h.held = e.record.operation == Operation::Alta;
+            h.cancelled = e.record.operation == Operation::Cancel;
+        }
+        h.last = Some((e.record.operation, e.status));
+    }
+    Ok(h)
+}
+
+impl History {
+    /// The state of the invoice, once the AEAT has answered about all its records.
+    fn settled(&self) -> Result<(Operation, Status), Fail> {
+        match self.last {
+            None => Err(conflict("unknown_invoice", "no hay ningún registro de esa factura")),
+            Some((_, Status::Queued | Status::Unknown | Status::NeedsReview)) => {
+                Err(conflict("not_settled", "la AEAT aún no ha respondido sobre el registro anterior de esa factura"))
+            }
+            Some(_) if self.cancelled => Err(conflict("cancelled", "la factura está anulada y su número no se reutiliza")),
+            Some(last) => Ok(last),
+        }
+    }
+}
+
+/// The record already sealed for this request, if any.
+fn repeated<'a>(journal: &'a Journal, request_id: &str, digest: &str) -> Result<Option<&'a Entry>, Fail> {
+    match journal.entries.iter().find(|e| e.record.request_id == request_id) {
+        Some(e) if e.record.request_sha256 == digest => Ok(Some(e)),
+        Some(_) => Err(conflict("request_changed", format!("la petición {request_id} ya se registró con otros datos"))),
+        None => Ok(None),
+    }
+}
+
+/// What is to be written, once every check has passed.
+struct New {
+    request_id: String,
+    digest: String,
+    operation: Operation,
+    qr_url: Option<String>,
+    stamp: Stamp,
+    sealed: Sealed,
+}
+
+fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
+    let record = Record {
+        seq: journal.entries.len(),
+        request_id: new.request_id,
+        request_sha256: new.digest,
+        operation: new.operation,
+        issuer: new.sealed.link.issuer.to_string(),
+        number: new.sealed.link.number.to_string(),
+        issue_date: new.sealed.link.date.iso(),
+        sealed_at: new.stamp.unix(),
+        hash: new.sealed.link.hash.to_string(),
+        qr_url: new.qr_url,
+        xml: new.sealed.xml,
+    };
+    // The record is recomputed from its own XML before it is written: what is sent is what was hashed.
+    if recompute(&record.xml).map(|(hash, _)| hash).as_ref() != Some(&record.hash) {
+        return Err(Fail::new(Class::Store, "self_check", "el registro no reproduce su huella; no se ha guardado"));
+    }
+    journal.append(Event::Sealed { record })?;
+    journal.entries.last().cloned().ok_or_else(|| Fail::new(Class::Store, "io", "el registro no se ha guardado"))
+}
+
+/// The exact time of a new record (art. 7.e of Orden HAC/1177/2024), once the last ones are seen to be in order.
+///
+/// A clock that is set back a few seconds does not break the order of the records; after a greater correction the true time counts.
+fn stamp(journal: &Journal, config: &Config, now: i64) -> Result<Stamp, Fail> {
+    if let Some(problem) = check_chain(journal.entries.get(journal.entries.len().saturating_sub(2)..).unwrap_or_default()).first()
+    {
+        return Err(Fail::new(Class::Store, "chain_broken", format!("registro {}: {}", problem.seq, problem.problem)));
+    }
+    let last = journal.entries.last().map_or(now, |e| e.record.sealed_at);
+    let unix = if last.saturating_sub(now) <= 60 { now.max(last) } else { now };
+    Ok(Stamp::new(unix, config.zone.into()))
+}
+
+fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
+    Ok(Text::new("reference", &journal.entries.len().to_string())?)
+}
+
+/// Seals the record of an invoice, or returns the one that this request already sealed.
+pub(crate) fn alta(journal: &mut Journal, config: &Config, request: SealRequest, now: i64) -> Result<Entry, Fail> {
+    match prepare(journal, config, request, now)? {
+        Prepared::Done(entry) => Ok(*entry),
+        Prepared::New(new) => store(journal, *new),
+    }
+}
+
+/// Everything that `alta` checks, and nothing written.
+pub(crate) fn check(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<(), Fail> {
+    prepare(journal, config, request, now).map(drop)
+}
+
+enum Prepared {
+    Done(Box<Entry>),
+    New(Box<New>),
+}
+
+fn prepare(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<Prepared, Fail> {
+    let digest = sha256(&serde_json::to_vec(&request)?);
+    if let Some(done) = repeated(journal, &request.request_id, &digest)? {
+        return Ok(Prepared::Done(Box::new(done.clone())));
+    }
+    let alta = request.invoice.check(&config.issuer)?;
+    let stamp = stamp(journal, config, now)?;
+    if alta.id().date > stamp.date() {
+        return Err(Fail::new(Class::InvalidInput, "issueDate", "la fecha de expedición es posterior a hoy"));
+    }
+    let history = history(journal, alta.id())?;
+    let correction = match (request.corrects_record, history.last) {
+        (false, None) => Correction::None,
+        (false, Some(_)) => return Err(conflict("number_used", format!("{} ya tiene registro", alta.id().number))),
+        (true, _) => match history.settled()? {
+            (Operation::Alta, Status::Rejected) if history.held => Correction::OfRejectedCorrection,
+            _ if history.held => Correction::OfAccepted,
+            _ => Correction::OfRejected,
+        },
+    };
+    let previous = journal.entries.last().map(|e| e.record.link()).transpose()?;
+    let software = config.software(request.environment)?;
+    let sealed = seal(&alta, correction, &software, previous.as_ref(), &reference(journal)?, stamp);
+    let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
+    let request_id = request.request_id;
+    Ok(Prepared::New(Box::new(New { request_id, digest, operation: Operation::Alta, qr_url, stamp, sealed })))
+}
+
+/// Seals the cancellation of an invoice that should not have been issued.
+pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequest, now: i64) -> Result<Entry, Fail> {
+    let digest = sha256(&serde_json::to_vec(&request)?);
+    if let Some(done) = repeated(journal, &request.request_id, &digest)? {
+        return Ok(done.clone());
+    }
+    let id = invoice_id(&config.issuer, &request.number, &request.issue_date)?;
+    let history = history(journal, &id)?;
+    let last = history.settled()?;
+    let prior = if history.held { Prior::Held } else { Prior::NotHeld };
+    let rejected = if last == (Operation::Cancel, Status::Rejected) { Rejected::Yes } else { Rejected::No };
+    let stamp = stamp(journal, config, now)?;
+    let previous = journal.entries.last().map(|e| e.record.link()).transpose()?;
+    let software = config.software(request.environment)?;
+    let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
+    let request_id = request.request_id;
+    store(journal, New { request_id, digest, operation: Operation::Cancel, qr_url: None, stamp, sealed })
+}
+
+/// A record that does not fit in the chain.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Problem {
+    pub(crate) seq: usize,
+    pub(crate) problem: &'static str,
+}
+
+/// Recomputes the whole chain from the XML of the records.
+pub(crate) fn verify(journal: &Journal) -> Vec<Problem> {
+    check_chain(&journal.entries)
+}
+
+/// Some consecutive records. The link of the first one is checked only when it starts the chain.
+fn check_chain(entries: &[Entry]) -> Vec<Problem> {
+    let mut previous = String::new();
+    let mut problems = Vec::new();
+    for (i, Entry { record, .. }) in entries.iter().enumerate() {
+        let problem = match recompute(&record.xml) {
+            Some((hash, _)) if hash != record.hash => Some("hash_mismatch"),
+            Some((_, link)) if link != previous && (i > 0 || record.seq == 0) => Some("link_mismatch"),
+            Some(_) => None,
+            None => Some("xml_altered"),
+        };
+        problems.extend(problem.map(|problem| Problem { seq: record.seq, problem }));
+        previous.clone_from(&record.hash);
+    }
+    problems
+}

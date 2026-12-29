@@ -1,0 +1,223 @@
+//! The journal: one JSON object per line, only ever appended to, each line carrying the digest of the one before.
+//!
+//! A line counts once it ends in a line feed and has reached the disk. All state is what the lines add up to.
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use verifactu_core::{Date, Hash, Link, Nif, SeriesNumber};
+
+use crate::fail::{Class, Fail};
+
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Operation {
+    Alta,
+    Cancel,
+}
+
+/// A sealed record. Nothing in it ever changes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Record {
+    pub(crate) seq: usize,
+    pub(crate) request_id: String,
+    /// Digest of the request: the same id with another content is a conflict.
+    pub(crate) request_sha256: String,
+    pub(crate) operation: Operation,
+    pub(crate) issuer: String,
+    pub(crate) number: String,
+    pub(crate) issue_date: String,
+    pub(crate) sealed_at: i64,
+    pub(crate) hash: String,
+    pub(crate) qr_url: Option<String>,
+    pub(crate) xml: String,
+}
+
+impl Record {
+    pub(crate) fn link(&self) -> Result<Link, Fail> {
+        let hash = Hash::parse(&self.hash).ok_or_else(|| broken("huella ilegible"))?;
+        let date = Date::parse("issueDate", &self.issue_date)?;
+        Ok(Link { issuer: Nif::new(&self.issuer)?, number: SeriesNumber::new(&self.number)?, date, hash })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum Event {
+    Sealed {
+        record: Record,
+    },
+    /// Written before the message leaves: from here on, the outcome is unknown until an answer is written.
+    Sending {
+        at: i64,
+        records: Vec<usize>,
+        incident: bool,
+    },
+    Failed {
+        at: i64,
+        code: String,
+        detail: String,
+    },
+    Answered {
+        at: i64,
+        wait_seconds: i64,
+        csv: Option<String>,
+        answer_sha256: String,
+        results: Vec<RecordResult>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Status {
+    Queued,
+    /// Sent, and no answer was recorded.
+    Unknown,
+    Accepted,
+    AcceptedWithErrors,
+    Rejected,
+    /// The answer does not say what happened to the record.
+    NeedsReview,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordResult {
+    pub(crate) seq: usize,
+    pub(crate) status: Status,
+    pub(crate) code: Option<String>,
+    pub(crate) message: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StoredLine {
+    prev: String,
+    event: Event,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    pub(crate) record: Record,
+    pub(crate) status: Status,
+    /// Some attempt left without an answer: a later «duplicate» is this same record.
+    pub(crate) attempted: bool,
+    pub(crate) csv: Option<String>,
+    pub(crate) code: Option<String>,
+    pub(crate) message: Option<String>,
+}
+
+impl Entry {
+    pub(crate) fn pending(&self) -> bool {
+        matches!(self.status, Status::Queued | Status::Unknown)
+    }
+}
+
+/// The open journal of one environment. Holding it holds the lock: there is one writer.
+pub(crate) struct Journal {
+    file: File,
+    last_line: String,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) last_sent: Option<i64>,
+    pub(crate) wait_seconds: i64,
+    /// The last attempt did not get an answer.
+    pub(crate) incident: bool,
+}
+
+fn broken(detail: impl Into<String>) -> Fail {
+    Fail::new(Class::Store, "journal_broken", detail)
+}
+
+impl Journal {
+    pub(crate) fn open(dir: &Path) -> Result<Self, Fail> {
+        fs::create_dir_all(dir)?;
+        let mut file = OpenOptions::new().read(true).append(true).create(true).open(dir.join("journal.jsonl"))?;
+        file.lock()?;
+        // The name of a new file must survive a power cut too.
+        File::open(dir)?.sync_all()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i.saturating_add(1));
+        if complete < bytes.len() {
+            // A line without its line feed was never acknowledged to anybody.
+            file.set_len(u64::try_from(complete).map_err(|_| broken("demasiado grande"))?)?;
+            file.sync_all()?;
+            bytes.truncate(complete);
+        }
+        file.seek(SeekFrom::End(0))?;
+        let mut journal =
+            Self { file, last_line: String::new(), entries: Vec::new(), last_sent: None, wait_seconds: 60, incident: false };
+        for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
+            let place = n.saturating_add(1);
+            let stored: StoredLine = serde_json::from_slice(line).map_err(|e| broken(format!("línea {place}: {e}")))?;
+            if stored.prev != journal.last_line {
+                return Err(broken(format!("la línea {place} no sigue a la anterior")));
+            }
+            journal.last_line = sha256(line);
+            journal.apply(stored.event)?;
+        }
+        Ok(journal)
+    }
+
+    /// Writes the event to the disk and then takes it into account.
+    pub(crate) fn append(&mut self, event: Event) -> Result<(), Fail> {
+        let mut line = serde_json::to_vec(&StoredLine { prev: self.last_line.clone(), event: event.clone() })?;
+        let digest = sha256(&line);
+        line.push(b'\n');
+        self.file.write_all(&line)?;
+        self.file.sync_all()?;
+        self.last_line = digest;
+        self.apply(event)
+    }
+
+    fn apply(&mut self, event: Event) -> Result<(), Fail> {
+        match event {
+            Event::Sealed { record } => {
+                if record.seq != self.entries.len() {
+                    return Err(broken(format!("el registro {} está fuera de orden", record.seq)));
+                }
+                let status = Status::Queued;
+                self.entries.push(Entry { record, status, attempted: false, csv: None, code: None, message: None });
+            }
+            Event::Sending { at, records, .. } => {
+                self.last_sent = Some(at);
+                self.incident = true;
+                for seq in records {
+                    let entry = self.entry(seq)?;
+                    entry.attempted = entry.status == Status::Unknown;
+                    entry.status = Status::Unknown;
+                }
+            }
+            Event::Failed { code, .. } => {
+                // These two answers say that the AEAT did not process the message.
+                if code == "refused_certificate" || code == "refused_message" {
+                    for entry in self.entries.iter_mut().filter(|e| e.status == Status::Unknown && !e.attempted) {
+                        entry.status = Status::Queued;
+                    }
+                }
+            }
+            Event::Answered { wait_seconds, csv, results, .. } => {
+                self.wait_seconds = wait_seconds;
+                self.incident = false;
+                for r in results {
+                    let entry = self.entry(r.seq)?;
+                    entry.status = r.status;
+                    entry.code = r.code;
+                    entry.message = r.message;
+                    entry.csv.clone_from(&csv);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, seq: usize) -> Result<&mut Entry, Fail> {
+        self.entries.get_mut(seq).ok_or_else(|| broken(format!("no existe el registro {seq}")))
+    }
+}

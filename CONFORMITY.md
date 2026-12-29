@@ -1,0 +1,30 @@
+# Cumplimiento, requisito a requisito
+
+Anexo 2.c de la declaración responsable. Artículos de la Orden HAC/1177/2024, salvo que se indique otra norma. El programa solo funciona como «VERI\*FACTU»; por eso no le son aplicables los artículos 6.b a 6.f, 7.f, 7.h a 7.j, 8 y 9 (art. 3), ni la firma de los registros (art. 16.3 RD 1007/2023).
+
+| Requisito | Cómo se cumple | Dónde |
+|---|---|---|
+| 4.a, 4.c Conexión y remisión segura | SOAP 1.1 sobre TLS con certificado de cliente, a las direcciones de la AEAT y a ninguna otra; sin redirecciones | `agent/src/send.rs` |
+| 4.b, 5 Certificado | Fichero PKCS#12 del obligado; se comprueba su caducidad antes de cada conexión | `agent/src/cert.rs` |
+| 4.d Respuestas | Se interpretan registro a registro y se guardan íntegras | `agent/src/answer.rs`, `answers/` |
+| 6.a, 13 Huella | SHA-256 según el documento técnico de la AEAT; ejemplos oficiales en las pruebas | `core/src/chain.rs` |
+| 7.a, 7.b Encadenamiento | Cada registro lleva los datos y la huella del anterior; el primero se identifica como tal | `core/src/record.rs` |
+| 7.c, 7.d Cadena única | Una por instalación, con altas y anulaciones de todas las series; pruebas y producción nunca la comparten | `agent/src/journal.rs` |
+| 7.e, 7.g Fecha, hora y huso | Hora oficial de la Península o de Canarias, al segundo y con su desfase. `doctor` compara el reloj con el de la AEAT | `core/src/time.rs` |
+| 10, 11 Registros de alta y de anulación | XML en UTF-8, validado en las pruebas contra los esquemas de la AEAT | `core/src/record.rs`, `core/tests/schema.rs` |
+| 15 Declaración responsable; 13.2 RD 1007/2023 | `verifactu declaration` la muestra. Forma parte de cada versión, y sin una firmada para esa versión el entorno real no se abre | `declarations/` |
+| 16.1, 16.2 Remisión y tiempo de espera | Por orden de generación, hasta 1000 registros por envío, con la espera que indica la AEAT en cada respuesta | `agent/src/send.rs` |
+| 16.4 Incidencias | Los registros atrasados llevan la marca de incidencia. `flush` y `status` dicen cuántos faltan; el programa que lo integra muestra el aviso y reintenta cada hora | `agent/src/send.rs` |
+| 17.2 Permanencia hasta el 31 de diciembre | Se advierte y se acepta de forma expresa antes de abrir el entorno real | `verifactu go-live` |
+| 20, 21 Código QR y frase | Nivel M, 35 mm, con los textos «QR tributario:» y «VERI\*FACTU»; lo imprime el programa que lo integra | `core/src/qr.rs`, `agent/src/main.rs` |
+
+Además, sin que la norma lo exija a un sistema «VERI\*FACTU»: antes de cada registro se comprueba el enlace de los dos últimos, y `verifactu verify` recalcula la cadena completa.
+
+## Lo que todavía no hace
+
+- El aviso de renuncia (art. 17.3): quien use el programa no puede dejar VERI\*FACTU con él.
+- La remisión en respuesta a un requerimiento (arts. 18 y 19), propia de los sistemas que no son «VERI\*FACTU».
+- Autorizaciones y resoluciones de no aplicación (art. 12), facturas por terceros o por el destinatario, y recargo de equivalencia.
+- Ningún registro ha llegado aún a la AEAT, ni a su entorno de pruebas. Sin uno aceptado de cada versión, el entorno real no se abre.
+
+El programa que numera las facturas e imprime el documento forma con este un sistema informático de facturación y necesita su propia declaración responsable.

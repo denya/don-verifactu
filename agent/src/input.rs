@@ -1,0 +1,244 @@
+//! The invoice as the caller sends it. Unknown fields are refused, so a misspelt one never goes unnoticed.
+use serde::{Deserialize, Serialize};
+use verifactu_core::{
+    Alta, AltaParts, Cents, Country, Date, Exemption, IdKind, InvoiceId, Kind, Line, Nif, NoSubject, Party, PartyId, Rate,
+    Rectified, RectifyCode, Regime, SeriesNumber, Tax, Text,
+};
+
+use crate::config::Issuer;
+use crate::fail::{Class, Fail};
+
+/// `verifactu seal`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SealRequest {
+    pub(crate) request_id: String,
+    pub(crate) environment: Env,
+    /// Corrects the record of an invoice that is already recorded; the invoice itself does not change.
+    #[serde(default)]
+    pub(crate) corrects_record: bool,
+    pub(crate) invoice: Invoice,
+}
+
+/// `verifactu cancel`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CancelRequest {
+    pub(crate) request_id: String,
+    pub(crate) environment: Env,
+    pub(crate) number: String,
+    pub(crate) issue_date: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Env {
+    Test,
+    Production,
+}
+
+impl From<Env> for verifactu_core::Environment {
+    fn from(env: Env) -> Self {
+        match env {
+            Env::Test => Self::Test,
+            Env::Production => Self::Production,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Invoice {
+    issuer_nif: String,
+    pub(crate) number: String,
+    issue_date: String,
+    operation_date: Option<String>,
+    #[serde(rename = "type")]
+    kind: InvoiceType,
+    description: String,
+    recipient: Option<Recipient>,
+    lines: Vec<InputLine>,
+    /// What the printed invoice says. It must equal the sum of the lines.
+    total_cents: i64,
+    rectifies: Option<Rectifies>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum InvoiceType {
+    F1,
+    F2,
+    R1,
+    R2,
+    R3,
+    R4,
+    R5,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Recipient {
+    name: String,
+    nif: Option<String>,
+    foreign: Option<Foreign>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Foreign {
+    country: String,
+    kind: ForeignKind,
+    id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ForeignKind {
+    Vat,
+    Passport,
+    National,
+    Residence,
+    Other,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InputLine {
+    /// S1, S2, N1, N2 or E1 to E6.
+    treatment: Treatment,
+    #[serde(default)]
+    export: bool,
+    base_cents: i64,
+    rate_bps: Option<u32>,
+    tax_cents: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum Treatment {
+    S1,
+    S2,
+    N1,
+    N2,
+    E1,
+    E2,
+    E3,
+    E4,
+    E5,
+    E6,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Rectifies {
+    invoices: Vec<Reference>,
+    /// Present: the invoice replaces these amounts. Absent: its amounts are the differences.
+    replaces: Option<Amounts>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Reference {
+    number: String,
+    issue_date: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Amounts {
+    base_cents: i64,
+    tax_cents: i64,
+}
+
+fn invalid(code: &'static str, message: &str) -> Fail {
+    Fail::new(Class::InvalidInput, code, message)
+}
+
+/// Identifies an invoice of the taxpayer of this installation.
+pub(crate) fn invoice_id(issuer: &Issuer, number: &str, date: &str) -> Result<InvoiceId, Fail> {
+    Ok(InvoiceId { issuer: Nif::new(&issuer.nif)?, number: SeriesNumber::new(number)?, date: Date::parse("issueDate", date)? })
+}
+
+impl Invoice {
+    /// Checks the invoice and turns it into the types of the core.
+    pub(crate) fn check(&self, issuer: &Issuer) -> Result<Alta, Fail> {
+        if self.issuer_nif != issuer.nif {
+            return Err(invalid("issuerNif", "la factura es de otro emisor; esta instalación sirve a uno solo"));
+        }
+        let alta = Alta::new(AltaParts {
+            id: invoice_id(issuer, &self.number, &self.issue_date)?,
+            issuer_name: Text::new("issuerName", &issuer.name)?,
+            kind: self.kind(issuer)?,
+            operation_date: self.operation_date.as_deref().map(|d| Date::parse("operationDate", d)).transpose()?,
+            description: Text::new("description", &self.description)?,
+            recipient: self.recipient.as_ref().map(Recipient::party).transpose()?,
+            lines: self.lines.iter().map(InputLine::line).collect::<Result<_, _>>()?,
+        })?;
+        if alta.total().get() != self.total_cents {
+            return Err(invalid("totalCents", &format!("las líneas suman {} céntimos", alta.total().get())));
+        }
+        Ok(alta)
+    }
+
+    fn kind(&self, issuer: &Issuer) -> Result<Kind, Fail> {
+        let code = match self.kind {
+            InvoiceType::F1 | InvoiceType::F2 if self.rectifies.is_some() => {
+                return Err(invalid("rectifies", "solo lo lleva una factura rectificativa (R1 a R5)"));
+            }
+            InvoiceType::F1 => return Ok(Kind::Complete),
+            InvoiceType::F2 => return Ok(Kind::Simplified),
+            InvoiceType::R1 => RectifyCode::R1,
+            InvoiceType::R2 => RectifyCode::R2,
+            InvoiceType::R3 => RectifyCode::R3,
+            InvoiceType::R4 => RectifyCode::R4,
+            InvoiceType::R5 => RectifyCode::R5,
+        };
+        let r = self.rectifies.as_ref().ok_or_else(|| invalid("rectifies", "falta en una factura rectificativa"))?;
+        let of = r.invoices.iter().map(|i| invoice_id(issuer, &i.number, &i.issue_date)).collect::<Result<Vec<_>, _>>()?;
+        let how = match &r.replaces {
+            None => Rectified::ByDifference,
+            Some(a) => Rectified::BySubstitution { base: Cents::new(a.base_cents)?, tax: Cents::new(a.tax_cents)? },
+        };
+        Ok(Kind::Corrective { code, how, of })
+    }
+}
+
+impl Recipient {
+    fn party(&self) -> Result<Party, Fail> {
+        let id = match (&self.nif, &self.foreign) {
+            (Some(nif), None) => PartyId::Nif(Nif::new(nif)?),
+            (None, Some(f)) => PartyId::Foreign {
+                country: Country::new(&f.country)?,
+                kind: match f.kind {
+                    ForeignKind::Vat => IdKind::Vat,
+                    ForeignKind::Passport => IdKind::Passport,
+                    ForeignKind::National => IdKind::National,
+                    ForeignKind::Residence => IdKind::Residence,
+                    ForeignKind::Other => IdKind::Other,
+                },
+                id: Text::new("recipient.id", &f.id)?,
+            },
+            _ => return Err(invalid("recipient", "exactamente uno de «nif» y «foreign»")),
+        };
+        Ok(Party { name: Text::new("recipient.name", &self.name)?, id })
+    }
+}
+
+impl InputLine {
+    fn line(&self) -> Result<Line, Fail> {
+        let tax = match (self.treatment, self.rate_bps, self.tax_cents) {
+            (Treatment::S1, Some(rate), Some(tax)) => Tax::Charged { rate: Rate::from_bps(rate)?, tax: Cents::new(tax)? },
+            (Treatment::S1, ..) => return Err(invalid("lines", "S1 necesita «rateBps» y «taxCents»")),
+            (_, Some(_), _) | (_, _, Some(_)) => return Err(invalid("lines", "solo S1 lleva tipo y cuota")),
+            (Treatment::S2, ..) => Tax::Reverse,
+            (Treatment::N1, ..) => Tax::NotSubject(NoSubject::Law),
+            (Treatment::N2, ..) => Tax::NotSubject(NoSubject::Place),
+            (Treatment::E1, ..) => Tax::Exempt(Exemption::Art20),
+            (Treatment::E2, ..) => Tax::Exempt(Exemption::Art21),
+            (Treatment::E3, ..) => Tax::Exempt(Exemption::Art22),
+            (Treatment::E4, ..) => Tax::Exempt(Exemption::Art23And24),
+            (Treatment::E5, ..) => Tax::Exempt(Exemption::Art25),
+            (Treatment::E6, ..) => Tax::Exempt(Exemption::Other),
+        };
+        let regime = if self.export { Regime::Export } else { Regime::General };
+        Ok(Line { regime, base: Cents::new(self.base_cents)?, tax })
+    }
+}
