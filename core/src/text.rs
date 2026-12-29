@@ -79,6 +79,11 @@ impl Nif {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether it is that of a natural person: a DNI, a NIE, or a K, L or M id; the others are of entities.
+    pub fn is_person(&self) -> bool {
+        self.0.starts_with(|c: char| c.is_ascii_digit() || matches!(c, 'K' | 'L' | 'M' | 'X' | 'Y' | 'Z'))
+    }
 }
 
 fn digit(b: u8) -> Option<u32> {

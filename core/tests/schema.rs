@@ -43,6 +43,11 @@ fn abroad(kind: IdKind) -> Party {
     Party { name: Text::new("n", "GmbH").unwrap(), id: PartyId::Foreign { country, kind, id } }
 }
 
+fn greek() -> Party {
+    let (country, id) = (Country::new("GR").unwrap(), Text::new("id", "EL123456789").unwrap());
+    Party { name: Text::new("n", "EPE").unwrap(), id: PartyId::Foreign { country, kind: IdKind::Vat, id } }
+}
+
 fn parts(kind: Kind, recipient: impl Into<Option<Party>>, lines: Vec<Line>) -> AltaParts {
     AltaParts {
         id: id("F-2026-001"),
@@ -82,6 +87,8 @@ fn every_kind_of_record_satisfies_the_schema() {
         parts(Kind::Complete, abroad(IdKind::Vat), vec![place, line(Regime::General, Tax::NotSubject(NoSubject::Law))]),
         parts(Kind::Complete, abroad(IdKind::Vat), vec![exempt(Regime::General, Exemption::Art25)]),
         parts(Kind::Complete, abroad(IdKind::Other), vec![exempt(Regime::Export, Exemption::Art21)]),
+        // Greece writes «EL»: the record leaves the country out, which the schema allows for any identification.
+        parts(Kind::Complete, greek(), vec![exempt(Regime::General, Exemption::Art25)]),
         parts(Kind::Simplified, None, vec![vat21()]),
         parts(corrective(RectifyCode::R1, Rectified::ByDifference), local(), vec![minus]),
         parts(corrective(RectifyCode::R4, substitution), local(), vec![vat21()]),

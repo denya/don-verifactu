@@ -1021,3 +1021,56 @@ fn a_series_read_from_the_number_is_said_to_be_a_guess() {
     let warnings = made(&t.0, &ordered("c", None, Some("F-0001"))).1.warnings;
     assert!(!said(&warnings, "se ha leído"), "{warnings:?}");
 }
+
+/// Closing review: «unregistered» took anything as the tax id (errors 1131 and 1290).
+#[test]
+fn identification_07_is_the_tax_id_of_a_person() {
+    let t = Temp::new("census-person");
+    for bad in ["NOT-A-NIF", "A00000018", "Q2826000H", "00000000A"] {
+        let mut request = order("a");
+        request["customer"].as_object_mut().unwrap().remove("nif");
+        request["customer"]["foreign"] = json!({ "country": "ES", "kind": "unregistered", "id": bad });
+        let refused = try_issue(&t.0, &request, NOW).unwrap_err();
+        assert!(refused.message.contains("1131"), "{bad}: {}", refused.message);
+    }
+    assert_eq!(count(&t.0), 0);
+}
+
+/// Errors 1122, 1222 and 1255: a VAT number has the shape of a member state's, and goes with its country.
+#[test]
+fn a_vat_number_has_the_shape_that_the_aeat_asks_for() {
+    let t = Temp::new("vat-shape");
+    let with = |id: &str, country: &str, number: &str| {
+        let mut request = order(id);
+        request["customer"].as_object_mut().unwrap().remove("nif");
+        request["customer"]["foreign"] = json!({ "country": country, "kind": "vat", "id": number });
+        try_issue(&t.0, &request, NOW)
+    };
+    for (country, number) in
+        [("DE", "FR00000000000"), ("DE", "DE1234"), ("DE", "de000000000"), ("GB", "GB000000000"), ("CH", "CHE000000000")]
+    {
+        let refused = with("a", country, number).unwrap_err();
+        assert!(refused.message.contains("NIF-IVA"), "{number}: {}", refused.message);
+    }
+    assert_eq!(count(&t.0), 0);
+    // Greece and Northern Ireland write another code than their country: the record leaves the country out (error 1122).
+    for (id, country, number) in [("b", "GR", "EL000000000"), ("c", "GB", "XI000000000")] {
+        let xml = with(id, country, number).unwrap().record.xml;
+        assert!(xml.contains("<sf:IDOtro><sf:IDType>02</sf:IDType>"), "{xml}");
+    }
+    assert!(with("d", "FR", "FRXX000000000").unwrap().record.xml.contains("<sf:CodigoPais>FR</sf:CodigoPais>"));
+}
+
+/// Errors 1112, 1133 and 1134: no date in the future, none more than twenty years back.
+#[test]
+fn dates_stay_between_twenty_years_ago_and_today() {
+    let t = Temp::new("dates");
+    let dated = |field: &str, date: &str| {
+        let mut request = order("a");
+        request[field] = date.into();
+        try_issue(&t.0, &request, NOW).map(drop)
+    };
+    assert_eq!(dated("issueDate", "2026-12-30").unwrap_err().code, "issueDate");
+    assert!(dated("operationDate", "2006-12-28").unwrap_err().message.contains("1134"));
+    assert!(dated("operationDate", "2006-12-29").is_ok());
+}

@@ -1,6 +1,6 @@
 //! Decides what a request means for the chain, and seals it. No network.
 use serde::Serialize;
-use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
+use verifactu_core::{Correction, Date, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
 
 use crate::answer::{DUPLICATE, recompute};
 use crate::config::Config;
@@ -124,6 +124,17 @@ fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
     Ok(Text::new("reference", &journal.entries.len().to_string())?)
 }
 
+/// No date of an invoice is more than twenty years before today (errors 1133 and 1134 of the AEAT).
+fn old_enough(today: Date, dates: [Option<Date>; 2]) -> Result<(), Fail> {
+    let oldest = format!("{:04}{}", today.year().saturating_sub(20), today.iso().get(4..).unwrap_or_default());
+    match dates.into_iter().zip(["issueDate", "operationDate"]).find(|(d, _)| d.is_some_and(|d| d.iso() < oldest)) {
+        Some((_, field)) => {
+            Err(Fail::new(Class::InvalidInput, field, "de hace más de veinte años (errores 1133 y 1134 de la AEAT)"))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Nothing new for real after the last day of which the AEAT was told.
 fn still_here(config: &Config, env: Env, now: i64) -> Result<(), Fail> {
     match env {
@@ -179,6 +190,8 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
     still_here(config, request.environment, now)?;
     let alta = request.invoice.check(&config.issuer)?;
     let stamp = stamp(journal, now)?;
+    let operation = request.invoice.operation_date.as_deref().map(|d| Date::parse("operationDate", d)).transpose()?;
+    old_enough(stamp.date(), [Some(alta.id().date), operation])?;
     if alta.id().date > stamp.date() {
         return Err(Fail::new(Class::InvalidInput, "issueDate", "la fecha de expedición es posterior a hoy"));
     }
