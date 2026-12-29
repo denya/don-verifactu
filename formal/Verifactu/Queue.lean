@@ -22,12 +22,15 @@ structure Flight where
   recs    : List Nat
   /-- It was chosen while the queue was rotated. -/
   rotated : Bool
+  /-- The year that it gives as the last one as VERI*FACTU. -/
+  leaving : Option Int
   gone    : Bool
 
 /-- A message that left. -/
 structure Message where
   records : List Record
   rotated : Bool
+  leaving : Option Int
 
 /-- What the program has been told of the fate of records. -/
 inductive Heard where
@@ -52,7 +55,9 @@ def at_ (j : Journal) (recs : List Nat) : List Record := recs.filterMap fun i =>
 
 inductive Label where
   | sealed (r : Record)
-  | answered
+  | chose (year : Int)
+  | noticed (year : Int)
+  | resumed (year : Int)
   | other
 deriving DecidableEq
 
@@ -66,22 +71,23 @@ inductive Step (H : String → String) : State → Label → State → Prop wher
   | sealAgain (s : State) (q : Request) (now : Int) (r : Record) :
       judge H s.journal q now = .done r → Step H s .other { s with told := r :: s.told }
   /-- The message is chosen, and noted before it leaves. -/
-  | choose (s : State) (now : Int) (recs : List Nat) (incident : Bool) :
+  | choose (s : State) (now year : Int) (recs : List Nat) (incident : Bool) :
       s.flight = none → next s.journal now = .send recs incident →
-      Step H s .other
-        { s with journal := apply s.journal (.sending now recs incident),
-                 flight := some { recs, rotated := rotated s.journal, gone := false } }
+      Step H s (.chose year)
+        { s with journal := apply s.journal (.sending now recs incident (carried s.journal year)),
+                 flight := some { recs, rotated := rotated s.journal,
+                                  leaving := carried s.journal year, gone := false } }
   | leave (s : State) (f : Flight) :
       s.flight = some f → f.gone = false →
       Step H s .other
         { s with flight := some { f with gone := true },
-                 sent := s.sent ++ [{ records := at_ s.journal f.recs, rotated := f.rotated }] }
+                 sent := s.sent ++ [{ records := at_ s.journal f.recs, rotated := f.rotated, leaving := f.leaving }] }
   /-- An answer to a message that left, or its absence, is noted. -/
   | conclude (s : State) (f : Flight) (a : Answer) :
       s.flight = some f → f.gone = true →
-      Step H s .answered
+      Step H s .other
         { s with journal := apply s.journal (conclude s.journal f.recs a), flight := none,
-                 heard := .answer { records := at_ s.journal f.recs, rotated := f.rotated } a :: s.heard }
+                 heard := .answer { records := at_ s.journal f.recs, rotated := f.rotated, leaving := f.leaving } a :: s.heard }
   | look (s : State) (i : Nat) (e : Entry) (found : List (List Found)) (r : Result) :
       s.flight = none → s.journal.entries[i]? = some e → e.status = .needsReview → look e found true = some r →
       Step H s .other
@@ -93,6 +99,12 @@ inductive Step (H : String → String) : State → Label → State → Prop wher
           journal := apply s.journal
             (.stated { seq := e.record.seq, status := if held then .accepted else .rejected, code := e.code }),
           heard := .person e.record held :: s.heard }
+  /-- The person gives notice of leaving with a year (`leave::request`). -/
+  | notice (s : State) (year : Int) :
+      Step H s (.noticed year) { s with journal := apply s.journal (.leaving year) }
+  /-- The person has opened the real service again (`leave::restart`). -/
+  | resume (s : State) (year : Int) :
+      Step H s (.resumed year) { s with journal := apply s.journal (.resumed year) }
   /-- The program dies, or the computer. The journal is what is on the disk. -/
   | crash (s : State) : Step H s .other { s with flight := none }
 
@@ -289,7 +301,7 @@ theorem look_seq {e : Entry} {found : List (List Found)} {b : Bool} {r : Result}
     · exact ih h
     · exact ih h
 
-private theorem conclude_unsealed (j : Journal) (recs : List Nat) (a : Answer) : isSealed (conclude j recs a) = none := by
+theorem conclude_unsealed (j : Journal) (recs : List Nat) (a : Answer) : isSealed (conclude j recs a) = none := by
   unfold conclude
   repeat' split
   all_goals rfl
@@ -347,13 +359,15 @@ theorem conclude_touch {j : Journal} {recs : List Nat} (a : Answer) (last : j.la
 private theorem lt_of_get {j : Journal} {i : Nat} {e : Entry} (h : j.entries[i]? = some e) : i < j.entries.length :=
   (List.getElem?_eq_some_iff.mp h).1
 
-private theorem judge_new {H : String → String} {j : Journal} {q : Request} {now : Int} {r : Record}
+theorem judge_new {H : String → String} {j : Journal} {q : Request} {now : Int} {r : Record}
     (h : judge H j q now = .new r) :
     j.entries.find? (·.record.requestId == q.requestId) = none ∧
     (ofNumber j q.content.number).any (·.record.body.date != q.content.date) = false ∧
-    ∃ mark time, markOf (history j q.content.number) q = .ok mark ∧ stamp j now = some time ∧
+    ∃ series mark time, seriesFor j (history j q.content.number) q = .ok series ∧
+      markOf (history j q.content.number) q = .ok mark ∧ stamp j now = some time ∧
       r = { seq := j.entries.length, requestId := q.requestId, request := q.request, op := q.op, mark,
-            sealedAt := time, version := q.version, body := sealed H (j.entries.map (·.record.body)) q.content } := by
+            sealedAt := time, version := q.version, series,
+            body := sealed H (j.entries.map (·.record.body)) q.content } := by
   unfold judge at h
   split at h
   · split at h <;> cases h
@@ -363,12 +377,14 @@ private theorem judge_new {H : String → String} {j : Journal} {q : Request} {n
     · split at h
       · cases h
       · rename_i hd
+        dsimp only at h
         split at h
         · cases h
         · cases h
-        · rename_i mark time hm ht
+        · cases h
+        · rename_i series mark time hs hm ht
           cases h
-          exact ⟨hf, by simpa using hd, mark, time, hm, ht, rfl⟩
+          exact ⟨hf, by simpa using hd, series, mark, time, hs, hm, ht, rfl⟩
 
 theorem inv_start (H : String → String) : Inv H start where
   place := by simp [start, Journal.empty]
@@ -391,7 +407,7 @@ theorem inv_step {H : String → String} {s s' : State} {l : Label} (inv : Inv H
   have keepSent : ∀ m ∈ s.sent, ∀ r ∈ m.records, OnDisk s' r := fun m hm r hr => onDisk_step h (inv.sent m hm r hr)
   cases h with
   | sealNew q now r crash hd =>
-    obtain ⟨_, _, mark, time, _, _, hr⟩ := judge_new hd
+    obtain ⟨_, _, _, _, _, _, _, _, hr⟩ := judge_new hd
     have hseq : r.seq = s.journal.entries.length := by rw [hr]
     have new : (apply s.journal (.sealed r)).entries[r.seq]?.map (·.record) = some r := by
       rw [get_sealed]; simp [hseq, fresh]
@@ -431,9 +447,9 @@ theorem inv_step {H : String → String} {s s' : State} {l : Label} (inv : Inv H
         · cases hd
         · split at hd
           · cases hd
-          · split at hd <;> cases hd
+          · dsimp only at hd; split at hd <;> cases hd
     · exact inv.told x hx
-  | choose now recs inc hf hn =>
+  | choose now year recs inc hf hn =>
     obtain ⟨hc, hne, _⟩ := next_send hn
     refine ⟨place_apply rfl inv.place, keepTold, keepSent, ?_, inv.batch⟩
     intro f hf'
@@ -477,6 +493,13 @@ theorem inv_step {H : String → String} {s s' : State} {l : Label} (inv : Inv H
     have hne : k ≠ e.record.seq := by
       rw [inv.place i e he]; intro h; subst h; rw [he] at he'; cases he'; rw [hs] at hu; cases hu
     exact ⟨e', by dsimp only; rw [get_apply _ _ rfl, he']; simp [touch, hne], hu, hp⟩
+  | notice year | resume year =>
+    refine ⟨place_apply rfl inv.place, keepTold, keepSent, ?_, inv.batch⟩
+    intro f hf
+    obtain ⟨h1, h2, h4, h3⟩ := inv.flight f hf
+    refine ⟨h1, h2, h4, fun k hk => ?_⟩
+    obtain ⟨e', he', hs⟩ := h3 k hk
+    exact ⟨e', by dsimp only; rw [get_apply _ _ rfl, he']; rfl, hs⟩
   | crash => exact ⟨inv.place, inv.told, inv.sent, by simp, inv.batch⟩
 
 theorem Reachable.inv {H : String → String} {s : State} (h : Reachable H s) : Inv H s := by
@@ -508,7 +531,7 @@ theorem settled_is_final_step {H : String → String} {s s' : State} {l : Label}
   cases h with
   | sealNew q now r crash hd => dsimp only; rw [get_sealed, ite_eq_left (lt_of_get he)]; exact he
   | sealAgain => exact he
-  | choose now recs inc hf hn =>
+  | choose now year recs inc hf hn =>
     dsimp only; rw [get_apply _ _ rfl, he]
     have : i ∉ recs := by
       intro hi
@@ -535,6 +558,7 @@ theorem settled_is_final_step {H : String → String} {s s' : State} {l : Label}
     have : i ≠ e'.record.seq := by
       rw [inv.place k e' hk]; intro hi; subst hi; rw [he] at hk; cases hk; exact notReview hr
     simp [touch, this]
+  | notice | resume => dsimp only; rw [get_apply _ _ rfl, he]; rfl
   | crash => exact he
 
 /-- **A record that the AEAT has accepted or refused is never sent again, and what is told of it never changes.** -/
@@ -566,7 +590,7 @@ def WasSent (s : State) (r : Record) : Prop := ∃ m ∈ s.sent, r ∈ m.records
 /-- What holds of the history. -/
 structure Past (s : State) : Prop where
   gone : ∀ f, s.flight = some f → f.gone = true →
-    { records := at_ s.journal f.recs, rotated := f.rotated } ∈ s.sent
+    { records := at_ s.journal f.recs, rotated := f.rotated, leaving := f.leaving } ∈ s.sent
   held : ∀ (i : Nat) (e : Entry), s.journal.entries[i]? = some e → e.status.held = true → Grounds s e
   first : ∀ (i : Nat) (e : Entry), s.journal.entries[i]? = some e → e.status.pending = false → WasSent s e.record
   line : ∀ f, s.flight = some f → f.rotated = false → ∀ i ∈ f.recs, ∀ k < i, ∀ e, s.journal.entries[k]? = some e →
@@ -718,7 +742,7 @@ theorem past_step {H : String → String} {s s' : State} {l : Label} (inv : Inv 
     Past s' := by
   cases h with
   | sealNew q now r crash hd =>
-    have hseq : r.seq = s.journal.entries.length := by obtain ⟨_, _, _, _, _, _, hr⟩ := judge_new hd; rw [hr]
+    have hseq : r.seq = s.journal.entries.length := by obtain ⟨_, _, _, _, _, _, _, _, hr⟩ := judge_new hd; rw [hr]
     -- A record before some place that is taken is an old one.
     have old : ∀ (i : Nat) (e : Entry), i < s.journal.entries.length →
         (apply s.journal (.sealed r)).entries[i]? = some e → s.journal.entries[i]? = some e := by
@@ -751,9 +775,9 @@ theorem past_step {H : String → String} {s s' : State} {l : Label} (inv : Inv 
       obtain ⟨e', he', _⟩ := Option.map_eq_some_iff.mp hd
       exact past.order pre m post h1 h2 x hx k hk e (old k e (Nat.lt_trans hk (lt_of_get he')) h)
   | sealAgain q now r hd => exact ⟨past.gone, past.held, past.first, past.line, past.order, past.sorted, past.flightSorted⟩
-  | choose now recs inc hf hn =>
+  | choose now year recs inc hf hn =>
     obtain ⟨hc, hne, _⟩ := next_send hn
-    have base := past_event (H := H) past inv (ev := .sending now recs inc) rfl (heard := s.heard) (List.Subset.refl _)
+    have base := past_event (H := H) past inv (ev := .sending now recs inc (carried s.journal year)) rfl (heard := s.heard) (List.Subset.refl _)
       (flight := none) (by simp) (by
         intro i e he
         dsimp only [touch]
@@ -773,7 +797,7 @@ theorem past_step {H : String → String} {s s' : State} {l : Label} (inv : Inv 
       dsimp only; rw [hc]; exact (queue_sorted _).sublist (choice_sublist _)
   | leave f hf hg =>
     have h3 := (inv.flight f hf).2.2.2
-    have sub : s.sent ⊆ s.sent ++ [{ records := at_ s.journal f.recs, rotated := f.rotated }] :=
+    have sub : s.sent ⊆ s.sent ++ [{ records := at_ s.journal f.recs, rotated := f.rotated, leaving := f.leaving }] :=
       List.subset_append_left _ _
     have seqs := at_seqs inv.place (fun i hi => (h3 i hi).imp fun _ h => h.1)
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -864,6 +888,9 @@ theorem past_step {H : String → String} {s s' : State} {l : Label} (inv : Inv 
         · intro _ _; exact Or.inl ⟨rfl, by simp [take]⟩
       all_goals simp [hs, Status.held, Status.pending]
     · exact ⟨by simp_all, fun _ _ => rfl, by simp_all⟩
+  | notice year | resume year =>
+    exact past_event (H := H) past inv rfl (List.Subset.refl _) (fun f h => h)
+      (fun i e he => ⟨by simp_all [touch], fun _ _ => rfl, by simp_all [touch]⟩)
   | crash => exact ⟨by simp, past.held, past.first, by simp, past.order, past.sorted, by simp⟩
 
 theorem Reachable.past {H : String → String} {s : State} (h : Reachable H s) : Past s := by

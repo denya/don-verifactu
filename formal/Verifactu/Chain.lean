@@ -236,6 +236,9 @@ def sealed (H : String → String) (c : List Rec) (x : Content) : Rec :=
                    link := c.getLast?.map named, digest := "", rest := x.rest }
   { r with digest := H (text r) }
 
+theorem sealed_number (H : String → String) (c : List Rec) (x : Content) : (sealed H c x).number = x.number := rfl
+theorem sealed_date (H : String → String) (c : List Rec) (x : Content) : (sealed H c x).date = x.date := rfl
+
 theorem good_append_sealed {H : String → String} {c : List Rec} (x : Content) (h : Good H c) :
     Good H (c ++ [sealed H c x]) := by
   unfold Good

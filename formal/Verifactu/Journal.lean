@@ -1,13 +1,14 @@
 import Verifactu.Chain
+import Verifactu.Series
 
 /-!
 # The journal and what the program decides from it
 
-A model of `agent/src/{journal,seal,send,answer}.rs`, as functions that also run in the oracle (`Oracle/Main.lean`), where
+A model of `agent/src/{journal,seal,send,answer,leave}.rs`, as functions that also run in the oracle (`Oracle/Main.lean`), where
 the tests compare them with the program step by step.
 
 Sources: Orden HAC/1177/2024, art. 4.d (answers of the AEAT), 7 (chain), 10 and 11 (records), 16.1 and 16.2 (order, at most
-1000 records in a message, the pause that the AEAT asks for), 16.4 (incidents);
+1000 records in a message, the pause that the AEAT asks for), 16.4 (incidents), 17 (leaving);
 `contracts/aeat/RespuestaSuministro.xsd` (what an answer says of each record).
 
 Rules of this program, not of the law: the 60 and 180 seconds, how a message that cannot be read is divided, and when a
@@ -55,6 +56,8 @@ structure Record where
   sealedAt  : Int
   /-- Version of the program that made it: the XML says it. -/
   version   : String
+  /-- The series that the invoice was issued in. -/
+  series    : Option String
   body      : Rec
 deriving DecidableEq, Repr
 
@@ -94,12 +97,26 @@ def Fault.tookNothing (f : Fault) : Bool :=
 /-- A line of the journal. -/
 inductive Event where
   | sealed (r : Record)
-  | sending (now : Int) (recs : List Nat) (incident : Bool)
+  /-- `leaving`: the year whose end the message gives as the last day as VERI*FACTU. -/
+  | sending (now : Int) (recs : List Nat) (incident : Bool) (leaving : Option Int)
+  /-- The person's notice that the end of a year is the last day (art. 17.3). -/
+  | leaving (year : Int)
+  /-- The person has opened the real service again, in this year. -/
+  | resumed (year : Int)
   | failed (f : Fault)
   | setAside (r : Result)
   | stated (r : Result)
   | looked (r : Result)
   | answered (wait : Int) (csv : Option String) (results : List Result)
+deriving DecidableEq, Repr
+
+/-- A notice to leave, by the year that it ends with. -/
+structure Notice where
+  year      : Int
+  /-- A message with it left, or was about to. -/
+  carried   : Bool
+  /-- The AEAT accepted a record of such a message. -/
+  confirmed : Bool
 deriving DecidableEq, Repr
 
 structure Journal where
@@ -110,6 +127,9 @@ structure Journal where
   lastMessage : List Nat
   asideCount  : Nat
   refused     : Option Nat
+  notices     : List Notice
+  /-- The year that the last message gave. -/
+  carrying    : Option Int
 deriving DecidableEq, Repr
 
 /-- Art. 16.2: at most 1000 records in a message. -/
@@ -117,7 +137,8 @@ def maxRecords : Nat := 1000
 def maxAside : Nat := 2
 
 def Journal.empty : Journal :=
-  { entries := [], lastSent := none, wait := 60, batch := maxRecords, lastMessage := [], asideCount := 0, refused := none }
+  { entries := [], lastSent := none, wait := 60, batch := maxRecords, lastMessage := [], asideCount := 0, refused := none,
+    notices := [], carrying := none }
 
 def take (r : Result) (e : Entry) : Entry := { e with status := r.status, code := r.code, stated := false }
 
@@ -125,7 +146,8 @@ def take (r : Result) (e : Entry) : Entry := { e with status := r.status, code :
 def touch (j : Journal) (ev : Event) (i : Nat) (e : Entry) : Entry :=
   match ev with
   | .sealed _ => e
-  | .sending _ recs _ => if i ∈ recs then { e with prior := e.status, status := .unknown } else e
+  | .leaving _ | .resumed _ => e
+  | .sending _ recs _ _ => if i ∈ recs then { e with prior := e.status, status := .unknown } else e
   | .failed f => if f.tookNothing ∧ i ∈ j.lastMessage then { e with status := e.prior } else e
   | .setAside r | .looked r => if i = r.seq then take r e else e
   | .stated r => if i = r.seq then { take r e with stated := true } else e
@@ -137,18 +159,35 @@ def touch (j : Journal) (ev : Event) (i : Nat) (e : Entry) : Entry :=
 def fresh (r : Record) : Entry :=
   { record := r, status := .queued, prior := .queued, csv := none, code := none, stated := false }
 
+/-- Changes the notice of a year, which is there from now on. -/
+def note (year : Int) (f : Notice → Notice) (ns : List Notice) : List Notice :=
+  if ns.any (·.year == year) then ns.map fun n => if n.year = year then f n else n
+  else ns ++ [f { year, carried := false, confirmed := false }]
+
 /-- `Journal::apply`: the state is what the lines add up to. -/
 def apply (j : Journal) (ev : Event) : Journal :=
   let entries := j.entries.mapIdx (touch j ev) ++ (match ev with | .sealed r => [fresh r] | _ => [])
   match ev with
   | .sealed _ | .stated _ | .looked _ => { j with entries }
-  | .sending now recs _ => { j with entries, lastSent := some now, lastMessage := recs }
+  | .leaving year => { j with entries, notices := note year id j.notices }
+  | .resumed year => { j with entries, notices := j.notices.filter (year ≤ ·.year) }
+  | .sending now recs _ leaving =>
+      { j with entries, lastSent := some now, lastMessage := recs, carrying := leaving,
+               notices := match leaving with
+                 | none => j.notices
+                 | some year => note year (fun n => { n with carried := true }) j.notices }
   | .failed (.unreadable _) => { j with entries, batch := (j.lastMessage.length + 1) / 2 }
   | .failed .refusedMessage =>
       { j with entries, refused := match j.lastMessage with | [seq] => some seq | _ => j.refused }
   | .failed _ => { j with entries }
   | .setAside _ => { j with entries, batch := maxRecords, asideCount := j.asideCount + 1 }
-  | .answered wait _ _ => { j with entries, wait, batch := maxRecords, asideCount := 0, refused := none }
+  | .answered wait _ results =>
+      { j with entries, wait, batch := maxRecords, asideCount := 0, refused := none,
+               notices := match j.carrying with
+                 | none => j.notices
+                 | some year =>
+                     if results.any (·.status.held) then note year (fun n => { n with confirmed := true }) j.notices
+                     else j.notices }
 
 /-! ### Sending -/
 
@@ -192,6 +231,14 @@ def next (j : Journal) (now : Int) : Next :=
   if recs = [] then .idle
   else if left j now > 0 then .wait (left j now)
   else .send recs (recs.any (late j now))
+
+/-! ### Leaving (art. 17 of the Order) -/
+
+/-- `leave::carried`: the notice of a year goes with every message of that year. -/
+def carried (j : Journal) (year : Int) : Option Int := if j.notices.any (·.year == year) then some year else none
+
+/-- `leave::admits`, the other way round: a notice of a past year left with a message. -/
+def gone (j : Journal) (year : Int) : Bool := j.notices.any fun n => decide (n.year < year) && n.carried
 
 /-! ### Answers -/
 
@@ -327,7 +374,7 @@ def history (j : Journal) (number : String) : History :=
   (ofNumber j number).foldl History.add { held := false, cancelled := false, last := none }
 
 inductive Refusal where
-  | requestChanged | numberUsed | unknownInvoice | notSettled | cancelled | clock
+  | requestChanged | numberUsed | unknownInvoice | notSettled | cancelled | clock | series
 deriving DecidableEq, Repr
 
 /-- `History::settled`: what came of the last record of the invoice. -/
@@ -343,6 +390,8 @@ structure Request where
   op        : Op
   corrects  : Bool
   version   : String
+  /-- The series that the person states. -/
+  series    : Option String
   content   : Content
 
 def markOf (h : History) (q : Request) : Except Refusal Mark :=
@@ -360,6 +409,23 @@ def stamp (j : Journal) (now : Int) : Option Int :=
   | none => some now
   | some e => if e.record.sealedAt - now > 60 then none else some (max now e.record.sealedAt)
 
+def Record.kept (r : Record) : Series.Kept := { alta := r.op == .alta, number := r.body.number, series := r.series }
+
+def ledger (j : Journal) : List Series.Kept := j.entries.map (·.record.kept)
+
+/-- The series of a new record: decided with the first one of the invoice, and carried by the later ones. -/
+def seriesFor (j : Journal) (h : History) (q : Request) : Except Refusal (Option String) :=
+  let number := q.content.number
+  let own := Series.ofInvoice (ledger j) number
+  match q.op with
+  | .cancel => .ok own
+  | .alta =>
+      if h.last.isNone then
+        match Series.ofNumber (ledger j) q.series number with
+        | none => .error .series
+        | some s => .ok (if s = number then none else some s)
+      else if q.series.isSome && own != q.series then .error .series else .ok own
+
 inductive Decision where
   | done (r : Record)
   | refuse (why : Refusal)
@@ -374,11 +440,12 @@ def judge (H : String → String) (j : Journal) (q : Request) (now : Int) : Deci
       if q.op = .alta ∧ stamp j now = none then .refuse .clock
       else if (ofNumber j q.content.number).any (·.record.body.date != q.content.date) then .refuse .numberUsed
       else
-        match markOf (history j q.content.number) q, stamp j now with
-        | .error why, _ => .refuse why
-        | .ok _, none => .refuse .clock
-        | .ok mark, some time =>
+        let h := history j q.content.number
+        match seriesFor j h q, markOf h q, stamp j now with
+        | .error why, _, _ | .ok _, .error why, _ => .refuse why
+        | .ok _, .ok _, none => .refuse .clock
+        | .ok series, .ok mark, some time =>
             .new { seq := j.entries.length, requestId := q.requestId, request := q.request, op := q.op, mark,
-                   sealedAt := time, version := q.version, body := sealed H (j.entries.map (·.record.body)) q.content }
+                   sealedAt := time, version := q.version, series, body := sealed H (j.entries.map (·.record.body)) q.content }
 
 end Verifactu.Journal
