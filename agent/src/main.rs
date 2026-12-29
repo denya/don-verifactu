@@ -39,6 +39,13 @@ use issue::{Document, IssueRequest};
 use journal::{Entry, Journal, Operation, Status};
 use send::{Aeat, Turn};
 
+/// What going live commits to, in the words of art. 16.5 RD 1007/2023 and art. 17.2 Orden HAC/1177/2024.
+const COMMITMENT: &str = "el sistema se usa como VERI*FACTU hasta el 31 de diciembre del año del primer envío real y de cada \
+                          año posterior en que se siga usando: la opción «se prolongará, al menos, hasta la finalización del año \
+                          natural en el que se haya producido, de forma efectiva, el primer envío» (art. 16.5 RD 1007/2023) y se \
+                          mantiene «al menos hasta el final del último año en que haya funcionado como tal» (art. 17.2 Orden \
+                          HAC/1177/2024)";
+
 const HELP: &str = "\
 verifactu <comando>
 
@@ -61,6 +68,7 @@ verifactu <comando>
   declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"role\",\"contact\"} del productor y muestra la declaración responsable;
                    con --accept el programa pregunta a la persona en un diálogo (o en el terminal) si la firma
   go-live --accept                   pregunta a la persona si abre el entorno real; compromete hasta el 31 de diciembre
+                   del año del primer envío real y de cada año posterior en que se siga usando
   leave [--accept]                   pregunta a la persona y comunica a la AEAT que el 31 de diciembre de este año es el
                    último día como VERI*FACTU; el aviso viaja con el próximo registro que se envíe
   declaration      declaración responsable de esta versión
@@ -513,7 +521,7 @@ fn next_step(missing: &str) -> Value {
         "go-live" => (
             "person",
             "production",
-            "aceptar el compromiso hasta el 31 de diciembre (art. 17.2 Orden HAC/1177/2024); solo tras su sí el asistente ejecuta el comando",
+            "decir a la persona a qué se compromete y, solo tras su sí, ejecutar el comando. El compromiso:",
             "verifactu go-live --accept",
         ),
         "left" => (
@@ -531,6 +539,7 @@ fn next_step(missing: &str) -> Value {
             "echo '{\"name\":\"<nombre>\",\"nif\":\"<NIF>\",\"address\":\"<domicilio>\",\"place\":\"<localidad, país>\",\"role\":\"<author|integrator|installer>\"}' | verifactu declare",
         ),
     };
+    let what = if item == "go-live" { format!("{what} {COMMITMENT}") } else { what.to_owned() };
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
 }
 
@@ -541,15 +550,15 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value
         return Err(Fail::new(Class::Setup, "not_ready", blockers.join("; ")));
     }
     if !accepted {
-        let text = "desde la primera factura real, el sistema se usa al menos hasta el 31 de diciembre (art. 16.5 RD 1007/2023 y art. 17.2 Orden HAC/1177/2024): repita con --accept";
+        let text = format!("desde la primera factura real, {COMMITMENT}. Repita con --accept");
         return Err(Fail::new(Class::Setup, "not_accepted", text));
     }
     let declared = config.declared.as_ref().map(|d| format!("{} (NIF {})", d.name, d.nif)).unwrap_or_default();
     let issuer = &config.issuer;
     let question = format!(
         "Abrir el entorno REAL de VERI*FACTU\n\nEmisor: {} (NIF {})\nProductor: {declared}\nVersión: {}\n\nDesde la primera \
-         factura real, todas se registran y se envían a la AEAT, y el sistema se usa al menos hasta el 31 de diciembre \
-         (art. 16.5 RD 1007/2023 y art. 17.2 Orden HAC/1177/2024).",
+         factura real, todas se registran y se envían a la AEAT, y {COMMITMENT}.\n\nPara dejarlo: «verifactu leave --accept» \
+         antes de que acabe el año en que quiera hacerlo (art. 17.3); el aviso viaja con un registro que se envíe.",
         issuer.name,
         issuer.nif,
         env!("CARGO_PKG_VERSION")

@@ -476,3 +476,30 @@ fn a_notice_that_did_not_leave_in_time_is_told_and_not_sent() {
     let sent = header(&t.0, NEXT_YEAR);
     assert!(!sent.contains("FechaFinVeriFactu"), "{sent}");
 }
+
+/// Review round 3: «hasta el 31 de diciembre» did not say of which year. The words of both norms, wherever it is said.
+#[test]
+fn the_commitment_is_said_in_the_words_of_the_norms() {
+    let words = [
+        "hasta el 31 de diciembre del año del primer envío real y de cada año posterior en que se siga usando",
+        "«se prolongará, al menos, hasta la finalización del año natural en el que se haya producido, de forma efectiva, el primer envío»",
+        "«al menos hasta el final del último año en que haya funcionado como tal»",
+    ];
+    let t = Temp::new("commitment");
+    config().save(&t.0).unwrap();
+    sign(&t.0, signer(person()), NOW).unwrap();
+    issue(&t.0.join("test"), "F-1");
+    send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
+    let asked = RefCell::new(String::new());
+    let yes = |question: &str, _: &str| -> Result<(), Fail> {
+        question.clone_into(&mut asked.borrow_mut());
+        Ok(())
+    };
+    let refused = crate::go_live(&t.0, false, &yes, NOW).unwrap_err().message;
+    crate::go_live(&t.0, true, &yes, NOW).unwrap();
+    let step = crate::next_step("go-live")["what"].to_string();
+    for said in [refused, asked.into_inner(), step] {
+        assert!(words.iter().all(|w| said.contains(w)), "{said}");
+    }
+    assert!(crate::HELP.contains("primer envío real"));
+}
