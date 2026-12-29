@@ -65,9 +65,10 @@ def main() -> int:
     for name in ["agent", "core", "contracts", "declarations", "assets", "Cargo.toml", "Cargo.lock"]:
         source = ROOT / name
         if source.is_dir():
-            shutil.copytree(source, copy / name)
+            # New times: with the old ones cargo may take what an earlier run left in the target folder for up to date.
+            shutil.copytree(source, copy / name, copy_function=shutil.copy)
         elif source.exists():
-            shutil.copy2(source, copy / name)
+            shutil.copy(source, copy / name)
     for extra in ROOT.glob(".cargo"):
         shutil.copytree(extra, copy / extra.name)
     target = os.environ.get("MUTATIONS_TARGET", str(copy / "target"))
