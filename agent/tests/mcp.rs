@@ -9,7 +9,7 @@
     reason = "a test stops at the first surprise"
 )]
 use std::fs;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -48,7 +48,9 @@ impl Home {
     /// One command with its input; the person says `said` if the program asks.
     fn run(&self, args: &[&str], input: &Value, said: &str) -> Value {
         let mut child = self.program(args, said).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        // A command that takes no input may be done before it is written: what it answered is checked all the same.
+        let written = child.stdin.take().unwrap().write_all(input.to_string().as_bytes());
+        assert!(written.as_ref().map_or_else(|e| e.kind() == ErrorKind::BrokenPipe, |()| true), "{written:?}");
         serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
     }
 
