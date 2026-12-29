@@ -18,12 +18,12 @@ use serde_json::{Value, json};
 
 use crate::answer::read;
 use crate::config::{Config, Issuer};
-use crate::declaration::{self, Signer};
+use crate::declaration;
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Entry, Journal, Status};
 use crate::send::{Transport, Turn, http_date, message, question, settle, turn};
-use crate::{cert, go_live_blockers, seal};
+use crate::{cert, seal};
 
 mod declare;
 mod issue;
@@ -53,6 +53,7 @@ fn config() -> Config {
         certificate: None,
         live: None,
         declared: None,
+        home: PathBuf::new(),
     }
 }
 
@@ -520,7 +521,7 @@ fn the_pause_is_the_one_that_the_aeat_asks_for() {
 fn the_word_of_a_person_does_not_open_the_real_service() {
     let t = Temp::new("gate");
     let dir = t.0.join("test");
-    let blocked = || go_live_blockers(&t.0, &config()).unwrap().iter().any(|b| b.starts_with("test:"));
+    let blocked = || Config { home: t.0.clone(), ..config() }.blockers().iter().any(|b| b.starts_with("test:"));
     issue(&dir, "F-1");
     assert!(blocked());
     send(&dir, &Pretend::says(DUPLICATE), NOW).unwrap();
@@ -592,14 +593,25 @@ fn a_refused_certificate_keeps_the_queue() {
 
 #[test]
 fn each_version_opens_the_real_service_anew() {
-    let live = |version: &str| Config { live: Some(version.to_owned()), ..config() };
-    assert_eq!(live("0.0.1").admits(Env::Production).unwrap_err().code, "not_live");
-    assert!(live("0.0.1").admits(Env::Test).is_ok());
-    // This version also needs the producer's signature.
-    let version = env!("CARGO_PKG_VERSION");
-    assert_eq!(live(version).admits(Env::Production).unwrap_err().code, "not_live");
-    let declared = declaration::signed_release().or_local(Path::new("/nonexistent")).unwrap();
-    assert!(Config { declared, ..live(version) }.admits(Env::Production).is_ok());
+    let t = Temp::new("versions");
+    config().save(&t.0).unwrap();
+    declaration::sign(&t.0, serde_json::from_value(person()).unwrap(), NOW).unwrap();
+    issue(&t.0.join("test"), "F-1");
+    send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
+    Config::load(&t.0).unwrap().accept_real_service().unwrap();
+    let live = Config::load(&t.0).unwrap();
+    assert!(live.admits(Env::Production).is_ok());
+    let older = Config { live: Some("0.0.1".to_owned()), ..live };
+    assert_eq!(older.admits(Env::Production).unwrap_err().code, "not_live");
+    assert!(older.admits(Env::Test).is_ok());
+}
+
+/// Made-up data of who signs the declaración responsable.
+fn person() -> Value {
+    json!({
+        "name": "PERSONA DE PRUEBA", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona",
+        "place": "Barcelona, España",
+    })
 }
 
 #[test]

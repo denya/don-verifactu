@@ -1,16 +1,10 @@
 //! Who signs the declaración responsable, and what the signature changes. All data is made up.
 use super::*;
+use crate::declaration::Signer;
 use crate::declaration::{Source, WARNINGS, current, draft, sign};
 use crate::issue::{IssueRequest, issue as run};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-fn person() -> Value {
-    json!({
-        "name": "PERSONA DE PRUEBA", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona",
-        "place": "Barcelona, España",
-    })
-}
 
 fn signer(value: Value) -> Signer {
     serde_json::from_value(value).unwrap()
@@ -32,10 +26,7 @@ fn a_person_signs_for_themselves_and_the_records_name_them() {
         request["environment"] = "production".into();
         seal::alta(&mut Journal::open(&t.0.join("production")).unwrap(), &config, serde_json::from_value(request).unwrap(), NOW)
     };
-    let unsigned = |home: &Path| {
-        let blockers = go_live_blockers(home, &Config::load(home).unwrap()).unwrap();
-        blockers.iter().any(|b| b.starts_with("declaration:"))
-    };
+    let unsigned = |home: &Path| Config::load(home).unwrap().blockers().iter().any(|b| b.starts_with("declaration:"));
     assert!(unsigned(&t.0));
     assert_eq!(real().unwrap_err().code, "not_live");
 
@@ -49,6 +40,10 @@ fn a_person_signs_for_themselves_and_the_records_name_them() {
     let declared = current(&t.0).unwrap().unwrap();
     assert_eq!((declared.source, declared.text.as_str()), (Source::Local, text.as_str()));
     assert!(!unsigned(&t.0));
+    assert_eq!(real().unwrap_err().code, "not_live");
+    issue(&t.0.join("test"), "F-0");
+    send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
+    Config::load(&t.0).unwrap().accept_real_service().unwrap();
     let xml = real().unwrap().record.xml;
     let block = xml.split("SistemaInformatico>").nth(1).unwrap();
     assert!(block.contains("PERSONA DE PRUEBA") && block.contains("00000000T"), "{block}");
@@ -83,7 +78,7 @@ fn signing_anew_keeps_what_was_signed_before() {
 fn the_declaration_of_the_release_comes_before_the_local_one() {
     let t = installation("release");
     sign(&t.0, signer(person()), NOW).unwrap();
-    let declared = declaration::signed_release().or_local(&t.0).unwrap().unwrap();
+    let declared = declaration::signed_release().or_local(&t.0).unwrap();
     assert_eq!((declared.source, declared.name.as_str()), (Source::Release, "PRODUCTORA DE PRUEBA"));
     assert!(declared.text.contains("PRODUCTORA DE PRUEBA") && !declared.text.contains("[PENDIENTE]"));
 }
@@ -173,4 +168,61 @@ fn the_examples_of_contracts_are_accepted() {
     assert!(text.contains("NOMBRE Y APELLIDOS DE EJEMPLO"));
     let cancel = include_str!("../../../contracts/cancel.example.json");
     serde_json::from_str::<crate::input::CancelRequest>(cancel).unwrap();
+}
+
+/// An installation that has done everything for the real service: signed, tested and accepted.
+fn gone_live(name: &str) -> Temp {
+    let t = Temp::new(name);
+    config().save(&t.0).unwrap();
+    sign(&t.0, signer(person()), NOW).unwrap();
+    issue(&t.0.join("test"), "F-1");
+    send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
+    crate::go_live(&t.0, true).unwrap();
+    t
+}
+
+fn open_for_real(home: &Path) -> bool {
+    let config = Config::load(home).unwrap();
+    assert_eq!(config.admits(Env::Production).is_ok(), config.is_live());
+    config.is_live()
+}
+
+/// Review finding 1: production stayed open with the stored declaration emptied.
+#[test]
+fn an_emptied_or_edited_declaration_closes_production() {
+    let t = gone_live("emptied");
+    assert!(open_for_real(&t.0));
+    let file = t.0.join(format!("declarations/{VERSION}.json"));
+    let signed = fs::read_to_string(&file).unwrap();
+    for (field, value) in [("text", ""), ("signedOn", ""), ("address", ""), ("place", ""), ("name", "OTRA PERSONA")] {
+        let mut stored: Value = serde_json::from_str(&signed).unwrap();
+        let holder = if stored.get(field).is_some() { &mut stored } else { &mut stored["signer"] };
+        holder[field] = value.into();
+        fs::write(&file, stored.to_string()).unwrap();
+        assert!(!open_for_real(&t.0), "{field}");
+    }
+    fs::write(&file, "{").unwrap();
+    assert!(!open_for_real(&t.0));
+    fs::write(&file, signed).unwrap();
+    assert!(open_for_real(&t.0));
+}
+
+/// Review finding 1: production stayed open without the accepted test.
+#[test]
+fn without_the_accepted_test_production_closes() {
+    let t = gone_live("no-test");
+    fs::remove_file(t.0.join("test/journal.jsonl")).unwrap();
+    assert!(!open_for_real(&t.0));
+}
+
+/// Review finding 1: a new producer inherited the yes given under the old one.
+#[test]
+fn another_signer_has_to_accept_the_real_service_anew() {
+    let t = gone_live("other-signer");
+    let mut other = person();
+    other["name"] = "OTRA PERSONA DE PRUEBA".into();
+    sign(&t.0, signer(other), NOW + 1).unwrap();
+    assert!(!open_for_real(&t.0));
+    crate::go_live(&t.0, true).unwrap();
+    assert!(open_for_real(&t.0));
 }

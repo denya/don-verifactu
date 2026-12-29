@@ -11,6 +11,7 @@ use verifactu_core::{Nif, Stamp, Text};
 
 use crate::config::write;
 use crate::fail::{Class, Fail};
+use crate::journal::sha256;
 
 const RELEASE: &str = include_str!("../../declarations/producer.json");
 const TEMPLATE: &str = include_str!("../../declarations/template.txt");
@@ -62,6 +63,8 @@ struct Stored {
     signed_on: String,
     signed_version: String,
     text: String,
+    /// SHA-256 of `text`.
+    digest: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -77,6 +80,8 @@ pub(crate) struct Declaration {
     pub(crate) name: String,
     pub(crate) nif: String,
     pub(crate) text: String,
+    /// SHA-256 of the text: going live is tied to it.
+    pub(crate) digest: String,
     pub(crate) source: Source,
 }
 
@@ -119,7 +124,7 @@ impl Release {
             contact: self.contact.clone(),
         };
         let text = self.fill(Some(&signer), self.signed_on.as_deref());
-        Some(Declaration { name, nif, text, source: Source::Release })
+        Some(Declaration { name, nif, digest: sha256(text.as_bytes()), text, source: Source::Release })
     }
 
     /// The text with these data, or with the blanks of a draft.
@@ -142,17 +147,14 @@ impl Release {
     }
 
     /// The release's own, or else the one signed here.
-    pub(crate) fn or_local(&self, home: &Path) -> Result<Option<Declaration>, Fail> {
-        match self.declaration() {
-            Some(release) => Ok(Some(release)),
-            None => local(home),
-        }
+    pub(crate) fn or_local(&self, home: &Path) -> Option<Declaration> {
+        self.declaration().or_else(|| local(self, home))
     }
 }
 
 /// The declaration that counts on this computer for this version.
 pub(crate) fn current(home: &Path) -> Result<Option<Declaration>, Fail> {
-    Release::load()?.or_local(home)
+    Ok(Release::load()?.or_local(home))
 }
 
 /// A text that says that it is not signed.
@@ -165,14 +167,14 @@ fn file_of(home: &Path) -> PathBuf {
     home.join("declarations").join(format!("{VERSION}.json"))
 }
 
-fn local(home: &Path) -> Result<Option<Declaration>, Fail> {
-    let stored: Stored = match fs::read(file_of(home)) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let Stored { signer, signed_version, text, .. } = stored;
-    Ok((signed_version == VERSION).then_some(Declaration { name: signer.name, nif: signer.nif, text, source: Source::Local }))
+/// The one signed here, if it is whole and says today what this version would print from the same data. A file that was
+/// emptied, edited or cut counts as none.
+fn local(release: &Release, home: &Path) -> Option<Declaration> {
+    let stored: Stored = serde_json::from_slice(&fs::read(file_of(home)).ok()?).ok()?;
+    let Stored { signer, signed_on, signed_version, text, digest } = stored;
+    let whole = signed_version == VERSION && signer.check().is_ok() && !signed_on.is_empty();
+    let unchanged = text == release.fill(Some(&signer), Some(&signed_on)) && digest == sha256(text.as_bytes());
+    (whole && unchanged).then_some(Declaration { name: signer.name, nif: signer.nif, text, digest, source: Source::Local })
 }
 
 impl Signer {
@@ -214,7 +216,8 @@ fn signing_day(now: i64) -> String {
 /// Keeps what the person has accepted. Only their own yes calls this.
 pub(crate) fn sign(home: &Path, signer: Signer, now: i64) -> Result<PathBuf, Fail> {
     let text = signer.text(now)?;
-    let stored = Stored { signer, signed_on: signing_day(now), signed_version: VERSION.to_owned(), text };
+    let digest = sha256(text.as_bytes());
+    let stored = Stored { signer, signed_on: signing_day(now), signed_version: VERSION.to_owned(), text, digest };
     let file = file_of(home);
     let dir = home.join("declarations");
     fs::create_dir_all(&dir)?;

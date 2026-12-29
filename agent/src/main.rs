@@ -154,7 +154,8 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     }
     let now = now()?;
     let installation = format!("{}-{:09}", now.as_secs(), now.subsec_nanos());
-    let config = Config { issuer: Issuer { nif, name }, installation, certificate: None, live: None, declared: None };
+    let issuer = Issuer { nif, name };
+    let config = Config { issuer, installation, certificate: None, live: None, declared: None, home: home.to_owned() };
     config.save(home)?;
     if let Some(address) = &address {
         config::save_address(home, address)?;
@@ -417,7 +418,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     {
         missing.push(format!("clock: el reloj de este equipo difiere {ahead} s del de la AEAT"));
     }
-    missing.extend(go_live_blockers(home, &config)?);
+    missing.extend(config.blockers());
     let mut steps: Vec<Value> = missing.iter().map(|m| next_step(m)).collect();
     if config::address(home)?.is_none() {
         steps.insert(0, next_step("address"));
@@ -470,27 +471,9 @@ fn next_step(missing: &str) -> Value {
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
 }
 
-/// What stands between this installation and the real service.
-fn go_live_blockers(home: &Path, config: &Config) -> Result<Vec<String>, Fail> {
-    let mut missing = Vec::new();
-    if config.declared.is_none() {
-        missing.push("declaration: nadie ha firmado la declaración responsable de esta versión".to_owned());
-    }
-    let tests = open(home, Env::Test)?;
-    let version = format!("<sf:Version>{}</sf:Version>", env!("CARGO_PKG_VERSION"));
-    // The word of a person is not a test.
-    if !tests.entries.iter().any(|e| e.status == Status::Accepted && !e.stated && e.record.xml.contains(&version)) {
-        missing.push("test: ningún registro de esta versión aceptado por el entorno de pruebas de la AEAT".to_owned());
-    }
-    if config.live.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
-        missing.push("go-live: la persona aún no ha aceptado con esta versión".to_owned());
-    }
-    Ok(missing)
-}
-
 fn go_live(home: &Path, accepted: bool) -> Result<Value, Fail> {
     let mut config = Config::load(home)?;
-    let blockers: Vec<_> = go_live_blockers(home, &config)?.into_iter().filter(|b| !b.starts_with("go-live")).collect();
+    let blockers: Vec<_> = config.blockers().into_iter().filter(|b| !b.starts_with("go-live")).collect();
     if !blockers.is_empty() {
         return Err(Fail::new(Class::Setup, "not_ready", blockers.join("; ")));
     }
@@ -498,8 +481,7 @@ fn go_live(home: &Path, accepted: bool) -> Result<Value, Fail> {
         let text = "desde la primera factura real, el sistema se usa al menos hasta el 31 de diciembre (art. 16.5 RD 1007/2023 y art. 17.2 Orden HAC/1177/2024): repita con --accept";
         return Err(Fail::new(Class::Setup, "not_accepted", text));
     }
-    config.live = Some(env!("CARGO_PKG_VERSION").to_owned());
-    config.save(home)?;
+    config.accept_real_service()?;
     Ok(json!({ "live": config.live }))
 }
 

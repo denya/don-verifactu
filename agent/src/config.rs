@@ -9,6 +9,7 @@ use verifactu_core::{Nif, Software, Text};
 use crate::declaration::{self, Declaration, Release};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
+use crate::journal::{Journal, Status};
 
 /// What only the printed invoice needs. Apart from `config.json`, which an older version of the program must still read.
 #[derive(Deserialize, Serialize)]
@@ -62,12 +63,27 @@ pub(crate) struct Config {
     /// The producer's declaration for this version, if somebody has signed one. It is not part of `config.json`.
     #[serde(skip)]
     pub(crate) declared: Option<Declaration>,
+    /// The folder that this was read from.
+    #[serde(skip)]
+    pub(crate) home: PathBuf,
+}
+
+/// What the person accepted when going live, apart from `config.json`, which an older version must still read.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GoLive {
+    version: String,
+    /// Digest of the declaration under which the person said yes.
+    declaration: String,
 }
 
 impl Config {
     pub(crate) fn load(home: &Path) -> Result<Self, Fail> {
         match fs::read(home.join("config.json")) {
-            Ok(bytes) => Ok(Self { declared: declaration::current(home)?, ..serde_json::from_slice(&bytes)? }),
+            Ok(bytes) => {
+                let declared = declaration::current(home)?;
+                Ok(Self { declared, home: home.to_owned(), ..serde_json::from_slice(&bytes)? })
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(Fail::new(Class::Setup, "not_set_up", "ejecute primero «verifactu setup»"))
             }
@@ -83,9 +99,54 @@ impl Config {
         write(home, "config.json", &serde_json::to_vec_pretty(self)?)
     }
 
-    /// Whether the person accepted to go live with this very version, and its producer's declaration is signed.
+    /// Keeps the person's yes to the real service: to this version, under this declaration.
+    pub(crate) fn accept_real_service(&mut self) -> Result<(), Fail> {
+        let declared = self.declared.as_ref().ok_or_else(|| Fail::new(Class::Setup, "not_ready", "falta la declaración"))?;
+        let accepted = GoLive { version: env!("CARGO_PKG_VERSION").to_owned(), declaration: declared.digest.clone() };
+        write(&self.home, "go-live.json", &serde_json::to_vec_pretty(&accepted)?)?;
+        self.live = Some(accepted.version);
+        self.save(&self.home)
+    }
+
+    /// Whether the yes that is kept was given to this version and to the declaration that counts now.
+    fn accepted(&self) -> bool {
+        let kept = fs::read(self.home.join("go-live.json")).ok();
+        let kept: Option<GoLive> = kept.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let declared = self.declared.as_ref().map(|d| d.digest.as_str());
+        let version = env!("CARGO_PKG_VERSION");
+        self.live.as_deref() == Some(version)
+            && kept.is_some_and(|k| k.version == version && declared == Some(k.declaration.as_str()))
+    }
+
+    /// Whether the test service has itself accepted a record of this version. The word of a person is not a test.
+    fn tested(&self) -> bool {
+        let dir = self.home.join("test");
+        let version = format!("<sf:Version>{}</sf:Version>", env!("CARGO_PKG_VERSION"));
+        // Looking does not make the journal.
+        dir.join("journal.jsonl").is_file()
+            && Journal::open(&dir).is_ok_and(|journal| {
+                journal.entries.iter().any(|e| e.status == Status::Accepted && !e.stated && e.record.xml.contains(&version))
+            })
+    }
+
+    /// What stands between this installation and the real service, read anew from the disk.
+    pub(crate) fn blockers(&self) -> Vec<String> {
+        let mut missing = Vec::new();
+        if self.declared.is_none() {
+            missing.push("declaration: no hay una declaración responsable de esta versión firmada y sin cambios".to_owned());
+        }
+        if !self.tested() {
+            missing.push("test: ningún registro de esta versión aceptado por el entorno de pruebas de la AEAT".to_owned());
+        }
+        if !self.accepted() {
+            missing.push("go-live: la persona aún no ha aceptado con esta versión y esta declaración".to_owned());
+        }
+        missing
+    }
+
+    /// Whether the real service is open: nothing is missing, whatever was so before.
     pub(crate) fn is_live(&self) -> bool {
-        self.live.as_deref() == Some(env!("CARGO_PKG_VERSION")) && self.declared.is_some()
+        self.blockers().is_empty()
     }
 
     /// Lets a new record through to the real service, or not. Tests are always open.
