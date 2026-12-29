@@ -46,7 +46,7 @@ verifactu flush production --wait                # sends what is pending
 
 **Going live is a commitment** until 31 December of the year of the first real sending, and of each later year in which it is still used. Art. 16.5 RD 1007/2023: the option «se prolongará, al menos, hasta la finalización del año natural en el que se haya producido, de forma efectiva, el primer envío». Art. 17.2 Orden HAC/1177/2024: it is kept «al menos hasta el final del último año en que haya funcionado como tal».
 
-**Leaving** (art. 17.3): `verifactu leave --accept` asks the person and tells the AEAT that 31 December of this year is the last day. The notice has no message of its own: it travels in the header of the messages that carry records, so if no record is sent before the year ends it has no effect. `info` and `status production` show how far it got.
+**Leaving** (art. 17.3): `verifactu leave --accept` asks the person and tells the AEAT that 31 December of this year is the last day. The notice has no message of its own: it travels in the header of the messages that carry records, so if no record is sent before the year ends it has no effect. `info` and `status production` show how far it got. It counts as taken only once the AEAT has accepted a record of a message that carried it; a message refused whole or never answered leaves it `unknown`, and the program then does not say whether it took effect.
 
 A record in `needs_review` is one of which this program cannot tell whether the AEAT holds it: the AEAT says that it already had the number, or it refused a repeat of a message whose first answer was lost. `flush` asks the AEAT and settles it when it can; otherwise a person looks at the AEAT's site and says what is there with `verifactu state`.
 

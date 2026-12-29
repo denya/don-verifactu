@@ -136,10 +136,10 @@ fn old_enough(today: Date, dates: [Option<Date>; 2]) -> Result<(), Fail> {
 }
 
 /// Nothing new for real after the last day of which the AEAT was told.
-fn still_here(config: &Config, env: Env, now: i64) -> Result<(), Fail> {
+fn still_here(journal: &Journal, env: Env, now: i64) -> Result<(), Fail> {
     match env {
         Env::Test => Ok(()),
-        Env::Production => leave::admits(&config.home.join("production"), now),
+        Env::Production => leave::admits(journal, now),
     }
 }
 
@@ -187,7 +187,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
         return Ok(Prepared::Done(Box::new(done.clone())));
     }
     config.admits(request.environment)?;
-    still_here(config, request.environment, now)?;
+    still_here(journal, request.environment, now)?;
     let alta = request.invoice.check(&config.issuer)?;
     let stamp = stamp(journal, now)?;
     let operation = request.invoice.operation_date.as_deref().map(|d| Date::parse("operationDate", d)).transpose()?;
@@ -237,7 +237,7 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
         return Ok(done.clone());
     }
     config.admits(request.environment)?;
-    still_here(config, request.environment, now)?;
+    still_here(journal, request.environment, now)?;
     let id = invoice_id(&config.issuer, &request.number, &request.issue_date)?;
     let history = history(journal, &id)?;
     let last = history.settled()?;

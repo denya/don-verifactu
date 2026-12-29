@@ -417,7 +417,7 @@ fn header(home: &Path, now: i64) -> String {
 }
 
 fn left(home: &Path, now: i64) -> Value {
-    crate::leave::told(&home.join("production"), now).unwrap()
+    crate::leave::told(&Journal::open(&home.join("production")).unwrap(), now)
 }
 
 /// Art. 17.3 of the Order: without it, nobody who goes live can get out.
@@ -541,4 +541,67 @@ fn leaving_again_does_not_reopen_the_real_service() {
     header(&t.0, NOW);
     assert_eq!(crate::leave_notice(&t.0, true, &YES, NEXT_YEAR).unwrap_err().code, "left");
     assert_eq!(production(&t.0, "F-2", NEXT_YEAR).unwrap_err().code, "left");
+}
+
+const NEW_YEARS_EVE: i64 = 1_798_757_999; // 2026-12-31 23:59:59 in Madrid.
+
+/// A production installation with a record sent and the notice given.
+fn leaving(name: &str) -> Temp {
+    let t = gone_live(name);
+    production(&t.0, "F-1", NOW).unwrap();
+    header(&t.0, NOW);
+    crate::leave_notice(&t.0, true, &YES, NOW).unwrap();
+    production(&t.0, "F-2", NOW + 100).unwrap();
+    t
+}
+
+/// Closing review: with leave.json lost after the answer, the real service recorded again the next year.
+#[test]
+fn what_the_journal_says_of_a_notice_is_enough() {
+    let t = leaving("leave-lost");
+    header(&t.0, NOW + 100);
+    fs::remove_file(t.0.join("production/leave.json")).unwrap_or_default();
+    assert_eq!(left(&t.0, NEXT_YEAR)["state"], "effective");
+    assert_eq!(production(&t.0, "F-3", NEXT_YEAR).unwrap_err().code, "left");
+}
+
+/// A batch refused whole, or an answer never received: it is not known whether the AEAT has the notice.
+#[test]
+fn a_notice_without_an_accepted_record_is_neither_in_effect_nor_lost() {
+    let lost: fn() -> Pretend = || Pretend::fails(Class::Network, "no_answer");
+    let refused: fn() -> Pretend = || Pretend::says(REJECTED);
+    for (name, aeat) in [("leave-silent", lost), ("leave-refused", refused)] {
+        let t = leaving(name);
+        send(&t.0.join("production"), &aeat(), NOW + 100).unwrap_or(Turn::Idle);
+        assert_eq!(left(&t.0, NOW + 200)["state"], "unknown", "{name}");
+        assert_eq!(left(&t.0, NOW + 200)["sent"], Value::Null);
+        // It goes on being said while the year lasts.
+        production(&t.0, "F-3", NOW + 300).unwrap();
+        let again = Pretend::says(REJECTED);
+        send(&t.0.join("production"), &again, NOW + 1000).unwrap();
+        assert!(again.seen.borrow()[0].contains("31-12-2026</sf:FechaFinVeriFactu>"), "{name}");
+        assert_eq!(left(&t.0, NEXT_YEAR)["state"], "unknown", "{name}");
+        let stopped = production(&t.0, "F-4", NEXT_YEAR).unwrap_err();
+        assert!(stopped.code == "left" && stopped.message.contains("no consta"), "{}", stopped.message);
+        crate::go_live(&t.0, true, &YES, NEXT_YEAR).unwrap();
+        production(&t.0, "F-4", NEXT_YEAR).unwrap();
+    }
+}
+
+/// Closing review: the answer to the message of 23:59:59 was counted for a notice given at 00:00:01.
+#[test]
+fn an_answer_counts_for_the_date_that_its_own_message_carried() {
+    struct Late<'a>(&'a Path);
+    impl Transport for Late<'_> {
+        fn post(&self, body: &str) -> Result<String, Fail> {
+            // Midnight passes and a notice is asked for while the answer is on its way.
+            let refused = crate::leave_notice(self.0, true, &YES, NEW_YEARS_EVE + 2).unwrap_err();
+            assert_eq!(refused.code, "left");
+            Pretend::says(OK).post(body)
+        }
+    }
+    let t = leaving("leave-midnight");
+    turn(&t.0.join("production"), &config().issuer, &Late(&t.0), NEW_YEARS_EVE).unwrap();
+    let told = left(&t.0, NEW_YEARS_EVE + 10);
+    assert_eq!((told["endDate"].as_str(), told["state"].as_str()), (Some("31-12-2026"), Some("effective")), "{told}");
 }

@@ -460,10 +460,13 @@ fn rehearse(home: &Path) -> Result<Value, Fail> {
 fn info(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
     let (production, now) = (dir(home, Env::Production), unix()?);
+    // Looking at an installation writes nothing into it.
+    let journal = if production.join("journal.jsonl").exists() { Some(Journal::open(&production)?) } else { None };
+    let left = journal.as_ref().is_some_and(|j| leave::admits(j, now).is_err());
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer,
-        "live": config.is_live() && leave::admits(&production, now).is_ok(), "wentLive": config.live,
-        "certificateChosen": config.certificate.is_some(), "leave": leave::told(&production, now)?,
+        "live": config.is_live() && !left, "wentLive": config.live,
+        "certificateChosen": config.certificate.is_some(), "leave": journal.map(|j| leave::told(&j, now)),
     }))
 }
 
@@ -494,7 +497,9 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
         missing.push(format!("clock: el reloj de este equipo difiere {ahead} s del de la AEAT"));
     }
     missing.extend(config.blockers());
-    if let Err(e) = leave::admits(&dir(home, Env::Production), unix()?) {
+    if dir(home, Env::Production).join("journal.jsonl").exists()
+        && let Err(e) = leave::admits(&open(home, Env::Production)?, unix()?)
+    {
         missing.push(format!("left: {}", e.message));
     }
     let mut steps: Vec<Value> = missing.iter().map(|m| next_step(m)).collect();
@@ -579,26 +584,28 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value
     ask(&question, "Abrir el entorno real")?;
     // The question may have waited: the yes is kept only for what it was asked about, and no record goes in meanwhile.
     let asked = config.declared.map(|d| d.digest);
-    let (_journal, mut config) = locked(home, Env::Production)?;
+    let (mut journal, mut config) = locked(home, Env::Production)?;
     if config.declared.as_ref().map(|d| &d.digest) != asked.as_ref() {
         let text = "la declaración ha cambiado mientras se preguntaba: repita el comando";
         return Err(Fail::new(Class::Setup, "not_ready", text));
     }
     config.accept_real_service()?;
-    leave::restart(&dir(home, Env::Production), now)?;
+    leave::restart(&mut journal, now)?;
     Ok(json!({ "live": config.live }))
 }
 
 /// The notice to leave VERI\*FACTU (art. 17.3 of the Order), with the person's yes.
 fn leave_notice(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value, Fail> {
     let config = Config::load(home)?;
-    let production = dir(home, Env::Production);
     let year = leave::year_of(now);
     let end = leave::end_date(year);
-    // A notice that has taken effect stands until a new go-live.
-    leave::admits(&production, now)?;
-    if !leave::given(&production, year)? {
-        if open(home, Env::Production)?.entries.is_empty() {
+    let journal = open(home, Env::Production)?;
+    // A notice that has left and whose year is over stands until a new go-live.
+    leave::admits(&journal, now)?;
+    if journal.notices.contains_key(&year) {
+        drop(journal);
+    } else {
+        if journal.entries.is_empty() {
             let text = "no hay ningún registro real: no hay nada a lo que renunciar";
             return Err(Fail::new(Class::Conflict, "nothing_to_leave", text));
         }
@@ -616,11 +623,13 @@ fn leave_notice(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<
              de que acabe {year}, no surte efecto (art. 17.3 Orden HAC/1177/2024).",
             config.issuer.name, config.issuer.nif
         );
+        // The question may wait long: nothing is held meanwhile.
+        drop(journal);
         ask(&question, "Comunicar la renuncia")?;
     }
-    let journal = open(home, Env::Production)?;
-    leave::request(&production, year, now)?;
-    let (notice, waiting) = (leave::told(&production, now)?, pending(&journal));
+    let mut journal = open(home, Env::Production)?;
+    leave::request(&mut journal, year, now)?;
+    let (notice, waiting) = (leave::told(&journal, now), pending(&journal));
     let unsent = notice.get("sent") == Some(&Value::Bool(false));
     let mut told = json!({ "leave": notice, "pending": waiting });
     if let Some(told) = told.as_object_mut()
@@ -715,7 +724,7 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
             let records: Vec<_> = journal.entries.iter().map(describe).collect();
             let mut told = json!({ "records": records, "pending": pending(&journal), "problems": problems(&journal) });
             if let (Some(told), "production") = (told.as_object_mut(), *name) {
-                told.insert("leave".to_owned(), leave::told(&dir(&home, Env::Production), unix()?)?);
+                told.insert("leave".to_owned(), leave::told(&journal, unix()?));
             }
             Ok(told)
         }
