@@ -1,4 +1,4 @@
-"""Run python3 assets/render.py with librsvg and fontTools installed."""
+"""Run python3 assets/render.py --output assets with librsvg and fontTools installed."""
 from argparse import ArgumentParser
 from pathlib import Path
 from subprocess import run
@@ -41,7 +41,10 @@ def mono(x, y, value, size=18, color="#bdbfbe"):
 
 parser = ArgumentParser()
 parser.add_argument("--issue", action="store_true", help="render the invoice PDF cards instead of seal")
-if parser.parse_args().issue:
+parser.add_argument("--output", type=Path, required=True, help="directory for the five PNGs")
+args = parser.parse_args()
+args.output.mkdir(parents=True, exist_ok=True)
+if args.issue:
     # Excerpt from issue-simplified.example.json, first invoice in the test series.
     command, headline = "verifactu issue", "PDF with QR out"
     fields = ['"lines": [{', '  "quantity": 2,', '  "unitPriceCents": 1999,', '  "rateBps": 400, …']
@@ -89,8 +92,7 @@ def render(file, width, height, light=False):
     {title}
     {label(0, 149, 'Invoice JSON in', 68, ink, 750, -2)}
     {label(0, 224, headline, 68, ink, 750, -2)}
-    {label(2, 302, 'A local Rust CLI for AI agents', 27, grey, 500, -0.8)}
-    {label(2, 338, 'and accounting software', 27, grey, 500, -0.8)}
+    {label(2, 302, "A local Rust CLI for Spain's VERI*FACTU", 27, grey, 500, -0.8)}
     """
     if square:
         layout = f'<g transform="translate(250 58) scale(1.20)">{left}</g>'
@@ -103,7 +105,7 @@ def render(file, width, height, light=False):
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"
       viewBox="0 0 {view}" preserveAspectRatio="xMidYMid slice">
       <rect width="100%" height="100%" fill="{bg}"/>{layout}</svg>"""
-    path = HERE / f"{file}.png"
+    path = args.output / f"{file}.png"
     run(["rsvg-convert", "-o", path], input=svg.encode(), check=True)
     assert path.stat().st_size < 1_000_000
 
