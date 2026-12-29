@@ -118,12 +118,13 @@ impl Transport for Pretend {
         }
         if body.contains("ConsultaFactuSistemaFacturacion") {
             let number = find(doc.root(), &["NumSerieFactura"]);
+            let issuer = find(doc.root(), &["NIF"]);
             let mut found = String::new();
             for (date, hash, state) in self.holds.iter().filter(|_| find(doc.root(), &["Periodo"]).contains(self.month)) {
                 let hash = hash.as_ref().map(|h| format!("<R:Huella>{h}</R:Huella>")).unwrap_or_default();
                 write!(
                     found,
-                    "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:DatosRegistroFacturacion>{hash}</R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
+                    "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:IDEmisorFactura>{issuer}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:DatosRegistroFacturacion>{hash}</R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
                 )
                 .unwrap();
             }
@@ -414,6 +415,33 @@ fn an_answer_matches_only_same_issuer_number_date_and_operation() {
     assert_eq!(answer(&both).results[0].status, Status::NeedsReview);
 }
 
+/// Art. 7 of Orden HAC/1177/2024. Each change keeps the digests right: only the identity of the record before is false.
+#[test]
+fn each_record_names_the_one_before_it_and_only_the_first_says_that_it_is_the_first() {
+    let t = Temp::new("named");
+    issue(&t.0, "F-1");
+    issue(&t.0, "F-2");
+    let mut journal = Journal::open(&t.0).unwrap();
+    let (first, second) = (journal.entries[0].record.xml.clone(), journal.entries[1].record.xml.clone());
+    let mut after = |seq: usize, xml: String| {
+        assert_ne!(journal.entries[seq].record.xml, xml);
+        let good = std::mem::replace(&mut journal.entries[seq].record.xml, xml);
+        let found: Vec<_> = seal::verify(&journal).into_iter().map(|p| (p.seq, p.problem)).collect();
+        journal.entries[seq].record.xml = good;
+        found
+    };
+    assert_eq!(after(0, first.replace("<sf:PrimerRegistro>S</sf:PrimerRegistro>", "")), [(0, "xml_altered")]);
+    assert_eq!(after(0, first.replace("<sf:PrimerRegistro>S<", "<sf:PrimerRegistro>N<")), [(0, "xml_altered")]);
+    let (before, link) = second.split_once("<sf:RegistroAnterior>").unwrap();
+    for (own, other) in [("89890001K", "12345678Z"), (">F-1<", ">F-9<"), ("29-12-2026", "28-12-2026")] {
+        let wrong = format!("{before}<sf:RegistroAnterior>{}", link.replacen(own, other, 1));
+        assert_eq!(after(1, wrong), [(1, "link_mismatch")], "{other}");
+    }
+    // The journal and the XML that it keeps must speak of the same invoice.
+    journal.entries[1].record.number = "F-3".into();
+    assert_eq!(seal::verify(&journal), [seal::Problem { seq: 1, problem: "xml_altered" }]);
+}
+
 /// Says that it has read the message and nothing about its records.
 struct Silent;
 
@@ -454,6 +482,21 @@ fn a_fault_of_every_message_does_not_empty_the_queue() {
         now += 100;
     }
     assert_eq!((count(Status::Rejected), count(Status::Accepted)), (2, 3));
+}
+
+/// Halving finds one bad record among 1000 in at most ten more messages. Any other cut would find it too, only later.
+#[test]
+fn a_message_that_cannot_be_read_is_halved_each_time() {
+    let t = Temp::new("halved");
+    let mut bad = invoice("F-1");
+    bad["invoice"]["description"] = "ilegible".into();
+    seal_at(&t.0, bad, NOW).unwrap();
+    (2..=9).for_each(|n| drop(issue(&t.0, &format!("F-{n}"))));
+    let aeat = Pretend { unreadable: "ilegible", ..Pretend::says(OK) };
+    (0..6).for_each(|n| assert_eq!(send(&t.0, &aeat, NOW + n * 100).unwrap(), Turn::Answered));
+    let carried: Vec<_> = aeat.seen.borrow().iter().map(|body| body.matches("<lr:RegistroFactura>").count()).collect();
+    assert_eq!(carried, [9, 5, 3, 2, 1, 8]);
+    assert_eq!((status(&t.0, 0), status(&t.0, 8)), (Status::Rejected, Status::Accepted));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 use serde::Serialize;
 use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
 
-use crate::answer::{DUPLICATE, recompute};
+use crate::answer::{DUPLICATE, Named, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
 use crate::input::{CancelRequest, SealRequest, StatedRecord, invoice_id};
@@ -86,7 +86,7 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
         xml: new.sealed.xml,
     };
     // The record is recomputed from its own XML before it is written: what is sent is what was hashed.
-    if recompute(&record.xml).map(|(hash, _)| hash).as_ref() != Some(&record.hash) {
+    if recompute(&record.xml).map(|(own, _)| own) != Named::of(&record) {
         return Err(Fail::new(Class::Store, "self_check", "el registro no reproduce su huella; no se ha guardado"));
     }
     journal.append(Event::Sealed { record })?;
@@ -205,18 +205,25 @@ pub(crate) fn verify(journal: &Journal) -> Vec<Problem> {
 }
 
 /// Some consecutive records. The link of the first one is checked only when it starts the chain.
+///
+/// Art. 7 of Orden HAC/1177/2024: the first record says that it is the first; every other one names the invoice of the record
+/// before it (issuer, number and date) and gives its digest.
 fn check_chain(entries: &[Entry]) -> Vec<Problem> {
-    let mut previous = String::new();
+    let mut previous: Option<Named> = None;
     let mut problems = Vec::new();
-    for (i, Entry { record, .. }) in entries.iter().enumerate() {
+    for Entry { record, .. } in entries {
+        let named = Named::of(record);
         let problem = match recompute(&record.xml) {
-            Some((hash, _)) if hash != record.hash => Some("hash_mismatch"),
-            Some((_, link)) if link != previous && (i > 0 || record.seq == 0) => Some("link_mismatch"),
-            Some(_) => None,
             None => Some("xml_altered"),
+            Some((own, _)) if own.hash != record.hash => Some("hash_mismatch"),
+            // The journal says of the invoice something else than its own XML.
+            Some((own, _)) if Some(&own) != named.as_ref() => Some("xml_altered"),
+            Some((_, link)) if link.is_none() != (record.seq == 0) => Some("link_mismatch"),
+            Some((_, link)) if previous.is_some() && link != previous => Some("link_mismatch"),
+            Some(_) => None,
         };
         problems.extend(problem.map(|problem| Problem { seq: record.seq, problem }));
-        previous.clone_from(&record.hash);
+        previous = named;
     }
     problems
 }

@@ -3,7 +3,7 @@ use roxmltree::{Document, Node};
 use verifactu_core::{AltaFields, CancelFields, Date};
 
 use crate::fail::{Class, Fail};
-use crate::journal::{Entry, Operation, REFUSED_MESSAGE, RecordResult, Status, UNREADABLE};
+use crate::journal::{Entry, Operation, REFUSED_MESSAGE, Record, RecordResult, Status, UNREADABLE};
 
 /// What the AEAT says of a message.
 #[derive(Debug)]
@@ -69,21 +69,16 @@ pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
     let results = sent
         .iter()
         .filter_map(|entry| {
-            let seq = entry.record.seq.to_string();
-            let date = Date::parse("issueDate", &entry.record.issue_date).ok()?.to_string();
-            let op = match entry.record.operation {
+            let ours = Named::of(&entry.record)?;
+            let reference = entry.record.seq.to_string();
+            let operation = match entry.record.operation {
                 Operation::Alta => "Alta",
                 Operation::Cancel => "Anulacion",
             };
             let same = |l: &&Node<'_, '_>| {
-                let id_matches = child(**l, "IDFactura").is_some_and(|id| {
-                    text(id, "IDEmisorFactura") == Some(entry.record.issuer.as_str())
-                        && text(id, "NumSerieFactura") == Some(entry.record.number.as_str())
-                        && text(id, "FechaExpedicionFactura") == Some(date.as_str())
-                });
-                let op_matches = child(**l, "Operacion").and_then(|o| text(o, "TipoOperacion")) == Some(op);
-                let ref_matches = text(**l, "RefExterna").is_none_or(|r| r == seq);
-                id_matches && op_matches && ref_matches
+                child(**l, "IDFactura").and_then(|id| Named::read(id, "", &ours.hash)).as_ref() == Some(&ours)
+                    && child(**l, "Operacion").and_then(|o| text(o, "TipoOperacion")) == Some(operation)
+                    && text(**l, "RefExterna").is_none_or(|r| r == reference)
             };
             let mut matched = lines.iter().filter(same).map(|line| result(*line, entry));
             let first = matched.next()?;
@@ -147,12 +142,9 @@ pub(crate) fn held(xml: &str, entry: &Entry) -> Result<Held, Fail> {
         .descendants()
         .find(|n| n.tag_name().name() == "RespuestaConsultaFactuSistemaFacturacion")
         .ok_or_else(|| unreadable("la respuesta no es la de la consulta"))?;
-    let date = Date::parse("issueDate", &entry.record.issue_date)?.to_string();
+    let ours = Named::of(&entry.record);
     let same = |n: &Node<'_, '_>| {
-        child(*n, "IDFactura").is_some_and(|id| {
-            text(id, "NumSerieFactura") == Some(entry.record.number.as_str())
-                && text(id, "FechaExpedicionFactura") == Some(date.as_str())
-        })
+        ours.is_some() && child(*n, "IDFactura").and_then(|id| Named::read(id, "", &entry.record.hash)) == ours
     };
     let Some(found) =
         root.children().filter(|n| n.tag_name().name() == "RegistroRespuestaConsultaFactuSistemaFacturacion").find(same)
@@ -185,38 +177,60 @@ pub(crate) fn held(xml: &str, entry: &Entry) -> Result<Held, Fail> {
     }
 }
 
-/// Recomputes the digest of a sealed record from its XML alone and returns it with the digest that it chains to.
-pub(crate) fn recompute(record_xml: &str) -> Option<(String, String)> {
+/// A record as the next one names it (art. 7 of Orden HAC/1177/2024): its invoice and its digest, as the XML writes them.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub(crate) issuer: String,
+    pub(crate) number: String,
+    pub(crate) date: String,
+    pub(crate) hash: String,
+}
+
+impl Named {
+    /// What the journal says of a record; `None` when its date is not one.
+    pub(crate) fn of(record: &Record) -> Option<Self> {
+        let date = Date::parse("issueDate", &record.issue_date).ok()?.to_string();
+        Some(Self { issuer: record.issuer.clone(), number: record.number.clone(), date, hash: record.hash.clone() })
+    }
+
+    /// Reads `IDFactura`, or `RegistroAnterior`, whose elements end in `suffix`.
+    fn read(node: Node<'_, '_>, suffix: &str, hash: &str) -> Option<Self> {
+        let field = |name: &str| text(node, &format!("{name}{suffix}")).map(str::to_owned);
+        Some(Self {
+            issuer: field("IDEmisorFactura")?,
+            number: field("NumSerieFactura")?,
+            date: field("FechaExpedicionFactura")?,
+            hash: hash.to_owned(),
+        })
+    }
+}
+
+/// Recomputes the digest of a sealed record from its XML alone. Returns the record and the one that it says is before it: none
+/// if it says that it is the first. A record that says neither, or both, or whose digest is another, is not one.
+pub(crate) fn recompute(record_xml: &str) -> Option<(Named, Option<Named>)> {
     let doc = format!("<r xmlns:sf=\"x\">{record_xml}</r>");
     let doc = Document::parse(&doc).ok()?;
     let record = doc.root_element().first_element_child()?;
-    let id = child(record, "IDFactura")?;
-    let previous = match child(child(record, "Encadenamiento")?, "RegistroAnterior") {
-        Some(link) => text(link, "Huella")?,
-        None => "",
+    let chaining = child(record, "Encadenamiento")?;
+    let previous = match (text(chaining, "PrimerRegistro"), child(chaining, "RegistroAnterior")) {
+        (Some("S"), None) => None,
+        (None, Some(link)) => Some(Named::read(link, "", text(link, "Huella")?)?),
+        _ => return None,
     };
+    let previous_hash = previous.as_ref().map_or("", |p| p.hash.as_str());
     let at = text(record, "FechaHoraHusoGenRegistro")?;
-    let hash = if record.tag_name().name() == "RegistroAlta" {
-        AltaFields {
-            issuer: text(id, "IDEmisorFactura")?,
-            number: text(id, "NumSerieFactura")?,
-            date: text(id, "FechaExpedicionFactura")?,
-            kind: text(record, "TipoFactura")?,
-            tax: text(record, "CuotaTotal")?,
-            total: text(record, "ImporteTotal")?,
-            previous,
-            at,
-        }
-        .hash()
-    } else {
-        CancelFields {
-            issuer: text(id, "IDEmisorFacturaAnulada")?,
-            number: text(id, "NumSerieFacturaAnulada")?,
-            date: text(id, "FechaExpedicionFacturaAnulada")?,
-            previous,
-            at,
-        }
-        .hash()
+    let suffix = match record.tag_name().name() {
+        "RegistroAlta" => "",
+        "RegistroAnulacion" => "Anulada",
+        _ => return None,
     };
-    (text(record, "Huella") == Some(hash.as_str())).then(|| (hash.to_string(), previous.to_owned()))
+    let own = Named::read(child(record, "IDFactura")?, suffix, text(record, "Huella")?)?;
+    let (issuer, number, date) = (own.issuer.as_str(), own.number.as_str(), own.date.as_str());
+    let hash = if suffix.is_empty() {
+        let (kind, tax, total) = (text(record, "TipoFactura")?, text(record, "CuotaTotal")?, text(record, "ImporteTotal")?);
+        AltaFields { issuer, number, date, kind, tax, total, previous: previous_hash, at }.hash()
+    } else {
+        CancelFields { issuer, number, date, previous: previous_hash, at }.hash()
+    };
+    (own.hash == hash.as_str()).then_some((own, previous))
 }
