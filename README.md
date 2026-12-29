@@ -34,7 +34,7 @@ verifactu flush production --wait              # sends what is pending
 
 A record in `needs_review` is one of which this program cannot tell whether the AEAT holds it: the AEAT says that it already had the number, or it refused a repeat of a message whose first answer was lost. `flush` asks the AEAT and settles it when it can; otherwise a person looks at the AEAT's site and says what is there with `verifactu state`.
 
-A message the AEAT cannot read is sent again in halves until the record at fault is alone; that record is set aside and the rest go on. After two records set aside in a row the third refusal is taken as a fault of the messages themselves: the queue stops, keeps everything and answers with an error.
+A message the AEAT cannot read is sent again in halves until the record at fault is alone; that record is set aside and the rest go on. When a third in a row is refused, the fault may be in the messages themselves: nothing more is set aside, everything stays queued, `flush` answers with an error, and each later turn tries the next record of the queue. As soon as the AEAT reads one, the queue goes on. If nothing readable is left in it, that is the next invoice you issue.
 
 `flush` answers `ok` also when the AEAT could not be reached: look at `pending`, `problems` and `error`.
 

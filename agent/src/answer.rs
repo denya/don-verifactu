@@ -25,6 +25,8 @@ fn unreadable(detail: impl Into<String>) -> Fail {
     Fail::new(Class::Network, "unexpected_answer", detail)
 }
 
+/// The longest wait that is believed: one day.
+const MAX_WAIT: i64 = 86_400;
 /// The AEAT already holds a record of this invoice.
 pub(crate) const DUPLICATE: &str = "3000";
 /// The AEAT already holds the cancellation of this invoice.
@@ -74,7 +76,7 @@ pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
         .collect();
     Ok(Answer {
         csv: text(root, "CSV").map(str::to_owned),
-        wait_seconds: text(root, "TiempoEsperaEnvio").and_then(|t| t.parse().ok()).unwrap_or(60).clamp(0, 3600),
+        wait_seconds: text(root, "TiempoEsperaEnvio").and_then(|t| t.parse().ok()).unwrap_or(60).clamp(0, MAX_WAIT),
         results,
     })
 }
@@ -86,6 +88,8 @@ fn result(line: Node<'_, '_>, entry: &Entry) -> RecordResult {
         (Some("AceptadoConErrores"), _) => Status::AcceptedWithErrors,
         // It may be this same record, from an attempt whose answer was lost, or another one.
         (Some("Incorrecto"), Some(DUPLICATE | ALREADY_CANCELLED)) => Status::NeedsReview,
+        // Refused now, but an earlier message whose answer was lost may have brought it in.
+        (Some("Incorrecto"), _) if entry.prior == Status::Unknown => Status::NeedsReview,
         (Some("Incorrecto"), _) => Status::Rejected,
         _ => Status::NeedsReview,
     };
@@ -141,6 +145,10 @@ pub(crate) fn held(xml: &str, entry: &Entry) -> Result<Held, Fail> {
     match (text(state, "EstadoRegistro"), entry.record.operation) {
         // The invoice is cancelled, which is all that this record asks for.
         (Some("Anulado"), Operation::Cancel) => said(Status::Accepted, None, None),
+        // The invoice stands, so the cancellation did not arrive, unless the AEAT itself said that it had it.
+        (Some("Correcto" | "AceptadoConErrores"), Operation::Cancel) if !already_held(entry.code.as_deref()) => {
+            said(Status::Rejected, entry.code.as_deref(), entry.message.as_deref())
+        }
         (Some("Correcto"), Operation::Alta) if ours => said(Status::Accepted, None, None),
         (Some("AceptadoConErrores"), Operation::Alta) if ours => {
             said(Status::AcceptedWithErrors, text(state, "CodigoErrorRegistro"), text(state, "DescripcionErrorRegistro"))

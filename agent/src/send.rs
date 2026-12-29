@@ -199,7 +199,11 @@ fn months(entries: &[Entry], entry: &Entry) -> Vec<(String, String)> {
 /// so that an invoice can be issued at any moment.
 pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now: i64) -> Result<Turn, Fail> {
     let mut journal = Journal::open(dir)?;
-    let sent: Vec<Entry> = journal.entries.iter().filter(|e| e.pending()).take(journal.batch).cloned().collect();
+    let queue: Vec<&Entry> = journal.entries.iter().filter(|e| e.pending()).collect();
+    // While lone records are refused one after another, each turn tries the next one: a record that is read shows that the
+    // fault was in the others, and then they are set aside too.
+    let skip = if journal.set_aside < MAX_SET_ASIDE { 0 } else { journal.refused.checked_rem(queue.len()).unwrap_or(0) };
+    let sent: Vec<Entry> = queue.into_iter().skip(skip).take(journal.batch).cloned().collect();
     if sent.is_empty() {
         return Ok(Turn::Idle);
     }
@@ -245,7 +249,7 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
                 journal.append(Event::SetAside { at: now, answer_sha256, result })?;
                 return Ok(Turn::Answered);
             }
-            // One after another: it is not the records. The queue stays as it is and a person is told.
+            // One after another: it may not be the records. The queue stays as it is and a person is told.
             [_] => fail.code = REFUSED_MESSAGE,
             _ => {}
         }

@@ -11,7 +11,7 @@
 | An answer that never arrived | The same bytes are sent again. If the AEAT says «duplicate», the program asks what it holds and compares the hash |
 | Changes to old records | Each journal line carries its own digest and that of the line before, and `verify` recomputes the chain from the XML |
 | Two programs at once | A lock on the journal, and another so that only one sends |
-| Hostile text in an invoice | Lengths, characters, countries and tax ids are checked first; XML is escaped; unknown JSON fields are refused. A record that the AEAT still cannot read is set apart, and the rest go on |
+| Hostile text in an invoice | Lengths, characters, countries and tax ids are checked first; XML is escaped; unknown JSON fields are refused. A record that the AEAT still cannot read is set apart, and the rest go on (README, «needs_review») |
 
 ## What is not
 

@@ -22,7 +22,7 @@ use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Entry, Journal, Status};
 use crate::send::{Transport, Turn, http_date, message, question, settle, turn};
-use crate::{cert, seal};
+use crate::{cert, go_live_blockers, seal};
 
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
 
@@ -376,7 +376,7 @@ fn a_record_left_out_of_the_answer_is_sent_again() {
         )
     };
     assert_eq!(answer("").results, []);
-    assert_eq!(answer("").wait_seconds, 3600);
+    assert_eq!(answer("").wait_seconds, 86_400);
     assert_eq!(answer(&line("")).results[0].status, Status::Accepted, "the reference is optional");
     assert_eq!(answer(&line("<R:RefExterna>7</R:RefExterna>")).results, []);
 }
@@ -421,6 +421,82 @@ fn a_fault_of_every_message_does_not_empty_the_queue() {
         now += 100;
     }
     assert_eq!((count(Status::Rejected), count(Status::Accepted)), (2, 3));
+}
+
+#[test]
+fn unreadable_records_in_a_row_do_not_hold_back_the_rest() {
+    let t = Temp::new("row");
+    let bad = |n: u8| {
+        let mut request = invoice(&format!("BAD-{n}"));
+        request["invoice"]["description"] = "ilegible".into();
+        seal_at(&t.0, request, NOW).unwrap();
+    };
+    issue(&t.0, "F-1");
+    (1..=6).for_each(bad);
+    issue(&t.0, "F-2");
+    let aeat = Pretend { unreadable: "ilegible", ..Pretend::says(OK) };
+    let (mut now, mut errors) = (NOW, 0);
+    let mut turns = |n: usize| {
+        for _ in 0..n {
+            now += 100;
+            errors += usize::from(send(&t.0, &aeat, now).is_err_and(|e| e.code == "refused_message"));
+        }
+        let entries = Journal::open(&t.0).unwrap().entries;
+        [Status::Accepted, Status::Rejected, Status::Queued].map(|s| entries.iter().filter(|e| e.status == s).count())
+    };
+    // With nothing left that can be read, it cannot be known whose fault it is.
+    assert_eq!(turns(60), [2, 4, 2]);
+    issue(&t.0, "F-3");
+    assert_eq!(turns(30), [3, 6, 0]);
+    assert!(errors > 0, "a person was told on the way");
+}
+
+#[test]
+fn a_repeat_refused_for_another_reason_is_asked_about() {
+    let t = Temp::new("other-reason");
+    let ours = issue(&t.0, "F-1").record.hash;
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW).unwrap_err();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(status(&t.0, 0), Status::NeedsReview);
+    ask(&t.0, vec![(TODAY, Some(ours), "Correcto")]);
+    assert_eq!(status(&t.0, 0), Status::Accepted);
+    // A cancellation that did not arrive: the invoice still stands.
+    cancel(&t.0, "F-1", "x1").unwrap();
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW + 200).unwrap_err();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 300).unwrap();
+    ask(&t.0, vec![(TODAY, None, "Correcto")]);
+    assert_eq!(status(&t.0, 1), Status::Rejected);
+}
+
+#[test]
+fn the_pause_is_the_one_that_the_aeat_asks_for() {
+    let t = Temp::new("pause");
+    issue(&t.0, "F-1");
+    let journal = Journal::open(&t.0).unwrap();
+    let xml = |wait: &str| {
+        format!(
+            "<RespuestaRegFactuSistemaFacturacion><TiempoEsperaEnvio>{wait}</TiempoEsperaEnvio></RespuestaRegFactuSistemaFacturacion>"
+        )
+    };
+    let waits = |wait: &str| read(&xml(wait), &[&journal.entries[0]]).unwrap().wait_seconds;
+    assert_eq!([waits("7200"), waits("x"), waits("999999999")], [7200, 60, 86_400]);
+}
+
+#[test]
+fn the_word_of_a_person_does_not_open_the_real_service() {
+    let t = Temp::new("gate");
+    let dir = t.0.join("test");
+    let blocked = || go_live_blockers(&t.0, &config()).unwrap().iter().any(|b| b.starts_with("test:"));
+    issue(&dir, "F-1");
+    assert!(blocked());
+    send(&dir, &Pretend::says(DUPLICATE), NOW).unwrap();
+    let said = serde_json::from_value(json!({ "requestId": "F-1", "environment": "test", "held": true })).unwrap();
+    assert!(seal::state(&mut Journal::open(&dir).unwrap(), &said, NOW).unwrap().stated);
+    assert_eq!(status(&dir, 0), Status::Accepted);
+    assert!(blocked());
+    issue(&dir, "F-2");
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    assert!(!blocked());
 }
 
 #[test]

@@ -129,6 +129,8 @@ pub(crate) struct Entry {
     pub(crate) csv: Option<String>,
     pub(crate) code: Option<String>,
     pub(crate) message: Option<String>,
+    /// The status is what a person said, not what the AEAT answered.
+    pub(crate) stated: bool,
 }
 
 impl Entry {
@@ -149,6 +151,8 @@ pub(crate) struct Journal {
     last_message: Vec<usize>,
     /// Records set aside since the AEAT last answered a message.
     pub(crate) set_aside: usize,
+    /// Messages refused as such since the AEAT last answered one.
+    pub(crate) refused: usize,
 }
 
 /// Records that one message may carry (art. 16.2 of Orden HAC/1177/2024).
@@ -188,6 +192,7 @@ impl Journal {
             batch: MAX_RECORDS,
             last_message: Vec::new(),
             set_aside: 0,
+            refused: 0,
         };
         for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
             let place = n.saturating_add(1);
@@ -224,7 +229,7 @@ impl Journal {
                     return Err(broken(format!("el registro {} está fuera de orden", record.seq)));
                 }
                 let status = Status::Queued;
-                self.entries.push(Entry { record, status, prior: status, csv: None, code: None, message: None });
+                self.entries.push(Entry { record, status, prior: status, csv: None, code: None, message: None, stated: false });
             }
             Event::Sending { at, records, .. } => {
                 self.last_sent = Some(at);
@@ -239,6 +244,9 @@ impl Journal {
                 if code == UNREADABLE {
                     self.batch = self.last_message.len().div_ceil(2);
                 }
+                if code == REFUSED_MESSAGE {
+                    self.refused = self.refused.saturating_add(1);
+                }
                 // With these answers the AEAT took nothing of the message.
                 if [UNREADABLE, REFUSED_MESSAGE, REFUSED_CERTIFICATE].contains(&code.as_str()) {
                     for seq in self.last_message.clone() {
@@ -252,11 +260,17 @@ impl Journal {
                 self.set_aside = self.set_aside.saturating_add(1);
                 self.take(result)?;
             }
-            Event::Looked { result, .. } | Event::Stated { result, .. } => self.take(result)?,
+            Event::Looked { result, .. } => self.take(result)?,
+            Event::Stated { result, .. } => {
+                let seq = result.seq;
+                self.take(result)?;
+                self.entry(seq)?.stated = true;
+            }
             Event::Answered { wait_seconds, csv, results, .. } => {
                 self.wait_seconds = wait_seconds;
                 self.batch = MAX_RECORDS;
                 self.set_aside = 0;
+                self.refused = 0;
                 for result in results {
                     // The receipt of a message is that of the records that it brought in.
                     if matches!(result.status, Status::Accepted | Status::AcceptedWithErrors) {
@@ -274,6 +288,7 @@ impl Journal {
         entry.status = result.status;
         entry.code = result.code;
         entry.message = result.message;
+        entry.stated = false;
         Ok(())
     }
 

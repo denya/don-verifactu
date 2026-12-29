@@ -105,7 +105,7 @@ fn describe(e: &Entry) -> Value {
     json!({
         "seq": r.seq, "requestId": r.request_id, "operation": r.operation, "number": r.number, "issueDate": r.issue_date,
         "sealedAt": r.sealed_at, "hash": r.hash, "qrUrl": r.qr_url,
-        "status": e.status, "csv": e.csv, "errorCode": e.code, "errorMessage": e.message,
+        "status": e.status, "csv": e.csv, "errorCode": e.code, "errorMessage": e.message, "statedByPerson": e.stated,
     })
 }
 
@@ -188,17 +188,22 @@ fn flush(home: &Path, env: Env, wait: bool) -> Result<Value, Fail> {
 fn send_all(config: &Config, dir: &Path, env: Env, wait: bool) -> Result<Option<i64>, Fail> {
     let (transport, _) = client(config, env)?;
     let mut turns = 0;
-    let retry_after = loop {
-        match send::turn(dir, &config.issuer, &transport, unix()?)? {
-            Turn::Idle => break None,
-            _ if turns >= MAX_TURNS => break Some(60),
-            Turn::Answered => turns = usize::saturating_add(turns, 1),
-            Turn::Wait(seconds) if wait => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
-            Turn::Wait(seconds) => break Some(seconds),
+    let sent = loop {
+        if turns >= MAX_TURNS {
+            break Ok(Some(60));
+        }
+        match send::turn(dir, &config.issuer, &transport, unix()?) {
+            Ok(Turn::Idle) => break Ok(None),
+            Ok(Turn::Answered) => turns = usize::saturating_add(turns, 1),
+            Ok(Turn::Wait(seconds)) if wait => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
+            Ok(Turn::Wait(seconds)) => break Ok(Some(seconds)),
+            // The AEAT is there and refuses the message: it can still be asked about the others.
+            Err(e) if e.code == journal::REFUSED_MESSAGE => break Err(e),
+            Err(e) => return Err(e),
         }
     };
-    send::settle(dir, &config.issuer, &transport, unix()?)?;
-    Ok(retry_after)
+    let settled = send::settle(dir, &config.issuer, &transport, unix()?);
+    sent.and_then(|retry_after| settled.map(|()| retry_after))
 }
 
 fn pending(journal: &Journal) -> usize {
@@ -279,7 +284,8 @@ fn go_live_blockers(home: &Path, config: &Config) -> Result<Vec<String>, Fail> {
     let mut missing: Vec<String> = Producer::load()?.missing().into_iter().map(|f| format!("declaration.{f}")).collect();
     let tests = open(home, Env::Test)?;
     let version = format!("<sf:Version>{}</sf:Version>", env!("CARGO_PKG_VERSION"));
-    if !tests.entries.iter().any(|e| e.status == Status::Accepted && e.record.xml.contains(&version)) {
+    // The word of a person is not a test.
+    if !tests.entries.iter().any(|e| e.status == Status::Accepted && !e.stated && e.record.xml.contains(&version)) {
         missing.push("test: ningún registro de esta versión aceptado por el entorno de pruebas de la AEAT".to_owned());
     }
     if config.live.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
