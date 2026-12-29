@@ -22,8 +22,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ANSWERS: &str = "Firmar esta declaración le hace productor de este sistema informático: responde de que cumple la ley (art. 201 bis de la Ley General Tributaria).";
 const FAQ: &str = "La AEAT dice que la declara quien programa el código o integra partes de otro software, sea o no de código abierto, y que un desarrollo propio para uso propio lo certifica quien lo desarrolla: https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/certificacion-sistemas-informaticos-declaracion-responsable.html";
 const KEPT: &str = "No hay firma electrónica, registro ni envío: la declaración se guarda en este equipo, se muestra con «verifactu declaration» y se entrega a la AEAT o al cliente cuando la pidan (art. 13 RD 1007/2023).";
-/// For a person who only installs a release, whom the AEAT's answers do not reach. It warns and does not forbid.
-const UNSETTLED: &str = "Usted dice que instala la versión publicada sin modificarla ni integrarla en un sistema propio: las preguntas frecuentes de la AEAT no resuelven si en ese caso le corresponde firmar esta declaración. La decisión es suya.";
+/// For a person who only installs a release, whom the AEAT's answers do not reach. It says what the text says and no more,
+/// warns, and does not forbid.
+const UNSETTLED: &str = "Usted dice que instala la versión publicada sin modificarla ni integrarla en un sistema propio. La declaración que firmaría le nombra como persona productora del sistema (1.h) y en ella hace constar que el sistema cumple la ley (1.k). Las preguntas frecuentes de la AEAT no resuelven si en ese caso le corresponde firmarla ni qué efectos tiene que la firme. La decisión es suya.";
 
 /// How the signer stands to the software. The declaration states it, so it is theirs to say and is never guessed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -242,11 +243,15 @@ impl Signer {
 
     /// What the person is asked before the program keeps their signature.
     pub(crate) fn question(&self) -> String {
-        let unsettled = if self.role == Role::Installer { format!("\n\n{UNSETTLED}") } else { String::new() };
+        // What signing means is said only where the AEAT has said who signs.
+        let meaning = if self.role == Role::Installer {
+            UNSETTLED
+        } else {
+            "Quien firma es productor de este sistema informático y responde de que cumple la ley (art. 201 bis LGT)."
+        };
         format!(
-            "Firmar la declaración responsable\n\nFirma: {} (NIF {})\n{}\n{}\nVersión: {VERSION}\n\n{}\n\nQuien firma es \
-             productor de este sistema informático y responde de que cumple la ley (art. 201 bis LGT). El texto completo es \
-             el que muestra «verifactu declare».{unsettled}",
+            "Firmar la declaración responsable\n\nFirma: {} (NIF {})\n{}\n{}\nVersión: {VERSION}\n\n{}\n\n{meaning} El texto \
+             completo es el que muestra «verifactu declare».",
             self.name,
             self.nif,
             self.address,
@@ -257,8 +262,8 @@ impl Signer {
 
     /// What they are told with the text, before any yes.
     pub(crate) fn warnings(&self) -> Vec<&'static str> {
-        let unsettled = (self.role == Role::Installer).then_some(UNSETTLED);
-        [ANSWERS, FAQ].into_iter().chain(unsettled).chain([KEPT]).collect()
+        let meaning = if self.role == Role::Installer { UNSETTLED } else { ANSWERS };
+        vec![meaning, FAQ, KEPT]
     }
 
     /// The declaration that this person would sign today.

@@ -503,3 +503,31 @@ fn the_commitment_is_said_in_the_words_of_the_norms() {
     }
     assert!(crate::HELP.contains("primer envío real"));
 }
+
+/// Review round 3: a missing «role» was answered in English, as a fault of the JSON.
+#[test]
+fn a_missing_or_wrong_role_is_asked_for() {
+    for role in [None, Some("owner")] {
+        let mut value = person();
+        value.as_object_mut().unwrap().remove("role");
+        if let Some(role) = role {
+            value["role"] = role.into();
+        }
+        let refused = crate::signer_of(value).unwrap_err();
+        assert_eq!(refused.code, "role");
+        assert!(refused.message.starts_with("falta «role»: «author», «integrator» o «installer»"), "{}", refused.message);
+    }
+    crate::signer_of(person()).unwrap();
+}
+
+/// Review round 3: an installer was told what signing makes them answer for, which the AEAT's answers do not settle.
+#[test]
+fn an_installer_is_told_no_effect_that_the_aeat_does_not_settle() {
+    let mut value = person();
+    value["role"] = "installer".into();
+    let signer = signer(value);
+    for said in [signer.warnings().join(" "), signer.question()] {
+        assert!(said.contains("no resuelven"), "{said}");
+        assert!(!said.contains("201 bis") && !said.contains("responde de que"), "{said}");
+    }
+}

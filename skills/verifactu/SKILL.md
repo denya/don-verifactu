@@ -42,9 +42,9 @@ Every command reads at most one JSON object from standard input and writes one: 
    ```
 
    It shows the text and `warnings` and stores nothing. Show the person both, in full, and say in their words:
-   - signing makes them the **producer** of this software: they answer for it meeting the law (art. 201 bis LGT);
-   - the AEAT says that whoever programs or integrates software, open source included, declares it, and that whoever develops it for their own use certifies it;
-   - **if they only install an unmodified release, the AEAT's FAQ does not settle whether they should sign.** Do not decide it for them.
+   - the declaration names them as the **producer** of this software and states that it meets the law;
+   - the AEAT says that whoever programs or integrates software, open source included, declares it, and that whoever develops it for their own use certifies it; such a producer answers for it (art. 201 bis LGT);
+   - **if they only install an unmodified release, the AEAT's FAQ does not settle whether they should sign, nor what follows from signing.** Say so, and do not decide it for them.
 
    Only after their yes: the same input to `verifactu declare --accept`. A dialog opens on their screen (the terminal on Linux) and **they** confirm there; tell them to look at it. No signature, registration or upload: it stays on this computer and `verifactu declaration` shows it. Each new version needs a new one.
 5. **Rehearsal.** `verifactu doctor`, then `verifactu rehearse`: a made-up invoice of 1.21 euros goes to the AEAT's **test** service, with no legal effect. `doctor` asks the AEAT's test service for the time; it sends no data and no certificate. Go on only if `record.status` is `accepted`.
@@ -80,7 +80,7 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 
 ## Correct and cancel
 
-- **The invoice is wrong, or there is a discount, a return or an unpaid debt:** a corrective invoice. `issue` with `corrects: {"number":"F2026-0001","reason":"R1","explanation":"…"}` and lines with the **differences** (negative to reduce). Ask why: R1 discount, return, price change, void operation or an error of law; R2 customer in insolvency; R3 unpaid debt; R4 anything else; R5 any correction of a simplified one (`explanation` required). Repeat `customer` and `irpfRateBps` from the original. See `contracts/issue-credit-note.example.json`.
+- **The invoice is wrong, or there is a discount, a return or an unpaid debt:** a corrective invoice. `issue` with `corrects: {"number":"F2026-0001","reason":"R1","explanation":"…"}` and lines with the **differences** (negative to reduce). Ask why: R1 discount, return, price change, void operation or an error of law; R2 customer in insolvency; R3 unpaid debt; R4 anything else; R5 any correction of a simplified one (`explanation` required). Repeat `customer` and `irpfRateBps` from the original. For a simplified one: `simplified: true`, no `customer`, reason `R5`. See `contracts/issue-credit-note.example.json`.
 - **The invoice should never have existed** (made by mistake, not delivered): `verifactu cancel` with `{"requestId","environment","number","issueDate"}`, then `flush`. `issueDate` is the one `invoices` shows. The AEAT must have answered about the invoice first. The number stays used. `show` says `cancelling` until the AEAT accepts the cancellation, and only then `cancelled`.
 - **The invoice is right and only its record was refused** (`rejected`, `accepted_with_errors`): take `sealRequest` (the data in force) from `verifactu show`, correct only what the error names, show the change, and after a yes pass it to `verifactu seal`, then `flush`. Nothing that is printed on the invoice can change this way (`on_the_invoice`): that takes a corrective invoice, or, if the invoice was never delivered, `cancel` and a new one. If `show` or `invoices` answer with `mismatch`, a record says other than the printed invoice (an earlier version allowed it): show both to the person before anything else.
 

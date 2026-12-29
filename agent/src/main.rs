@@ -629,6 +629,15 @@ fn declaration_of(home: &Path) -> Result<Value, Fail> {
     })
 }
 
+/// What the person says of themselves. «role» is theirs to say: it is asked for, never guessed.
+fn signer_of(input: Value) -> Result<Signer, Fail> {
+    if !matches!(input.get("role").and_then(Value::as_str), Some("author" | "integrator" | "installer")) {
+        let message = "falta «role»: «author», «integrator» o «installer», según lo que sea cierto de quien firma";
+        return Err(Fail::new(Class::InvalidInput, "role", message));
+    }
+    Ok(serde_json::from_value(input)?)
+}
+
 /// Shows the declaration that these data would make; keeps it only when the person says yes to the program itself.
 fn declare(home: &Path, signer: Signer, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
     Config::load(home)?;
@@ -704,8 +713,8 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["go-live", "--accept"] => go_live(&home, true, &consent::person, unix()?),
         ["leave"] => leave_notice(&home, false, &consent::person, unix()?),
         ["leave", "--accept"] => leave_notice(&home, true, &consent::person, unix()?),
-        ["declare"] => declare(&home, read_input()?, false, &consent::person),
-        ["declare", "--accept"] => declare(&home, read_input()?, true, &consent::person),
+        ["declare"] => declare(&home, signer_of(read_input()?)?, false, &consent::person),
+        ["declare", "--accept"] => declare(&home, signer_of(read_input()?)?, true, &consent::person),
         ["declaration"] => declaration_of(&home),
         _ => Err(Fail::new(Class::InvalidInput, "command", HELP)),
     }
