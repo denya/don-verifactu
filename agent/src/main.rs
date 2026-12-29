@@ -582,6 +582,8 @@ fn leave_notice(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<
     let production = dir(home, Env::Production);
     let year = leave::year_of(now);
     let end = leave::end_date(year);
+    // A notice that has taken effect stands until a new go-live.
+    leave::admits(&production, now)?;
     if !leave::given(&production, year)? {
         if open(home, Env::Production)?.entries.is_empty() {
             let text = "no hay ningún registro real: no hay nada a lo que renunciar";

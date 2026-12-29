@@ -531,3 +531,14 @@ fn an_installer_is_told_no_effect_that_the_aeat_does_not_settle() {
         assert!(!said.contains("201 bis") && !said.contains("responde de que"), "{said}");
     }
 }
+
+/// A second «leave» must not replace a notice that has taken effect, which would open the real service with no go-live.
+#[test]
+fn leaving_again_does_not_reopen_the_real_service() {
+    let t = gone_live("leave-twice");
+    production(&t.0, "F-1", NOW).unwrap();
+    crate::leave_notice(&t.0, true, &YES, NOW).unwrap();
+    header(&t.0, NOW);
+    assert_eq!(crate::leave_notice(&t.0, true, &YES, NEXT_YEAR).unwrap_err().code, "left");
+    assert_eq!(production(&t.0, "F-2", NEXT_YEAR).unwrap_err().code, "left");
+}
