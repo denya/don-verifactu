@@ -4,6 +4,7 @@
 mod answer;
 mod cert;
 mod config;
+mod connect;
 mod consent;
 mod declaration;
 mod fail;
@@ -78,6 +79,8 @@ verifactu <comando>
                    último día como VERI*FACTU; el aviso viaja con el próximo registro que se envíe
   declaration      declaración responsable de esta versión
   mcp              servidor MCP por la entrada y salida estándar, para un asistente
+  connect <claude-code|claude-desktop|codex|chatgpt> [--write] [--remove] [--file <fichero>]
+                   conecta «verifactu mcp» con ese programa; sin --write solo dice qué cambiaría
 ";
 
 /// Where this installation keeps its settings and its journals: never inside the books.
@@ -712,6 +715,7 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["setup"] => setup(&home),
         ["cert"] => choose_certificate(&home, None),
         ["cert", path] => choose_certificate(&home, Some(path)),
+        ["connect", rest @ ..] => connect::run(rest),
         ["doctor"] => doctor(&home),
         ["info"] => info(&home),
         ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait")) => {
