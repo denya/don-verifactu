@@ -84,7 +84,6 @@ fn a_number_is_never_used_twice_nor_series_mixed() {
     let mut corrective = credit("e", "F2026-0001", "R1");
     corrective["series"] = "F2026-".into();
     assert_eq!(try_issue(&t.0, &corrective, NOW).unwrap_err().code, "series_mixed");
-    assert_eq!(with("f", "series", "F2026"), Err("series"), "the number could not be told from the series");
     assert_eq!(count(&t.0), 1);
 }
 
@@ -840,4 +839,64 @@ fn a_record_of_a_doubtful_simplified_invoice_carries_warnings() {
     assert!(check("N2", 400).contains("4.4"));
     assert!(check("S1", -400_000).contains("15"));
     assert_eq!(check("S1", 400), "[]");
+}
+
+fn ordered(id: &str, series: Option<&str>, number: Option<&str>) -> Value {
+    let mut request = order(id);
+    for (field, value) in [("series", series), ("number", number)] {
+        if let Some(value) = value {
+            request[field] = value.into();
+        }
+    }
+    request
+}
+
+/// Review round 3: B20250017 and B20260001 were taken for one series, and there was no way to say otherwise.
+#[test]
+fn a_series_may_be_named_and_may_end_in_a_digit() {
+    let t = Temp::new("named-series");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    assert_eq!(number(&dir, &ordered("a", None, Some("B20250017"))), "B20250017");
+    let refused = try_issue(&dir, &ordered("b", None, Some("B20260001")), NOW).unwrap_err();
+    assert!(refused.code == "not_next" && refused.message.contains("«series»"), "{}", refused.message);
+    assert_eq!(number(&dir, &ordered("c", Some("B2026"), Some("B20260001"))), "B20260001");
+    // Once named, the series is recognised.
+    assert_eq!(number(&dir, &ordered("d", None, Some("B20260002"))), "B20260002");
+    assert_eq!(number(&dir, &ordered("e", Some("B2026"), None)), "B20260003");
+    assert_eq!(number(&dir, &ordered("f", Some("B"), None)), "B20250018");
+    assert_eq!(try_issue(&dir, &ordered("g", Some("C"), Some("D1")), NOW).unwrap_err().code, "number");
+    let told = crate::invoices(&t.0, Env::Test).unwrap();
+    let series: Vec<&str> = told["invoices"].as_array().unwrap().iter().map(|i| i["series"].as_str().unwrap()).collect();
+    assert_eq!(series, ["B", "B2026", "B2026", "B2026", "B"]);
+}
+
+/// Review round 3: a number too long for the program was passed over and the series began again at 0001.
+#[test]
+fn a_series_never_starts_again_behind_the_back() {
+    let t = Temp::new("restart");
+    issue(&t.0, "Y-18446744073709551615");
+    assert_eq!(number(&t.0, &ordered("a", Some("Y-"), None)), "Y-18446744073709551616");
+    issue(&t.0, "2026-000017");
+    assert_eq!(number(&t.0, &ordered("b", Some("2026-"), None)), "2026-000018");
+    issue(&t.0, "A-0007-bis");
+    let refused = try_issue(&t.0, &ordered("c", Some("A-"), None), NOW).unwrap_err();
+    assert!(refused.message.contains("A-0007-bis") && refused.message.contains("«number»"), "{}", refused.message);
+    // A new series beside others of the year is said aloud.
+    let warnings = made(&t.0, &ordered("d", None, Some("0018/2026"))).1.warnings;
+    assert!(said(&warnings, "se abre la serie «0018/»"), "{warnings:?}");
+}
+
+/// Review round 3: art. 7.1.a only allows a series of their own for simplified corrective invoices; it does not ask for one.
+#[test]
+fn a_simplified_corrective_invoice_may_share_the_series_of_the_simplified_ones() {
+    let t = Temp::new("shared");
+    let first = number(&t.0, &simple("a"));
+    let mut corrective = simple("b");
+    corrective["series"] = "S2026-".into();
+    corrective["lines"][0]["unitPriceCents"] = (-150).into();
+    corrective["corrects"] = json!({ "number": first, "reason": "R5", "explanation": "Devolución" });
+    let (entry, document) = made(&t.0, &corrective);
+    assert_eq!(entry.record.number, "S2026-0002");
+    assert!(said(&document.warnings, "7.1.a"), "{:?}", document.warnings);
 }

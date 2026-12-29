@@ -12,6 +12,7 @@ use crate::input::{
     Env, Foreign, ForeignKind, InputLine, Invoice, InvoiceType, Recipient, Rectifies, Reference, SealRequest, Treatment,
 };
 use crate::journal::{Entry, Journal, Operation, Status, sha256};
+use crate::series::{Sort, number};
 use crate::{pdf, seal};
 
 /// Limits of this program, not of the law: they keep the document readable.
@@ -24,10 +25,11 @@ const MAX_NOTES: usize = 10;
 pub(crate) struct IssueRequest {
     pub(crate) request_id: String,
     pub(crate) environment: Env,
-    /// What goes before the running number. By default F, S or R and the year: complete, simplified, corrective.
+    /// What goes before the running number, and may end in a digit. By default F, S or R and the year: complete,
+    /// simplified, corrective.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     series: Option<String>,
-    /// The whole series and number, for a caller that keeps its own count.
+    /// The whole series and number, for a caller that keeps its own count. With «series», it begins with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     number: Option<String>,
     /// Today when left out.
@@ -112,6 +114,9 @@ pub(crate) struct Document {
     pub(crate) explanation: Option<String>,
     pub(crate) notes: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    /// What goes before the running number. Documents of an earlier version do not say it.
+    #[serde(default)]
+    pub(crate) series: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -151,22 +156,6 @@ pub(crate) struct Totals {
     pub(crate) total_cents: i64,
     pub(crate) irpf_cents: i64,
     pub(crate) payable_cents: i64,
-}
-
-/// Art. 6.1.a and 7.1.a of RD 1619/2012 keep these apart: corrective invoices from the rest, and those made under art. 7
-/// (simplified, corrective ones included) from those made under art. 6.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sort {
-    Complete,
-    Simplified,
-    Corrective,
-    SimplifiedCorrective,
-}
-
-impl Sort {
-    fn corrects(self) -> bool {
-        matches!(self, Self::Corrective | Self::SimplifiedCorrective)
-    }
 }
 
 fn invalid(code: &'static str, message: impl Into<String>) -> Fail {
@@ -256,31 +245,6 @@ fn compute(request: &[Item]) -> Result<Computed, Fail> {
     Ok(Computed { items, lines, total: Cents::sum(total)?.get() })
 }
 
-/// The kind of an invoice already in the journal, from its own record.
-fn sort_of(xml: &str) -> Option<Sort> {
-    let kind = xml.split("<sf:TipoFactura>").nth(1)?.split('<').next()?;
-    Some(match kind {
-        "F1" => Sort::Complete,
-        "F2" => Sort::Simplified,
-        "R5" => Sort::SimplifiedCorrective,
-        _ => Sort::Corrective,
-    })
-}
-
-/// What goes before the running number.
-fn series_of(number: &str) -> &str {
-    number.trim_end_matches(|c: char| c.is_ascii_digit())
-}
-
-/// The number that a record holds in a series.
-fn count(number: &str, series: &str) -> Option<u64> {
-    number.strip_prefix(series)?.parse().ok().filter(|_| series_of(number) == series)
-}
-
-fn last_of(journal: &Journal, series: &str) -> Option<u64> {
-    journal.entries.iter().filter_map(|e| count(&e.record.number, series)).max()
-}
-
 /// The corrected invoice: what the journal knows of it, or what the request says.
 struct Original {
     reference: Reference,
@@ -327,66 +291,6 @@ fn kind(request: &IssueRequest, original: Option<&Original>) -> Result<(InvoiceT
         return Err(invalid("corrects.explanation", "diga qué se rectifica"));
     }
     Ok((reason, if simplified { Sort::SimplifiedCorrective } else { Sort::Corrective }))
-}
-
-/// The number that the invoice takes, and what is odd about it.
-fn number(journal: &Journal, request: &IssueRequest, sort: Sort, date: Date, warnings: &mut Vec<String>) -> Result<String, Fail> {
-    let year = date.year();
-    let number = match (&request.number, &request.series) {
-        (Some(_), Some(_)) => return Err(invalid("number", "o «number» o «series», no los dos")),
-        (Some(number), None) => {
-            let series = series_of(number);
-            let asked = count(number, series).ok_or_else(|| {
-                invalid("number", "acaba en las cifras de la numeración correlativa de su serie (art. 6.1.a RD 1619/2012)")
-            })?;
-            // A series with nothing here starts where the issuer says; after that only the next one follows.
-            // A number that is already there is refused as used, further down and by the journal.
-            let used = journal.entries.iter().any(|e| e.record.number.eq_ignore_ascii_case(number));
-            if let Some(next) = last_of(journal, series).map(|n| n.saturating_add(1))
-                && asked != next
-                && !used
-            {
-                let message = format!(
-                    "en la serie «{series}» sigue la {next}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD 1619/2012)"
-                );
-                return Err(Fail::new(Class::Conflict, "not_next", message));
-            }
-            number.clone()
-        }
-        (None, series) => {
-            let letter = match sort {
-                Sort::Complete => "F",
-                Sort::Simplified => "S",
-                Sort::Corrective => "R",
-                Sort::SimplifiedCorrective => "RS",
-            };
-            let series = series.clone().unwrap_or_else(|| format!("{letter}{year}-"));
-            if series.ends_with(|c: char| c.is_ascii_digit()) {
-                return Err(invalid("series", "no puede acabar en cifra: tras ella va el número"));
-            }
-            format!("{series}{:04}", last_of(journal, &series).map_or(1, |n| n.saturating_add(1)))
-        }
-    };
-    // The documents are files, and the file system may not tell capitals from small letters.
-    if let Some(e) = journal.entries.iter().find(|e| e.record.number != number && e.record.number.eq_ignore_ascii_case(&number)) {
-        let message = format!("{number} solo se distingue de {} en las mayúsculas", e.record.number);
-        return Err(Fail::new(Class::Conflict, "number_used", message));
-    }
-    let series = series_of(&number);
-    let same = journal.entries.iter().filter(|e| series_of(&e.record.number) == series);
-    let mixed = same.clone().any(|e| {
-        let this_year = e.record.issue_date.starts_with(&format!("{year:04}-"));
-        sort_of(&e.record.xml).is_some_and(|s| s != sort && (this_year || s.corrects() != sort.corrects()))
-    });
-    if mixed {
-        let message = "las rectificativas van en series propias (art. 6.1.a RD 1619/2012) y las simplificadas, rectificativas \
-                       incluidas, en series distintas de las completas (art. 7.1.a)";
-        return Err(Fail::new(Class::Conflict, "series_mixed", message));
-    }
-    if same.map(|e| e.record.issue_date.as_str()).max().is_some_and(|last| *last > *date.iso()) {
-        warnings.push("la fecha es anterior a la de una factura ya expedida en la misma serie".to_owned());
-    }
-    Ok(number)
 }
 
 /// The limits of a simplified invoice, in cents with VAT (art. 4 RD 1619/2012).
@@ -469,7 +373,8 @@ fn draft(
     };
     let date = Date::parse("issueDate", &issue_date)?;
     let mut warnings = Vec::new();
-    let number = number(journal, request, sort, date, &mut warnings)?;
+    let asked = (request.series.as_deref(), request.number.as_deref());
+    let (number, series) = number(journal, asked, sort, date, &mut warnings)?;
     let Computed { items, lines, total } = compute(&request.lines)?;
 
     let seller_address = address.map(|a| printed::<250>("address", a)).transpose()?;
@@ -553,6 +458,7 @@ fn draft(
         explanation,
         notes,
         warnings,
+        series: Some(series),
     };
     let request_id = request.request_id.clone();
     let record = SealRequest { request_id, environment: request.environment, corrects_record: false, invoice };

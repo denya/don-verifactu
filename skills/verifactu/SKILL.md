@@ -67,7 +67,7 @@ Every command reads at most one JSON object from standard input and writes one: 
 | `simplified` | `true` for a factura simplificada: no `customer`. Art. 4 RD 1619/2012 limits it to 400 euros with VAT. It is not allowed for intra-EU deliveries (`E5`), nor for operations taxed in another member state by reverse charge or placed outside the EU (art. 4.4 and 2.3): ask when a line is `N2`, the program can only warn. A negative total without anything sold is a corrective invoice, not this |
 | `simplifiedActivity` | Up to 3000 euros in the activities of art. 4.2: `a` retail, `b` ambulance, `c` at the consumer's home, `d` passenger transport, `e` restaurants and bars, `f` dance halls and discos, `g` phone booths, `h` hairdressing and beauty, `i` sports facilities, `j` photo studios, `k` parking, `l` film rental, `m` dry cleaning and laundry, `n` toll roads. Ask which is theirs; never pick one so that the invoice passes |
 | `issueDate`, `operationDate` | `AAAA-MM-DD`; today when left out |
-| `series` or `number` | By default `F2026-0001` (`S…` simplified, `R…` corrective, `RS…` corrective of a simplified one). Numbers run one after another within a series: a `number` given by hand may start an empty series, afterwards only the next one passes. If they already issued invoices this year elsewhere, ask: give the next number of that series as `number`, or use a new `series` |
+| `series`, `number` | By default `F2026-0001` (`S…` simplified, `R…` corrective, `RS…` corrective of a simplified one). Numbers run one after another within a series. `series` names it, and may end in a digit (`B2026`): then `series` + `number` (`B20260001`) starts it apart from `B2025…`. Without `series`, what precedes the last digits of `number` is the series. A `number` by hand may start an empty series; afterwards only the next one passes. If they already issued invoices this year elsewhere, ask: give `series` and the next `number` of it, or use a new `series` |
 | `notes`, `description` | Printed at the foot (payment, due date); what the record says the invoice is for |
 
 `verifactu issue --check` computes number and totals and records nothing: show them to the person before a real invoice. `--no-send` records and queues; `--wait` waits out the AEAT's pause.
@@ -103,7 +103,7 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 | `setup` `not_confirmed` | The person did not confirm in the dialog. Nothing changed. Do not repeat it unasked |
 | `setup` `no_terminal` | The person runs that command in their own terminal |
 | `setup` `clock` | The computer's clock is behind the last record. The person sets the date and time to automatic; never work around it |
-| `conflict` `number_used`, `not_next`, `series_mixed` | Nothing recorded. Leave `number` out, give the next one that `message` names, or choose another series; if a number that the person never issued here is taken, ask whether an old copy of the folder was restored |
+| `conflict` `number_used`, `not_next`, `series_mixed` | Nothing recorded. Leave `number` out, give the next one that `message` names, or name the right one in `series`; if a number that the person never issued here is taken, ask whether an old copy of the folder was restored |
 | `conflict` `on_the_invoice` | See «Correct and cancel» |
 | `conflict` `request_changed` | That `requestId` already made something else. Look with `invoices`; a new invoice needs a new `requestId` |
 | `conflict` `not_settled` | `flush` first, then repeat |

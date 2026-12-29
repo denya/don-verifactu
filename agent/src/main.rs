@@ -14,6 +14,7 @@ mod paper;
 mod pdf;
 mod seal;
 mod send;
+mod series;
 #[cfg(test)]
 mod tests;
 
@@ -292,7 +293,9 @@ fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool,
 fn printed(document: &Document) -> Value {
     let invoice = &document.invoice;
     json!({
-        "number": invoice.number, "issueDate": invoice.issue_date, "type": invoice.kind,
+        "number": invoice.number,
+        "series": document.series.as_deref().unwrap_or_else(|| series::series_of(&invoice.number)),
+        "issueDate": invoice.issue_date, "type": invoice.kind,
         "customer": invoice.recipient.as_ref().map(|r| &r.name), "totals": document.totals(), "warnings": document.warnings,
     })
 }
