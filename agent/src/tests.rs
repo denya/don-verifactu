@@ -681,6 +681,20 @@ fn what_was_settled_while_the_program_asked_is_not_settled_again() {
     assert_eq!((entry.status, entry.stated), (Status::Accepted, true));
 }
 
+/// Art. 16.4 of the Order: «indicando cuántos faltan por remitir».
+#[test]
+fn what_is_still_to_be_sent_is_counted() {
+    let t = Temp::new("pending");
+    let left = || crate::pending(&Journal::open(&t.0).unwrap());
+    issue(&t.0, "F-1");
+    issue(&t.0, "F-2");
+    assert_eq!(left(), 2);
+    send(&t.0, &Pretend::fails(Class::Network, "timeout"), NOW).unwrap_err();
+    assert_eq!(left(), 2, "a message without an answer is still to be sent");
+    send(&t.0, &Pretend::says(OK), NOW + 120).unwrap();
+    assert_eq!(left(), 0);
+}
+
 #[test]
 fn a_refused_certificate_keeps_the_queue() {
     let t = Temp::new("refused");

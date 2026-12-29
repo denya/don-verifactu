@@ -533,8 +533,12 @@ impl World {
     fn go_live(&self) {
         let (now, year) = (self.now.get(), year_of(self.now.get()));
         let model = self.call(&json!({ "do": "yes", "version": VERSION, "declared": self.declared(), "year": year }));
+        let notices = self.journal(Env::Production).notices;
         let ours = crate::go_live(&self.home.0, true, &YES, now).map_or_else(|fail| fail.code, |_| "ok");
         self.check("go-live", ours, &model);
+        if ours == "ok" && notices.contains_key(&year) && notices.keys().any(|y| *y < year) {
+            self.saw("go-live: a notice of this year stays, one of the past goes");
+        }
     }
 
     fn leave(&self) {
@@ -892,6 +896,25 @@ fn real_service(name: &str, seed: u64) {
             }
         }
     }
+    // A notice that did not leave in its year, a second one in the next, and then a new yes.
+    for run in 0..60 {
+        if w.seen.borrow().contains_key("go-live: a notice of this year stays, one of the past goes") {
+            break;
+        }
+        w.restart(&format!("{name}-twice-{run}"));
+        w.declare();
+        w.alta(Env::Test, "F-1", None, false);
+        for _ in 0..3 {
+            w.tick();
+            w.turn(Env::Test);
+        }
+        w.go_live();
+        w.alta(Env::Production, "F-1", None, false);
+        w.leave();
+        w.now.set(w.now.get() + 86_400 * 365);
+        w.leave();
+        w.go_live();
+    }
     w.all_seen(&[
         "production: new",
         "production: done",
@@ -899,6 +922,7 @@ fn real_service(name: &str, seed: u64) {
         "production: left",
         "go-live: ok",
         "go-live: not_ready",
+        "go-live: a notice of this year stays, one of the past goes",
         "leave: ok",
         "leave: left",
         "leave: nothing_to_leave",

@@ -348,6 +348,22 @@ fn the_qr_code_of_the_page_reads_back_at_its_legal_size() {
         assert_eq!(meta.ecc_level, 0, "level M");
         let width = f64::from(grids[0].bounds[1].x - grids[0].bounds[0].x) / 150.0 * 25.4;
         assert!((30.0..=40.0).contains(&width), "{width} mm");
+        // Two millimetres of white all around (section 3 of the AEAT's document on the QR code), and its texts beyond them.
+        let (from, to, zone) = (grids[0].bounds[0], grids[0].bounds[2], 12);
+        let inside = |v: usize, a: i32, b: i32, by: i32| (a - by..=b + by).contains(&i32::try_from(v).unwrap());
+        let around = (0..size[0] * size[1]).map(|i| (i % size[0], i / size[0], pixels[i])).filter(|(x, y, _)| {
+            inside(*x, from.x, to.x, zone)
+                && inside(*y, from.y, to.y, zone)
+                && !(inside(*x, from.x, to.x, 1) && inside(*y, from.y, to.y, 1))
+        });
+        assert!(around.into_iter().all(|(_, _, shade)| shade > 250), "something is drawn too near the code");
+        let words = String::from_utf8(poppler("pdftotext", &["-bbox", file.to_str().unwrap(), "-"])).unwrap();
+        let edge = |word: &str, side: &str| -> f64 {
+            let line = words.lines().find(|l| l.contains(word)).unwrap();
+            line.split(&format!("{side}=\"")).nth(1).unwrap().split('"').next().unwrap().parse::<f64>().unwrap() / 72.0 * 150.0
+        };
+        assert!(edge(">tributario:<", "yMax") < f64::from(from.y), "«QR tributario:» goes above the code");
+        assert!(edge(">VERI*FACTU<", "yMin") > f64::from(to.y), "«VERI*FACTU» goes below the code");
     }
 }
 

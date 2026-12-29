@@ -45,7 +45,7 @@ MUTATIONS = [
     ("digest", "the yes outlives the declaration that it was given to", CONFIG, "&& declared == Some(k.declaration.as_str()))", "&& declared.is_some() && !k.declaration.is_empty())"),
     ("version", "a test of another version opens the real service", CONFIG, "&& e.record.xml.contains(&version))", "&& !version.is_empty())"),
     ("year", "nothing is recorded in the last year itself", LEAVE, "**year < this && n.carried", "**year <= this && n.carried"),
-    ("unsent", "a notice that never left closes the real service", LEAVE, "**year < this && n.carried", "**year < this"),
+    ("unsent", "a notice that never left closes the real service", LEAVE, "|(year, n)| **year < this && n.carried", "|(year, _)| **year < this"),
     ("restart", "a new yes forgets the notice of this year", JOURNAL, "self.notices.retain(|year, _| *year >= now);", "self.notices.retain(|year, _| *year > now);"),
     ("next", "a number skips one", SERIES, "char::from_digit(n.saturating_add(1), 10)", "char::from_digit(n.saturating_add(2), 10)"),
     ("follow", "a number by hand need not follow", SERIES, "&& value(asked) != value(&next)", "&& value(asked) < value(&next)"),
