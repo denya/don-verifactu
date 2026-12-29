@@ -12,11 +12,13 @@ Anexo 2.c de la declaración responsable. Artículos de la Orden HAC/1177/2024, 
 | 7.c, 7.d Cadena única | Una por instalación, con altas y anulaciones de todas las series; pruebas y producción nunca la comparten | `agent/src/journal.rs` |
 | 7.e, 7.g Fecha, hora y huso | Hora oficial de la Península y Baleares, al segundo y con su desfase. `doctor` compara el reloj con el de la AEAT | `core/src/time.rs` |
 | 10, 11 Registros de alta y de anulación | XML en UTF-8, validado en las pruebas contra los esquemas de la AEAT | `core/src/record.rs`, `core/tests/schema.rs` |
-| 15 Declaración responsable; 13.2 RD 1007/2023 | `verifactu declaration` la muestra. Forma parte de cada versión, y sin una firmada para esa versión el entorno real no se abre | `declarations/` |
+| 15 Declaración responsable; 13 RD 1007/2023 | La que traiga completa la versión publicada o, si no, la que firme la persona con `verifactu declare --accept`, guardada en su equipo con el texto aceptado, una por versión (13.3). `verifactu declaration` la muestra (13.2). Sin una para esa versión el entorno real no se abre | `declarations/`, `agent/src/declaration.rs` |
 | 16.1, 16.2 Remisión y tiempo de espera | Por orden de generación (salvo un registro que la AEAT no puede leer, que no retiene a los demás), hasta 1000 registros por envío, con la espera que indica la AEAT en cada respuesta | `agent/src/send.rs` |
 | 16.4 Incidencias | Un envío con algún registro atrasado o ya intentado lleva la marca de incidencia. `flush` y `status` dicen cuántos faltan; el programa que lo integra muestra el aviso y reintenta cada hora | `agent/src/send.rs` |
 | 17.2 Permanencia hasta el 31 de diciembre | `go-live` lo advierte y no abre nada; solo `go-live --accept`, en cada versión, lo abre | `verifactu go-live` |
-| 20, 21 Código QR y frase | Nivel M, 35 mm, con los textos «QR tributario:» y «VERI\*FACTU»; lo imprime el programa que lo integra | `core/src/qr.rs`, `agent/src/main.rs` |
+| 20, 21 Código QR y frase | Nivel M, de 30 a 40 mm, al principio de la primera página, con los textos «QR tributario:» y «VERI\*FACTU». `issue` lo imprime en su PDF; con `seal` lo imprime el programa que lo integra | `agent/src/pdf.rs`, `agent/src/main.rs` |
+| Contenido de la factura (arts. 6, 7 y 15 RD 1619/2012) | Solo con `issue`: numeración correlativa por serie, con series distintas para simplificadas y rectificativas; nombre, NIF y domicilio de ambos en las completas; base, tipo y cuota por separado; menciones de inversión del sujeto pasivo, exención y no sujeción; referencia a la factura rectificada, por diferencias | `agent/src/issue.rs`, `agent/src/pdf.rs` |
+| Retención de IRPF | Si la persona la indica, consta en el documento y no se resta del importe total del registro, que es la suma de bases, cuotas y recargos (regla 17 del apartado 3.1.3 del documento «Validaciones y errores» de la AEAT) | `agent/src/issue.rs` |
 
 Además, sin que la norma lo exija a un sistema «VERI\*FACTU»: cada línea del fichero de registros lleva su propio resumen, antes de cada registro se comprueba el enlace de los dos últimos, y `verifactu verify` recalcula la cadena completa.
 
@@ -26,6 +28,7 @@ Además, sin que la norma lo exija a un sistema «VERI\*FACTU»: cada línea del
 - El aviso de renuncia (art. 17.3): quien use el programa no puede dejar VERI\*FACTU con él.
 - La remisión en respuesta a un requerimiento (arts. 18 y 19), propia de los sistemas que no son «VERI\*FACTU».
 - Autorizaciones y resoluciones de no aplicación (art. 12), facturas por terceros o por el destinatario, y recargo de equivalencia.
+- `issue` escribe la factura solo en castellano y en euros, y no hace facturas rectificativas por sustitución ni la que sustituye a simplificadas (F3).
 - Ningún registro ha llegado aún a la AEAT, ni a su entorno de pruebas. Sin uno aceptado de cada versión, el entorno real no se abre.
 
-El programa que numera las facturas e imprime el documento forma con este un sistema informático de facturación y necesita su propia declaración responsable.
+Un programa que numera las facturas e imprime el documento, y usa este con `seal` y `cancel`, forma con él un sistema informático de facturación y necesita su propia declaración responsable.

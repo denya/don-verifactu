@@ -165,3 +165,12 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
     let journal = Journal::open(&dir("production")).unwrap();
     assert!(journal.entries.iter().all(|e| e.status == Status::Accepted), "{:?}", aeat.seen);
 }
+
+#[test]
+fn the_examples_of_contracts_are_accepted() {
+    let example = include_str!("../../../contracts/declare.example.json");
+    let text = serde_json::from_str::<Signer>(example).unwrap().text(NOW).unwrap();
+    assert!(text.contains("NOMBRE Y APELLIDOS DE EJEMPLO"));
+    let cancel = include_str!("../../../contracts/cancel.example.json");
+    serde_json::from_str::<crate::input::CancelRequest>(cancel).unwrap();
+}

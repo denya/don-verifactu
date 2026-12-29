@@ -464,7 +464,7 @@ fn next_step(missing: &str) -> Value {
             "firmar como productor la declaración responsable de esta versión: el mandato muestra el texto y lo que implica, \
              y solo tras su sí se repite con --accept. Si solo instala una versión publicada sin modificarla, las preguntas \
              frecuentes de la AEAT no resuelven si le corresponde: lo decide la persona",
-            "verifactu declare < productor.json",
+            "verifactu declare < signer.json",
         ),
     };
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
