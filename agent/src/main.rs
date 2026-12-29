@@ -251,28 +251,28 @@ fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
     dir(home, env).join("invoices").join(format!("{}.pdf", number.replace('/', "~")))
 }
 
-/// The PDF of an invoice, written from the journal when it is not there.
+/// The PDF of an invoice, as the journal says it is. A file of that name that says anything else is put aside.
 fn document_file(home: &Path, env: Env, entry: &Entry, document: &Document) -> Result<PathBuf, Fail> {
     let path = file_of(home, env, &entry.record.number);
-    if !path.try_exists()? {
-        let url = entry.record.qr_url.as_deref().unwrap_or_default();
-        let written = pdf::render(document, url, env).and_then(|bytes| pdf::write(&path, &bytes));
-        written.map_err(|e| {
-            let message = format!(
-                "la factura {} está registrada; repita la misma petición para escribir su PDF: {}",
-                entry.record.number, e.message
-            );
-            Fail::new(Class::Store, "pdf_failed", message)
-        })?;
-    }
+    let url = entry.record.qr_url.as_deref().unwrap_or_default();
+    let written = pdf::render(document, url, env).and_then(|bytes| pdf::put(&path, &bytes));
+    written.map_err(|e| {
+        let message = format!(
+            "la factura {} está registrada; repita la misma petición para escribir su PDF: {}",
+            entry.record.number, e.message
+        );
+        Fail::new(Class::Store, "pdf_failed", message)
+    })?;
     Ok(path)
 }
 
-/// The last record about a number, and whether a cancellation of it stands.
-fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool) {
+/// The last record about a number, and how far a cancellation of it got: done once the AEAT has taken it.
+fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool, bool) {
     let records = || journal.entries.iter().filter(|e| e.record.number == number);
-    let cancelled = records().any(|e| e.record.operation == Operation::Cancel && e.status != Status::Rejected);
-    (records().next_back(), cancelled)
+    let cancellations = || records().filter(|e| e.record.operation == Operation::Cancel);
+    let cancelled = cancellations().any(|e| matches!(e.status, Status::Accepted | Status::AcceptedWithErrors));
+    let waiting = |e: &Entry| matches!(e.status, Status::Queued | Status::Unknown | Status::NeedsReview);
+    (records().next_back(), cancelled, !cancelled && cancellations().any(waiting))
 }
 
 fn printed(document: &Document) -> Value {
@@ -285,7 +285,7 @@ fn printed(document: &Document) -> Value {
 
 /// What `issue`, `invoices` and `show` tell of one invoice.
 fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file: &Path) -> Value {
-    let (last, cancelled) = state_of(journal, &entry.record.number);
+    let (last, cancelled, cancelling) = state_of(journal, &entry.record.number);
     let mut told = printed(document);
     if let Value::Object(told) = &mut told {
         told.extend([
@@ -295,6 +295,7 @@ fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file
             ("qrUrl".to_owned(), json!(entry.record.qr_url)),
             ("status".to_owned(), json!(last.map(|e| e.status))),
             ("cancelled".to_owned(), json!(cancelled)),
+            ("cancelling".to_owned(), json!(cancelling)),
         ]);
     }
     told

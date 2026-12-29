@@ -15,6 +15,7 @@ use read_fonts::{FontRef, TableProvider as _};
 use crate::fail::{Class, Fail};
 use crate::input::{Env, InvoiceType, Treatment};
 use crate::issue::{Document, PrintItem, id_name};
+use crate::journal::sha256;
 
 /// Noto Sans, cut down to Latin, Greek and Cyrillic (`assets/OFL.txt`).
 const FONT: &[u8] = include_bytes!("../assets/NotoSans-subset.ttf");
@@ -541,10 +542,23 @@ pub(crate) fn render(document: &Document, qr_url: &str, env: Env) -> Result<Vec<
     sheet.finish(&format!("Factura {}", invoice.number))
 }
 
-/// Writes the file once: it appears whole or not at all.
-pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
+/// Makes the file hold these bytes: it appears whole or not at all. What it held before, if anything else, is kept in
+/// `replaced` under the digest of its content.
+pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
     let dir = path.parent().ok_or_else(|| broken("sin carpeta"))?;
     fs::create_dir_all(dir)?;
+    match fs::read(path) {
+        Ok(old) if old == bytes => return Ok(()),
+        Ok(old) => {
+            let aside = dir.join("replaced");
+            fs::create_dir_all(&aside)?;
+            let name = path.file_stem().and_then(|n| n.to_str()).ok_or_else(|| broken("sin nombre"))?;
+            let digest: String = sha256(&old).chars().take(12).collect();
+            fs::rename(path, aside.join(format!("{name}~{digest}.pdf")))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let next = path.with_extension(format!("pdf.{}.tmp", std::process::id()));
     let mut file = File::create(&next)?;
     file.write_all(bytes)?;

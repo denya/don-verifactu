@@ -385,3 +385,72 @@ fn the_examples_of_the_contracts_work() {
     assert_eq!(numbers, ["F2026-0001", "S2026-0001", "R2026-0001"]);
     assert!(seal_at(&t.0, example("seal.example.json"), NOW).is_ok());
 }
+
+/// Review finding 2: a record corrected to 242 € was accepted while the paper and its QR said 121 €.
+#[test]
+fn a_record_correction_cannot_change_what_the_paper_says() {
+    let t = Temp::new("paper");
+    let (entry, document) = made(&t.0, &order("a"));
+    send(&t.0, &Pretend::says(REJECTED), NOW).unwrap();
+    let again = |change: &dyn Fn(&mut Value)| {
+        let mut invoice = serde_json::to_value(&document.invoice).unwrap();
+        change(&mut invoice);
+        let request = json!({ "requestId": "a-2", "environment": "test", "correctsRecord": true, "invoice": invoice });
+        seal_at(&t.0, request, NOW + 100)
+    };
+    let changes: [&dyn Fn(&mut Value); 4] = [
+        &|i| {
+            i["lines"][0]["baseCents"] = 20_000.into();
+            i["lines"][0]["taxCents"] = 4200.into();
+            i["totalCents"] = 24_200.into();
+        },
+        &|i| i["recipient"]["name"] = "OTRO CLIENTE".into(),
+        &|i| i["recipient"]["nif"] = "00000000T".into(),
+        &|i| i["operationDate"] = "2026-12-01".into(),
+    ];
+    for change in changes {
+        let refused = again(change).unwrap_err();
+        assert_eq!(refused.code, "on_the_invoice");
+        assert!(refused.message.contains("art. 15") && refused.message.contains("rectificativa"), "{}", refused.message);
+    }
+    // What only the record says can be corrected, and the paper and the record still agree.
+    let corrected = again(&|i| i["description"] = "Consultoría de diciembre".into()).unwrap();
+    assert_eq!(corrected.record.qr_url, entry.record.qr_url);
+}
+
+/// Review finding 2: a cancellation that the AEAT had not answered was shown as done.
+#[test]
+fn an_invoice_is_cancelled_only_when_the_aeat_says_so() {
+    let t = Temp::new("cancelling");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let number = number(&dir, &order("a"));
+    send(&dir, &Pretend::says(OK), NOW).unwrap();
+    let state = || {
+        let told = crate::show(&t.0, Env::Test, &number).unwrap();
+        (told["cancelled"].as_bool(), told["cancelling"].as_bool())
+    };
+    assert_eq!(state(), (Some(false), Some(false)));
+    cancel(&dir, &number, "x").unwrap();
+    assert_eq!(state(), (Some(false), Some(true)));
+    send(&dir, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(state(), (Some(false), Some(false)));
+    cancel(&dir, &number, "y").unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 200).unwrap();
+    assert_eq!(state(), (Some(true), Some(false)));
+}
+
+/// Review finding 2: whatever file had the name was taken for the invoice.
+#[test]
+fn a_file_that_is_not_this_invoice_is_not_reused() {
+    let t = Temp::new("stale");
+    let (entry, document) = made(&t.0.join("test"), &order("a"));
+    let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    let right = fs::read(&file).unwrap();
+    fs::write(&file, b"another invoice").unwrap();
+    assert_eq!(document_file(&t.0, Env::Test, &entry, &document).unwrap(), file);
+    assert_eq!(fs::read(&file).unwrap(), right);
+    // What was there is put aside, not destroyed.
+    let aside = fs::read_dir(file.parent().unwrap().join("replaced")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::read(aside).unwrap(), b"another invoice");
+}
