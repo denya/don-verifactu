@@ -6,7 +6,9 @@ mod cert;
 mod config;
 mod fail;
 mod input;
+mod issue;
 mod journal;
+mod pdf;
 mod seal;
 mod send;
 #[cfg(test)]
@@ -26,16 +28,21 @@ use serde_json::{Value, json};
 use config::{Config, Issuer, Producer};
 use fail::{Class, Fail};
 use input::Env;
-use journal::{Entry, Journal, Status};
+use issue::{Document, IssueRequest};
+use journal::{Entry, Journal, Operation, Status};
 use send::{Aeat, Turn};
 
 const HELP: &str = "\
 verifactu <mandato>
 
-  setup            lee {\"nif\",\"name\"}; una vez por instalación
+  setup            lee {\"nif\",\"name\",\"address\"}; una vez por instalación (repetirlo solo cambia el domicilio)
   cert <fichero>   elige el certificado .p12/.pfx; la contraseña la escribe la persona, no el asistente
   doctor           qué falta para el entorno de pruebas y para el real
   info             versión, emisor y si el entorno real está abierto; no usa la red ni el certificado
+  issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
+                   (contracts/issue.example.json); con --check solo la comprueba y calcula
+  invoices <test|production>         las facturas expedidas con «issue»
+  show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
   rehearse         registra una factura ficticia de 1,21 euros en el entorno de pruebas y la remite
   seal [--check]   registra una factura (contracts/seal.example.json); con --check solo la comprueba; no usa la red
   cancel           registra la anulación de una factura expedida por error
@@ -119,13 +126,24 @@ fn sealed(e: &Entry) -> Result<Value, Fail> {
 struct Setup {
     nif: String,
     name: String,
+    address: Option<String>,
 }
 
 fn setup(home: &Path) -> Result<Value, Fail> {
-    let Setup { nif, name } = read_input()?;
+    let Setup { nif, name, address } = read_input()?;
     verifactu_core::Nif::new(&nif)?;
     verifactu_core::Text::<120>::new("name", &name)?;
+    if let Some(address) = &address {
+        verifactu_core::Text::<250>::new("address", address)?;
+        if !address.chars().all(pdf::printable) {
+            return Err(Fail::new(Class::InvalidInput, "address", "tiene caracteres que la fuente de la factura no tiene"));
+        }
+    }
     match Config::load(home) {
+        Ok(old) if old.issuer.nif == nif && old.issuer.name == name && address.is_some() => {
+            config::save_address(home, address.as_deref().unwrap_or_default())?;
+            return Ok(json!({ "issuer": old.issuer, "installation": old.installation, "home": home }));
+        }
         Ok(old) => return Err(Fail::new(Class::Conflict, "already_set_up", format!("ya configurado para {}", old.issuer.nif))),
         Err(e) if e.code == "not_set_up" => {}
         Err(e) => return Err(e),
@@ -134,6 +152,9 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     let installation = format!("{}-{:09}", now.as_secs(), now.subsec_nanos());
     let config = Config { issuer: Issuer { nif, name }, installation, certificate: None, live: None };
     config.save(home)?;
+    if let Some(address) = &address {
+        config::save_address(home, address)?;
+    }
     Ok(json!({ "issuer": config.issuer, "installation": config.installation, "home": home }))
 }
 
@@ -218,6 +239,125 @@ fn problems(journal: &Journal) -> Vec<Value> {
     journal.entries.iter().filter(bad).filter(|e| !superseded(e)).map(describe).collect()
 }
 
+/// Where the document of an invoice is. A «/» of the number cannot be part of a file name; «~» is never part of a number.
+fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
+    dir(home, env).join("invoices").join(format!("{}.pdf", number.replace('/', "~")))
+}
+
+/// The PDF of an invoice, written from the journal when it is not there.
+fn document_file(home: &Path, env: Env, entry: &Entry, document: &Document) -> Result<PathBuf, Fail> {
+    let path = file_of(home, env, &entry.record.number);
+    if !path.try_exists()? {
+        let url = entry.record.qr_url.as_deref().unwrap_or_default();
+        let written = pdf::render(document, url, env).and_then(|bytes| pdf::write(&path, &bytes));
+        written.map_err(|e| {
+            let message = format!(
+                "la factura {} está registrada; repita la misma petición para escribir su PDF: {}",
+                entry.record.number, e.message
+            );
+            Fail::new(Class::Store, "pdf_failed", message)
+        })?;
+    }
+    Ok(path)
+}
+
+/// The last record about a number, and whether a cancellation of it stands.
+fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool) {
+    let records = || journal.entries.iter().filter(|e| e.record.number == number);
+    let cancelled = records().any(|e| e.record.operation == Operation::Cancel && e.status != Status::Rejected);
+    (records().next_back(), cancelled)
+}
+
+fn printed(document: &Document) -> Value {
+    let invoice = &document.invoice;
+    json!({
+        "number": invoice.number, "issueDate": invoice.issue_date, "type": invoice.kind,
+        "customer": invoice.recipient.as_ref().map(|r| &r.name), "totals": document.totals(), "warnings": document.warnings,
+    })
+}
+
+/// What `issue`, `invoices` and `show` tell of one invoice.
+fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file: &Path) -> Value {
+    let (last, cancelled) = state_of(journal, &entry.record.number);
+    let mut told = printed(document);
+    if let Value::Object(told) = &mut told {
+        told.extend([
+            ("environment".to_owned(), json!(env)),
+            ("requestId".to_owned(), json!(entry.record.request_id)),
+            ("file".to_owned(), json!(file)),
+            ("qrUrl".to_owned(), json!(entry.record.qr_url)),
+            ("status".to_owned(), json!(last.map(|e| e.status))),
+            ("cancelled".to_owned(), json!(cancelled)),
+        ]);
+    }
+    told
+}
+
+fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Value, Fail> {
+    let request: IssueRequest = read_input()?;
+    let config = Config::load(home)?;
+    let address = config::address(home)?;
+    let env = request.environment;
+    if check {
+        let document = issue::preview(&open(home, env)?, &config, address.as_deref(), &request, unix()?)?;
+        let mut told = printed(&document);
+        if let Value::Object(told) = &mut told {
+            told.insert("valid".to_owned(), json!(true));
+        }
+        return Ok(told);
+    }
+    // The journal is free again before the network is used.
+    let entry = issue::issue(&mut open(home, env)?, &config, address.as_deref(), &request, unix()?)?;
+    let other = || Fail::new(Class::Conflict, "request_changed", "esa petición se registró con «seal», no con «issue»");
+    let document = Document::load(&entry)?.ok_or_else(other)?;
+    let file = document_file(home, env, &entry, &document)?;
+    let sending = if send {
+        // The invoice exists whatever happens now: trouble in sending is told beside it.
+        flush(home, env, wait).unwrap_or_else(|e| json!({ "error": e }))
+    } else {
+        json!({ "skipped": true })
+    };
+    let mut told = summary(&open(home, env)?, env, &entry, &document, &file);
+    if let Value::Object(told) = &mut told {
+        told.insert("sending".to_owned(), sending);
+    }
+    Ok(told)
+}
+
+fn invoices(home: &Path, env: Env) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let journal = open(home, env)?;
+    let mut told = Vec::new();
+    for entry in &journal.entries {
+        if let Some(document) = Document::load(entry)? {
+            told.push(summary(&journal, env, entry, &document, &file_of(home, env, &entry.record.number)));
+        }
+    }
+    Ok(json!({ "invoices": told }))
+}
+
+fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let journal = open(home, env)?;
+    let unknown = || Fail::new(Class::Conflict, "unknown_invoice", "no hay ninguna factura expedida con «issue» y ese número");
+    let records: Vec<&Entry> = journal.entries.iter().filter(|e| e.record.number == number).collect();
+    let entry = records.iter().find(|e| e.record.document.is_some()).ok_or_else(unknown)?;
+    let document = Document::load(entry)?.ok_or_else(unknown)?;
+    let file = document_file(home, env, entry, &document)?;
+    let mut told = summary(&journal, env, entry, &document, &file);
+    if let Value::Object(told) = &mut told {
+        told.insert("records".to_owned(), records.iter().map(|e| describe(e)).collect());
+        told.insert("document".to_owned(), serde_json::to_value(&document)?);
+        // For a record that the AEAT refused: give it a new requestId, correct it and pass it to «seal».
+        let again = json!({
+            "requestId": format!("{}-{}", entry.record.request_id, records.len().saturating_add(1)),
+            "environment": env, "correctsRecord": true, "invoice": document.invoice,
+        });
+        told.insert("sealRequest".to_owned(), again);
+    }
+    Ok(told)
+}
+
 /// A made-up invoice without a customer, all the way to the AEAT's test service.
 fn rehearse(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
@@ -251,7 +391,9 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     let config = match Config::load(home) {
         Ok(config) => config,
         Err(e) if e.code == "not_set_up" => {
-            return Ok(json!({ "ready": { "test": false, "production": false }, "missing": ["setup"] }));
+            return Ok(json!({
+                "ready": { "test": false, "production": false }, "missing": ["setup"], "steps": [next_step("setup")],
+            }));
         }
         Err(e) => return Err(e),
     };
@@ -272,11 +414,53 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
         missing.push(format!("clock: el reloj de este equipo difiere {ahead} s del de la AEAT"));
     }
     missing.extend(go_live_blockers(home, &config)?);
+    let mut steps: Vec<Value> = missing.iter().map(|m| next_step(m)).collect();
+    if config::address(home)?.is_none() {
+        steps.insert(0, next_step("address"));
+    }
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer, "certificate": certificate,
         "aeatReachable": clock.is_ok(), "clockAheadSeconds": clock.ok().flatten(), "live": config.live,
-        "ready": { "test": test, "production": test && missing.is_empty() }, "missing": missing,
+        "ready": { "test": test, "production": test && missing.is_empty() }, "missing": missing, "steps": steps,
     }))
+}
+
+/// Who has to do what about one missing item, and with which command.
+fn next_step(missing: &str) -> Value {
+    let item = missing.split(':').next().unwrap_or(missing);
+    let set_up = "echo '{\"nif\":\"<NIF>\",\"name\":\"<nombre y apellidos o razón social>\",\"address\":\"<domicilio>\"}' | verifactu setup";
+    let (who, blocks, what, command) = match item {
+        "setup" => ("assistant", "test", "pedir a la persona su NIF, nombre y domicilio y configurar", set_up),
+        "address" => ("assistant", "completeInvoices", "pedir a la persona su domicilio: lo lleva toda factura completa", set_up),
+        "certificate" => (
+            "person",
+            "test",
+            "elegir su certificado; la contraseña la escribe la persona en el diálogo, nunca en el chat",
+            "verifactu cert <fichero .p12 o .pfx>",
+        ),
+        "clock" => {
+            ("person", "production", "activar la hora automática (macOS: Ajustes > General > Fecha y hora)", "verifactu doctor")
+        }
+        "test" => (
+            "assistant",
+            "production",
+            "remitir una factura ficticia al entorno de pruebas; hace falta el certificado",
+            "verifactu rehearse",
+        ),
+        "go-live" => (
+            "person",
+            "production",
+            "aceptar el compromiso hasta el 31 de diciembre (art. 17.2 Orden HAC/1177/2024); solo tras su sí el asistente ejecuta el mandato",
+            "verifactu go-live --accept",
+        ),
+        _ => (
+            "producer",
+            "production",
+            "quien produce el programa completa y firma declarations/producer.json y compila esa versión; el usuario no puede",
+            "cargo install --locked --path agent",
+        ),
+    };
+    json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
 }
 
 /// What stands between this installation and the real service.
@@ -321,6 +505,11 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["cert", path] => choose_certificate(&home, path),
         ["doctor"] => doctor(&home),
         ["info"] => info(&home),
+        ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait")) => {
+            issue_invoice(&home, flags.contains(&"--check"), !flags.contains(&"--no-send"), flags.contains(&"--wait"))
+        }
+        ["invoices", name] => invoices(&home, env(name)?),
+        ["show", name, number] => show(&home, env(name)?, number),
         ["rehearse"] => rehearse(&home),
         ["seal", "--check"] => {
             let (request, config): (input::SealRequest, _) = (read_input()?, Config::load(&home)?);

@@ -53,7 +53,7 @@ impl History {
 }
 
 /// The record already sealed for this request, if any.
-fn repeated<'a>(journal: &'a Journal, request_id: &str, digest: &str) -> Result<Option<&'a Entry>, Fail> {
+pub(crate) fn repeated<'a>(journal: &'a Journal, request_id: &str, digest: &str) -> Result<Option<&'a Entry>, Fail> {
     match journal.entries.iter().find(|e| e.record.request_id == request_id) {
         Some(e) if e.record.request_sha256 == digest => Ok(Some(e)),
         Some(_) => Err(conflict("request_changed", format!("la petición {request_id} ya se registró con otros datos"))),
@@ -69,6 +69,7 @@ struct New {
     qr_url: Option<String>,
     stamp: Stamp,
     sealed: Sealed,
+    document: Option<serde_json::Value>,
 }
 
 fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
@@ -84,6 +85,7 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
         hash: new.sealed.link.hash.to_string(),
         qr_url: new.qr_url,
         xml: new.sealed.xml,
+        document: new.document,
     };
     // The record is recomputed from its own XML before it is written: what is sent is what was hashed.
     if recompute(&record.xml).map(|(hash, _)| hash).as_ref() != Some(&record.hash) {
@@ -112,15 +114,36 @@ fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
 
 /// Seals the record of an invoice, or returns the one that this request already sealed.
 pub(crate) fn alta(journal: &mut Journal, config: &Config, request: SealRequest, now: i64) -> Result<Entry, Fail> {
-    match prepare(journal, config, request, now)? {
+    let digest = sha256(&serde_json::to_vec(&request)?);
+    match prepare(journal, config, request, digest, now)? {
         Prepared::Done(entry) => Ok(*entry),
         Prepared::New(fresh) => store(journal, *fresh),
     }
 }
 
+/// `alta` for an invoice that this program prints: the record and its document are one line of the journal, so neither
+/// exists without the other. The digest is that of the request that made the invoice.
+pub(crate) fn issued(
+    journal: &mut Journal,
+    config: &Config,
+    request: SealRequest,
+    digest: String,
+    document: serde_json::Value,
+    now: i64,
+) -> Result<Entry, Fail> {
+    match prepare(journal, config, request, digest, now)? {
+        Prepared::Done(entry) => Ok(*entry),
+        Prepared::New(mut fresh) => {
+            fresh.document = Some(document);
+            store(journal, *fresh)
+        }
+    }
+}
+
 /// Everything that `alta` checks, and nothing written.
 pub(crate) fn check(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<(), Fail> {
-    prepare(journal, config, request, now).map(drop)
+    let digest = sha256(&serde_json::to_vec(&request)?);
+    prepare(journal, config, request, digest, now).map(drop)
 }
 
 enum Prepared {
@@ -128,8 +151,7 @@ enum Prepared {
     New(Box<New>),
 }
 
-fn prepare(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<Prepared, Fail> {
-    let digest = sha256(&serde_json::to_vec(&request)?);
+fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: String, now: i64) -> Result<Prepared, Fail> {
     if let Some(done) = repeated(journal, &request.request_id, &digest)? {
         return Ok(Prepared::Done(Box::new(done.clone())));
     }
@@ -154,7 +176,8 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, now: i64) -
     let sealed = seal(&alta, correction, &software, previous.as_ref(), &reference(journal)?, stamp);
     let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
     let request_id = request.request_id;
-    Ok(Prepared::New(Box::new(New { request_id, digest, operation: Operation::Alta, qr_url, stamp, sealed })))
+    let operation = Operation::Alta;
+    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, stamp, sealed, document: None })))
 }
 
 /// Seals the cancellation of an invoice that should not have been issued.
@@ -174,7 +197,8 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     let software = config.software(request.environment)?;
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
     let request_id = request.request_id;
-    store(journal, New { request_id, digest, operation: Operation::Cancel, qr_url: None, stamp, sealed })
+    let operation = Operation::Cancel;
+    store(journal, New { request_id, digest, operation, qr_url: None, stamp, sealed, document: None })
 }
 
 /// Settles a record that the program cannot settle, with what a person has seen at the AEAT.

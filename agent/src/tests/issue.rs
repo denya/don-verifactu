@@ -1,0 +1,387 @@
+//! An invoice from end to end: numbers, sums, interruptions and the paper itself.
+use super::*;
+use crate::issue::{Document, IssueRequest, issue as run, preview};
+use crate::{document_file, pdf};
+
+const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
+
+fn order(id: &str) -> Value {
+    json!({
+        "requestId": id, "environment": "test",
+        "customer": { "name": "CLIENTE DE PRUEBA", "nif": "A28015865", "address": "Calle del Cliente 2, 28013 Madrid" },
+        "lines": [{ "description": "Consultoría: señalética del año", "unitPriceCents": 10_000, "rateBps": 2100 }]
+    })
+}
+
+fn simple(id: &str) -> Value {
+    json!({
+        "requestId": id, "environment": "test", "simplified": true,
+        "lines": [{ "description": "Café", "quantity": 2, "unitPriceCents": 150, "rateBps": 1000 }]
+    })
+}
+
+fn credit(id: &str, number: &str, reason: &str) -> Value {
+    let mut request = order(id);
+    request["lines"][0]["unitPriceCents"] = (-10_000).into();
+    request["corrects"] = json!({ "number": number, "reason": reason, "explanation": "Devolución" });
+    request
+}
+
+fn try_issue(dir: &Path, request: &Value, now: i64) -> Result<Entry, Fail> {
+    let request: IssueRequest = serde_json::from_value(request.clone())?;
+    run(&mut Journal::open(dir)?, &config(), Some(ADDRESS), &request, now)
+}
+
+fn made(dir: &Path, request: &Value) -> (Entry, Document) {
+    let entry = try_issue(dir, request, NOW).unwrap();
+    let document = Document::load(&entry).unwrap().unwrap();
+    (entry, document)
+}
+
+fn number(dir: &Path, request: &Value) -> String {
+    try_issue(dir, request, NOW).unwrap().record.number
+}
+
+fn count(dir: &Path) -> usize {
+    Journal::open(dir).unwrap().entries.len()
+}
+
+#[test]
+fn each_sort_of_invoice_has_its_own_running_number() {
+    let t = Temp::new("numbers");
+    assert_eq!(number(&t.0, &order("a")), "F2026-0001");
+    assert_eq!(number(&t.0, &simple("b")), "S2026-0001");
+    assert_eq!(number(&t.0, &order("c")), "F2026-0002");
+    assert_eq!(number(&t.0, &credit("d", "F2026-0001", "R1")), "R2026-0001");
+    // A record sealed for a program that numbers by itself counts too.
+    issue(&t.0, "F2026-0007");
+    assert_eq!(number(&t.0, &order("e")), "F2026-0008");
+    let mut series = order("f");
+    series["series"] = "A/".into();
+    assert_eq!(number(&t.0, &series), "A/0001");
+    let mut own = order("g");
+    own["number"] = "A/0005".into();
+    let (entry, document) = made(&t.0, &own);
+    assert_eq!(entry.record.number, "A/0005");
+    assert!(document.warnings[0].contains("correlativa"), "{:?}", document.warnings);
+    assert_eq!(
+        number(&t.0, &{
+            let mut r = order("h");
+            r["series"] = "A/".into();
+            r
+        }),
+        "A/0006"
+    );
+}
+
+#[test]
+fn a_number_is_never_used_twice_nor_series_mixed() {
+    let t = Temp::new("series");
+    number(&t.0, &order("a"));
+    let with = |id: &str, field: &str, value: &str| {
+        let mut request = order(id);
+        request[field] = value.into();
+        try_issue(&t.0, &request, NOW).map(|e| e.record.number).map_err(|e| e.code)
+    };
+    assert_eq!(with("b", "number", "F2026-0001"), Err("number_used"));
+    assert_eq!(with("c", "number", "f2026-0001"), Err("number_used"), "files do not tell capitals apart");
+    let mut simplified = simple("d");
+    simplified["series"] = "F2026-".into();
+    assert_eq!(try_issue(&t.0, &simplified, NOW).unwrap_err().code, "series_mixed");
+    let mut corrective = credit("e", "F2026-0001", "R1");
+    corrective["series"] = "F2026-".into();
+    assert_eq!(try_issue(&t.0, &corrective, NOW).unwrap_err().code, "series_mixed");
+    assert_eq!(with("f", "series", "F2026"), Err("series"), "the number could not be told from the series");
+    assert_eq!(count(&t.0), 1);
+}
+
+#[test]
+fn sums_are_whole_cents_rounded_once_per_rate() {
+    let t = Temp::new("sums");
+    let mut request = order("a");
+    request["lines"] = json!([
+        { "description": "Horas", "quantity": "2.5", "unitPriceCents": 8_000, "rateBps": 2100 },
+        { "description": "Manual", "quantity": 3, "unitPriceCents": 1_999, "discountCents": 100, "rateBps": 400 },
+        // Two halves of a cent of tax make one cent, not two.
+        { "description": "Sello", "unitPriceCents": 50, "rateBps": 2100 },
+        { "description": "Sello", "unitPriceCents": 50, "rateBps": 2100 },
+        { "description": "Exento", "unitPriceCents": 1_000, "treatment": "E1" }
+    ]);
+    request["irpfRateBps"] = 1500.into();
+    let (entry, document) = made(&t.0, &request);
+    let totals = document.totals();
+    assert_eq!((totals.base_cents, totals.tax_cents, totals.total_cents), (20_000 + 5_897 + 100 + 1_000, 4_221 + 236, 31_454));
+    // 15 % of 269.97; the record does not carry the withholding.
+    assert_eq!((totals.irpf_cents, totals.payable_cents), (4_050, 27_404));
+    assert!(entry.record.xml.contains("<sf:ImporteTotal>314.54</sf:ImporteTotal>"));
+    assert_eq!(entry.record.xml.matches("<sf:DetalleDesglose>").count(), 3);
+
+    let mirror = {
+        let mut r = credit("b", "F2026-0001", "R1");
+        r["lines"] = request["lines"].clone();
+        for line in r["lines"].as_array_mut().unwrap() {
+            line["unitPriceCents"] = (-line["unitPriceCents"].as_i64().unwrap()).into();
+            if let Some(d) = line.get("discountCents").and_then(Value::as_i64) {
+                line["discountCents"] = (-d).into();
+            }
+        }
+        r["irpfRateBps"] = 1500.into();
+        r
+    };
+    let credited = made(&t.0, &mirror).1.totals();
+    assert_eq!((credited.total_cents, credited.irpf_cents, credited.payable_cents), (-31_454, -4_050, -27_404));
+}
+
+#[test]
+fn a_request_makes_one_invoice_however_often_it_is_repeated() {
+    let t = Temp::new("issue-repeat");
+    let first = try_issue(&t.0, &order("a"), NOW).unwrap();
+    // The next day too: what the request left out was filled in once.
+    let again = try_issue(&t.0, &order("a"), NOW + 90_000).unwrap();
+    assert_eq!((again.record.number, again.record.xml), (first.record.number.clone(), first.record.xml));
+    assert_eq!(again.record.issue_date, "2026-12-29");
+    let mut changed = order("a");
+    changed["lines"][0]["unitPriceCents"] = 1.into();
+    assert_eq!(try_issue(&t.0, &changed, NOW).unwrap_err().code, "request_changed");
+    // An id that «seal» used is not an id of «issue».
+    issue(&t.0, "X-1");
+    assert_eq!(try_issue(&t.0, &order("X-1"), NOW).unwrap_err().code, "request_changed");
+    assert_eq!(count(&t.0), 2);
+}
+
+#[test]
+fn several_programs_at_once_get_consecutive_numbers() {
+    let t = Temp::new("issue-parallel");
+    std::thread::scope(|s| {
+        for n in 0..6 {
+            let dir = &t.0;
+            s.spawn(move || (0..5).for_each(|i| drop(number(dir, &order(&format!("{n}-{i}"))))));
+        }
+    });
+    let mut numbers: Vec<_> = Journal::open(&t.0).unwrap().entries.into_iter().map(|e| e.record.number).collect();
+    numbers.sort();
+    assert_eq!(numbers, (1..=30).map(|n| format!("F2026-{n:04}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_interruption_at_any_step_neither_burns_nor_doubles_a_number() {
+    let t = Temp::new("issue-cut");
+    let dir = t.0.join("test");
+    number(&dir, &order("a"));
+    let journal = dir.join("journal.jsonl");
+    let before = fs::read(&journal).unwrap();
+    number(&dir, &order("b"));
+    let after = fs::read(&journal).unwrap();
+    // While the record is being written: it was never acknowledged, so its number is free.
+    for cut in (before.len()..after.len()).step_by(211).chain([after.len() - 1]) {
+        fs::write(&journal, &after[..cut]).unwrap();
+        assert_eq!(count(&dir), 1, "cut at {cut}");
+        assert_eq!(number(&dir, &order("b")), "F2026-0002");
+        assert_eq!(seal::verify(&Journal::open(&dir).unwrap()), []);
+    }
+    // After the record and before the document, or half-way through the document.
+    let (entry, document) = made(&dir, &order("b"));
+    let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    let written = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::write(file.with_extension("pdf.1.tmp"), &written[..100]).unwrap();
+    let (entry, document) = made(&dir, &order("b"));
+    assert_eq!(document_file(&t.0, Env::Test, &entry, &document).unwrap(), file);
+    assert_eq!(fs::read(&file).unwrap(), written, "the same line of the journal gives the same file");
+    // After sending, before the answer.
+    send(&dir, &Pretend::fails(Class::Network, "no_answer"), NOW).unwrap_err();
+    assert_eq!(number(&dir, &order("b")), "F2026-0002");
+    assert_eq!(status(&dir, 1), Status::Unknown);
+    assert_eq!(number(&dir, &order("c")), "F2026-0003");
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    assert_eq!(count(&dir), 3);
+    assert_eq!(status(&dir, 2), Status::Accepted);
+}
+
+#[test]
+fn what_is_missing_leaves_no_trace() {
+    let t = Temp::new("issue-wrong");
+    let with = |path: &str, value: Value| {
+        let mut request = order("a");
+        request.pointer_mut(path).map(|v| *v = value).unwrap();
+        try_issue(&t.0, &request, NOW).unwrap_err().code
+    };
+    assert_eq!(with("/customer/address", Value::Null), "customer.address");
+    assert_eq!(with("/customer", Value::Null), "customer");
+    assert_eq!(with("/customer/nif", "A28015866".into()), "nif");
+    assert_eq!(with("/lines/0/rateBps", Value::Null), "rateBps");
+    assert_eq!(with("/lines/0/description", "漢".into()), "lines.description");
+    assert_eq!(with("/lines", json!([])), "lines");
+    let mut request = order("a");
+    request["lines"][0]["quantity"] = json!(1.5);
+    assert_eq!(try_issue(&t.0, &request, NOW).unwrap_err().code, "quantity", "no fractions in binary");
+    let request: IssueRequest = serde_json::from_value(order("a")).unwrap();
+    let no_address = run(&mut Journal::open(&t.0).unwrap(), &config(), None, &request, NOW).unwrap_err();
+    assert_eq!((no_address.class, no_address.code), (Class::Setup, "no_issuer_address"));
+    let mut real = order("a");
+    real["environment"] = "production".into();
+    assert_eq!(try_issue(&t.0, &real, NOW).unwrap_err().code, "not_live");
+    // The preview says what would happen.
+    let previewed = preview(&Journal::open(&t.0).unwrap(), &config(), Some(ADDRESS), &request, NOW).unwrap();
+    assert_eq!((previewed.invoice.number.as_str(), previewed.totals().total_cents), ("F2026-0001", 12_100));
+    assert_eq!(count(&t.0), 0);
+}
+
+#[test]
+fn a_corrective_invoice_names_what_it_corrects() {
+    let t = Temp::new("issue-credit");
+    number(&t.0, &order("a"));
+    number(&t.0, &simple("b"));
+    let (entry, _) = made(&t.0, &credit("c", "F2026-0001", "R1"));
+    for part in ["<sf:TipoFactura>R1</sf:TipoFactura>", "<sf:TipoRectificativa>I</sf:TipoRectificativa>", "F2026-0001", "-121.00"]
+    {
+        assert!(entry.record.xml.contains(part), "{part}");
+    }
+    assert_eq!(try_issue(&t.0, &credit("d", "S2026-0001", "R1"), NOW).unwrap_err().code, "corrects.reason");
+    let mut r5 = simple("e");
+    r5["corrects"] = json!({ "number": "S2026-0001", "reason": "R5", "explanation": "Devolución" });
+    r5["lines"][0]["unitPriceCents"] = (-150).into();
+    assert!(try_issue(&t.0, &r5, NOW).unwrap().record.xml.contains("<sf:TipoFactura>R5</sf:TipoFactura>"));
+    // One issued elsewhere needs its date.
+    assert_eq!(try_issue(&t.0, &credit("f", "OLD-1", "R4"), NOW).unwrap_err().code, "corrects");
+    let mut old = credit("f", "OLD-1", "R4");
+    old["corrects"]["issueDate"] = "2026-11-30".into();
+    assert!(try_issue(&t.0, &old, NOW).unwrap().record.xml.contains("30-11-2026"));
+    cancel(&t.0, "F2026-0001", "x").unwrap_err();
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    cancel(&t.0, "F2026-0001", "x").unwrap();
+    assert_eq!(try_issue(&t.0, &credit("g", "F2026-0001", "R1"), NOW).unwrap_err().code, "cancelled");
+}
+
+/// The document of a request, rendered for the given environment.
+fn paper(t: &Temp, request: &Value, env: Env) -> (std::path::PathBuf, String) {
+    let (entry, document) = made(&t.0, request);
+    let url = entry.record.qr_url.unwrap();
+    let file = t.0.join("invoice.pdf");
+    fs::write(&file, pdf::render(&document, &url, env).unwrap()).unwrap();
+    (file, url)
+}
+
+/// Runs a tool of poppler and gives what it wrote.
+fn poppler(tool: &str, args: &[&str]) -> Vec<u8> {
+    let out = Command::new(tool).args(args).output().unwrap_or_else(|e| panic!("{tool} (poppler) is needed: {e}"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
+}
+
+/// With its lines joined, so that where a paragraph wraps does not matter.
+fn text_of(file: &Path) -> String {
+    let text = String::from_utf8(poppler("pdftotext", &["-raw", file.to_str().unwrap(), "-"])).unwrap();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_text_of_the_invoice_can_be_read_back() {
+    let t = Temp::new("issue-text");
+    let mut request = order("a");
+    request["lines"][0]["description"] = "Señalética, año próximo: ¿cuánto? 1.000 € — Ça, Żółć, Ελλάδα, Счёт".into();
+    request["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "description": "Exportación", "unitPriceCents": 123_456_789, "treatment": "E2" }));
+    request["irpfRateBps"] = 700.into();
+    request["notes"] = json!(["IBAN de prueba"]);
+    let (file, _) = paper(&t, &request, Env::Test);
+    let text = text_of(&file);
+    for part in [
+        "QR tributario:",
+        "VERI*FACTU",
+        "FACTURA DE PRUEBA",
+        "N.º F2026-0001",
+        "29/12/2026",
+        "EMISOR & PRUEBA",
+        "NIF 89890001K",
+        ADDRESS,
+        "CLIENTE DE PRUEBA",
+        "A28015865",
+        "Señalética, año próximo: ¿cuánto? 1.000 €",
+        "Żółć, Ελλάδα, Счёт",
+        "1.234.567,89 €",
+        "Operación exenta de IVA (art. 21",
+        "IVA 21 %",
+        "Retención IRPF 7 %",
+        "Total a pagar",
+        "IBAN de prueba",
+    ] {
+        assert!(text.contains(part), "missing «{part}» in:\n{text}");
+    }
+    let (file, _) = paper(&t, &request, Env::Production);
+    assert!(!text_of(&file).contains("PRUEBA —"), "a real invoice has no test mark");
+}
+
+#[test]
+fn the_mentions_and_titles_follow_the_kind() {
+    let t = Temp::new("issue-mentions");
+    let mut reverse = order("a");
+    reverse["customer"] = json!({
+        "name": "Client GmbH", "address": "Teststr. 1, 10115 Berlin",
+        "foreign": { "country": "DE", "kind": "vat", "id": "DE000000000" }
+    });
+    reverse["lines"] = json!([{ "description": "Consulting", "unitPriceCents": 100, "treatment": "N2" }]);
+    let text = text_of(&paper(&t, &reverse, Env::Test).0);
+    assert!(text.contains("Inversión del sujeto pasivo") && text.contains("NIF-IVA DE000000000 (DE)"), "{text}");
+    let text = text_of(&paper(&t, &simple("b"), Env::Test).0);
+    assert!(text.contains("FACTURA SIMPLIFICADA") && !text.contains("CLIENTE"), "{text}");
+    let text = text_of(&paper(&t, &credit("c", "F2026-0001", "R1"), Env::Test).0);
+    for part in ["FACTURA RECTIFICATIVA", "Rectifica la factura F2026-0001, de fecha 29/12/2026", "Devolución", "-121,00 €"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn the_qr_code_of_the_page_reads_back_at_its_legal_size() {
+    let t = Temp::new("issue-qr");
+    let mut request = order("a");
+    // The longest number that the program takes makes the densest code.
+    request["number"] = "Z".repeat(60).into();
+    for request in [order("b"), request] {
+        let (file, url) = paper(&t, &request, Env::Test);
+        let prefix = t.0.join("page");
+        poppler("pdftoppm", &["-gray", "-r", "150", "-singlefile", file.to_str().unwrap(), prefix.to_str().unwrap()]);
+        let image = fs::read(prefix.with_extension("pgm")).unwrap();
+        // «P5», width and height, 255, and then one byte per pixel.
+        let header: Vec<&[u8]> = image.splitn(4, |b| *b == b'\n').collect();
+        let size: Vec<usize> = std::str::from_utf8(header[1]).unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
+        let pixels = header[3];
+        let mut picture = rqrr::PreparedImage::prepare_from_greyscale(size[0], size[1], |x, y| pixels[y * size[0] + x]);
+        let grids = picture.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let (meta, content) = grids[0].decode().unwrap();
+        assert_eq!(content, url);
+        assert_eq!(meta.ecc_level, 0, "level M");
+        let width = f64::from(grids[0].bounds[1].x - grids[0].bounds[0].x) / 150.0 * 25.4;
+        assert!((30.0..=40.0).contains(&width), "{width} mm");
+    }
+}
+
+#[test]
+fn a_long_invoice_takes_more_pages_and_one_code() {
+    let t = Temp::new("issue-long");
+    let mut request = order("a");
+    let line =
+        |i: i32| json!({ "description": format!("Trabajo número {i} ").repeat(12), "unitPriceCents": 100, "rateBps": 2100 });
+    request["lines"] = (1..=100).map(line).collect();
+    request["notes"] = json!(["y".repeat(500)]);
+    let (file, _) = paper(&t, &request, Env::Test);
+    let text = text_of(&file);
+    assert!(text.contains("Trabajo número 100"));
+    assert_eq!(text.matches("QR tributario:").count(), 1);
+    assert!(text.contains("página 1 de") && text.contains("página 2 de"));
+}
+
+#[test]
+fn the_examples_of_the_contracts_work() {
+    let t = Temp::new("examples");
+    let contracts = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts");
+    let example = |name: &str| -> Value { serde_json::from_slice(&fs::read(format!("{contracts}/{name}")).unwrap()).unwrap() };
+    let numbers: Vec<_> = ["issue.example.json", "issue-simplified.example.json", "issue-credit-note.example.json"]
+        .map(|name| number(&t.0, &example(name)))
+        .into();
+    assert_eq!(numbers, ["F2026-0001", "S2026-0001", "R2026-0001"]);
+    assert!(seal_at(&t.0, example("seal.example.json"), NOW).is_ok());
+}

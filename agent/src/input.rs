@@ -46,25 +46,25 @@ impl From<Env> for verifactu_core::Environment {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Invoice {
-    issuer_nif: String,
+    pub(crate) issuer_nif: String,
     pub(crate) number: String,
-    issue_date: String,
-    operation_date: Option<String>,
+    pub(crate) issue_date: String,
+    pub(crate) operation_date: Option<String>,
     #[serde(rename = "type")]
-    kind: InvoiceType,
-    description: String,
-    recipient: Option<Recipient>,
-    lines: Vec<InputLine>,
+    pub(crate) kind: InvoiceType,
+    pub(crate) description: String,
+    pub(crate) recipient: Option<Recipient>,
+    pub(crate) lines: Vec<InputLine>,
     /// What the printed invoice says. It must equal the sum of the lines.
-    total_cents: i64,
-    rectifies: Option<Rectifies>,
+    pub(crate) total_cents: i64,
+    pub(crate) rectifies: Option<Rectifies>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-enum InvoiceType {
+pub(crate) enum InvoiceType {
     F1,
     F2,
     R1,
@@ -74,25 +74,25 @@ enum InvoiceType {
     R5,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Recipient {
-    name: String,
-    nif: Option<String>,
-    foreign: Option<Foreign>,
+pub(crate) struct Recipient {
+    pub(crate) name: String,
+    pub(crate) nif: Option<String>,
+    pub(crate) foreign: Option<Foreign>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Foreign {
-    country: String,
-    kind: ForeignKind,
-    id: String,
+pub(crate) struct Foreign {
+    pub(crate) country: String,
+    pub(crate) kind: ForeignKind,
+    pub(crate) id: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum ForeignKind {
+pub(crate) enum ForeignKind {
     Vat,
     Passport,
     National,
@@ -100,20 +100,20 @@ enum ForeignKind {
     Other,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InputLine {
+pub(crate) struct InputLine {
     /// S1, S2, N1, N2 or E1 to E6.
-    treatment: Treatment,
+    pub(crate) treatment: Treatment,
     #[serde(default)]
-    export: bool,
-    base_cents: i64,
-    rate_bps: Option<u32>,
-    tax_cents: Option<i64>,
+    pub(crate) export: bool,
+    pub(crate) base_cents: i64,
+    pub(crate) rate_bps: Option<u32>,
+    pub(crate) tax_cents: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-enum Treatment {
+pub(crate) enum Treatment {
     S1,
     S2,
     N1,
@@ -126,26 +126,26 @@ enum Treatment {
     E6,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Rectifies {
-    invoices: Vec<Reference>,
+pub(crate) struct Rectifies {
+    pub(crate) invoices: Vec<Reference>,
     /// Present: the invoice replaces these amounts. Absent: its amounts are the differences.
-    replaces: Option<Amounts>,
+    pub(crate) replaces: Option<Amounts>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Reference {
-    number: String,
-    issue_date: String,
+pub(crate) struct Reference {
+    pub(crate) number: String,
+    pub(crate) issue_date: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Amounts {
-    base_cents: i64,
-    tax_cents: i64,
+pub(crate) struct Amounts {
+    pub(crate) base_cents: i64,
+    pub(crate) tax_cents: i64,
 }
 
 fn invalid(code: &'static str, message: &str) -> Fail {

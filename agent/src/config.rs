@@ -9,6 +9,37 @@ use verifactu_core::{Nif, Software, Text};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 
+/// What only the printed invoice needs. Apart from `config.json`, which an older version of the program must still read.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Printed {
+    address: String,
+}
+
+/// The issuer's address, when the person has given it.
+pub(crate) fn address(home: &Path) -> Result<Option<String>, Fail> {
+    match fs::read(home.join("issuer.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice::<Printed>(&bytes)?.address)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) fn save_address(home: &Path, address: &str) -> Result<(), Fail> {
+    write(home, "issuer.json", &serde_json::to_vec_pretty(&Printed { address: address.to_owned() })?)
+}
+
+/// Replaces a file of the installation: it is there whole or as it was.
+fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
+    let next = home.join(format!("{name}.new"));
+    let mut file = File::create(&next)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(next, home.join(name))?;
+    File::open(home)?.sync_all()?;
+    Ok(())
+}
+
 const PRODUCER: &str = include_str!("../../declarations/producer.json");
 const TEMPLATE: &str = include_str!("../../declarations/template.txt");
 
@@ -48,13 +79,7 @@ impl Config {
         // The journals name the taxpayer's customers: nobody else on this computer reads them.
         #[cfg(unix)]
         fs::set_permissions(home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        let next = home.join("config.json.new");
-        let mut file = File::create(&next)?;
-        file.write_all(&serde_json::to_vec_pretty(self)?)?;
-        file.sync_all()?;
-        fs::rename(next, home.join("config.json"))?;
-        File::open(home)?.sync_all()?;
-        Ok(())
+        write(home, "config.json", &serde_json::to_vec_pretty(self)?)
     }
 
     /// Whether the person accepted to go live with this very version, and the producer signed for it.

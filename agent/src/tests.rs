@@ -24,6 +24,8 @@ use crate::journal::{Entry, Journal, Status};
 use crate::send::{Transport, Turn, http_date, message, question, settle, turn};
 use crate::{cert, go_live_blockers, seal};
 
+mod issue;
+
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
 
 struct Temp(PathBuf);
