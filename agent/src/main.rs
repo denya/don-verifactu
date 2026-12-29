@@ -498,7 +498,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     if dir(home, Env::Production).join("journal.jsonl").exists()
         && let Err(e) = leave::admits(&open(home, Env::Production)?, unix()?)
     {
-        missing.push(format!("left: {}", e.message));
+        missing.push(format!("{}: {}", e.code, e.message));
     }
     let mut steps: Vec<Value> = missing.iter().map(|m| next_step(m)).collect();
     if config::address(home)?.is_none() {
@@ -546,6 +546,12 @@ fn next_step(missing: &str) -> Value {
             "tras la renuncia a VERI*FACTU, abrir de nuevo el entorno real solo si la persona quiere volver (art. 17.1)",
             "verifactu go-live --accept",
         ),
+        "notice_unreadable" => (
+            "person",
+            "production",
+            "comprobar en la AEAT si tomó el aviso de renuncia y apartar el fichero leave.json, sin borrarlo",
+            "verifactu doctor",
+        ),
         _ => (
             "person",
             "production",
@@ -569,6 +575,7 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value
         let text = format!("desde la primera factura real, {COMMITMENT}. Repita con --accept");
         return Err(Fail::new(Class::Setup, "not_accepted", text));
     }
+    leave::readable(&open(home, Env::Production)?)?;
     let declared = config.declared.as_ref().map(|d| format!("{} (NIF {})", d.name, d.nif)).unwrap_or_default();
     let issuer = &config.issuer;
     let question = format!(
