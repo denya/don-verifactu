@@ -1,1 +1,4 @@
+* text=auto eol=lf
+*.ttf binary
+# Journals of an earlier build, byte for byte: their lines carry digests.
 agent/src/tests/fixtures/** -text

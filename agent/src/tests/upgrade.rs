@@ -29,6 +29,15 @@ fn left_by(version: &str, waiting: bool, name: &str) -> Temp {
     t
 }
 
+/// This build names more components in the declaration than these versions did, so their signature no longer counts and the
+/// real service is closed until the person signs the new text, as after any change of the program.
+fn sign_again(home: &Path) {
+    assert!(!Config::load(home).unwrap().is_live(), "a signature of another text still counts");
+    let stored: Value = serde_json::from_slice(&fs::read(home.join("declarations/0.2.0.json")).unwrap()).unwrap();
+    let signer = serde_json::from_value(stored["signer"].clone()).unwrap();
+    crate::declare(home, signer, true, &YES).unwrap();
+}
+
 fn real(home: &Path) -> Journal {
     Journal::open(&home.join("production")).unwrap()
 }
@@ -51,6 +60,8 @@ fn every_earlier_journal_opens_and_goes_on() {
         let test = t.0.join("test");
         assert_eq!(crate::seal::verify(&Journal::open(&test).unwrap()), []);
         assert_eq!(crate::seal::verify(&real(&t.0)), []);
+        sign_again(&t.0);
+        crate::go_live(&t.0, true, &YES, NOW).unwrap();
         assert!(Config::load(&t.0).unwrap().is_live(), "{version}");
         assert_eq!(upcoming(&test, "B2026-", "p1", NOW + 1000), "B2026-0029");
         assert_eq!(upcoming(&test, "F2026-", "p2", NOW + 1000), "F2026-0002");
@@ -118,6 +129,7 @@ fn a_notice_that_cannot_be_read_closes_the_real_service() {
         let t = left_by("ca52f48", true, case);
         let file = t.0.join("production/leave.json");
         fs::write(&file, text).unwrap();
+        sign_again(&t.0);
         assert_eq!(standing(&t.0, NOW + 100).1, Some("notice_unreadable"), "{case}");
         assert_eq!(leave::told(&real(&t.0), NOW)["state"], "unreadable");
         let refused = crate::go_live(&t.0, true, &YES, NOW + 100).unwrap_err();

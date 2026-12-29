@@ -13,6 +13,7 @@ use verifactu_core::{Nif, Stamp, Text};
 use crate::config::{keep_yes_only_for, write};
 use crate::fail::{Class, Fail};
 use crate::journal::sha256;
+use crate::system;
 
 const RELEASE: &str = include_str!("../../declarations/producer.json");
 const TEMPLATE: &str = include_str!("../../declarations/template.txt");
@@ -291,8 +292,8 @@ pub(crate) fn sign(home: &Path, signer: Signer, now: i64) -> Result<PathBuf, Fai
     let bytes = serde_json::to_vec_pretty(&stored)?;
     let dir = home.join("declarations");
     fs::create_dir_all(dir.join("kept"))?;
-    File::open(home)?.sync_all()?;
-    File::open(&dir)?.sync_all()?;
+    system::sync_dir(home)?;
+    system::sync_dir(&dir)?;
     keep(&dir.join("kept"), &bytes)?;
     // Before the new one counts: the yes to the real service was given under the old one.
     keep_yes_only_for(home, Some(&stored.digest))?;
@@ -309,7 +310,7 @@ fn keep(dir: &Path, bytes: &[u8]) -> Result<(), Fail> {
             Ok(mut file) => {
                 file.write_all(bytes)?;
                 file.sync_all()?;
-                return Ok(File::open(dir)?.sync_all()?);
+                return Ok(system::sync_dir(dir)?);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < u32::MAX => {}
             Err(e) => return Err(e.into()),

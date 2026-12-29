@@ -263,7 +263,7 @@ fn poppler(tool: &str, args: &[&str]) -> Vec<u8> {
 
 /// With its lines joined, so that where a paragraph wraps does not matter.
 fn text_of(file: &Path) -> String {
-    let text = String::from_utf8(poppler("pdftotext", &["-raw", file.to_str().unwrap(), "-"])).unwrap();
+    let text = String::from_utf8(poppler("pdftotext", &["-enc", "UTF-8", "-raw", file.to_str().unwrap(), "-"])).unwrap();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -562,7 +562,7 @@ fn milli(points: &str) -> i64 {
 
 /// The words of each page with their boxes, from the top left: left, top, right, bottom.
 fn words(file: &Path) -> Vec<Vec<([i64; 4], String)>> {
-    let out = poppler("pdftotext", &["-bbox", file.to_str().unwrap(), "-"]);
+    let out = poppler("pdftotext", &["-enc", "UTF-8", "-bbox", file.to_str().unwrap(), "-"]);
     let out = String::from_utf8(out).unwrap();
     let page = |page: &str| {
         let word = |word: &str| {
