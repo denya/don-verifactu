@@ -1074,3 +1074,25 @@ fn dates_stay_between_twenty_years_ago_and_today() {
     assert!(dated("operationDate", "2006-12-28").unwrap_err().message.contains("1134"));
     assert!(dated("operationDate", "2006-12-29").is_ok());
 }
+
+/// Closing review: after an accepted change of identification from NIF to 07 the paper was said to disagree.
+#[test]
+fn a_change_of_identification_that_prints_the_same_is_no_mismatch() {
+    let t = Temp::new("same-print");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let (entry, document) = made(&dir, &order("a"));
+    send(&dir, &Pretend::says(REJECTED), NOW).unwrap();
+    record_again(&dir, &document, "a-2", &|invoice| {
+        let recipient = &mut invoice["recipient"];
+        recipient["nif"] = Value::Null;
+        recipient["foreign"] = json!({ "country": "ES", "kind": "unregistered", "id": "89890002E" });
+    })
+    .unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert!(told.get("mismatch").is_none(), "{told}");
+    // What would be recorded again is what the AEAT holds, not the identification that it refused.
+    let recipient = &told["sealRequest"]["invoice"]["recipient"];
+    assert_eq!((recipient["nif"].as_str(), recipient["foreign"]["kind"].as_str()), (None, Some("unregistered")), "{recipient}");
+}
