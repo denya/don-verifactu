@@ -103,7 +103,7 @@ fn remember(account: &str, password: &str) -> Result<(), Fail> {
     if !cfg!(target_os = "macos") {
         return Err(fail("no_keychain", "este sistema no tiene un llavero compatible: exporte VERIFACTU_PASSWORD_COMMAND"));
     }
-    let hex: String = password.bytes().fold(String::new(), |s, b| s + &format!("{b:02x}"));
+    let hex: String = password.bytes().flat_map(|b| [b >> 4, b & 15]).filter_map(|n| char::from_digit(n.into(), 16)).collect();
     let mut child =
         Command::new("/usr/bin/security").arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     if let Some(mut stdin) = child.stdin.take() {

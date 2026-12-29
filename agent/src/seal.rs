@@ -114,7 +114,7 @@ fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
 pub(crate) fn alta(journal: &mut Journal, config: &Config, request: SealRequest, now: i64) -> Result<Entry, Fail> {
     match prepare(journal, config, request, now)? {
         Prepared::Done(entry) => Ok(*entry),
-        Prepared::New(new) => store(journal, *new),
+        Prepared::New(fresh) => store(journal, *fresh),
     }
 }
 

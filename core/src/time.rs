@@ -37,8 +37,8 @@ impl Date {
         let y = if self.month <= 2 { self.year - 1 } else { self.year };
         let era = y.div_euclid(400);
         let yoe = y.rem_euclid(400);
-        let doy = (153 * ((self.month + 9) % 12) + 2) / 5 + self.day - 1;
-        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+        let day_of_year = (153 * ((self.month + 9) % 12) + 2) / 5 + self.day - 1;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + day_of_year - 719_468
     }
 
     /// The date of a day count (`civil_from_days`).
@@ -47,11 +47,11 @@ impl Date {
         let era = z.div_euclid(146_097);
         let doe = z.rem_euclid(146_097);
         let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
+        let day_of_year = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * day_of_year + 2) / 153;
         let month = if mp < 10 { mp + 3 } else { mp - 9 };
         let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-        Self { year, month, day: doy - (153 * mp + 2) / 5 + 1 }
+        Self { year, month, day: day_of_year - (153 * mp + 2) / 5 + 1 }
     }
 
     /// The calendar year.
