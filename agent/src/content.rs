@@ -79,6 +79,15 @@ pub(crate) struct Party {
     pub(crate) heading: &'static str,
     pub(crate) name: String,
     pub(crate) lines: Vec<String>,
+    /// How to reach the seller.
+    pub(crate) contact: Option<String>,
+}
+
+/// How to pay, as far as it was said.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Payment {
+    pub(crate) heading: &'static str,
+    pub(crate) lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -147,6 +156,9 @@ pub(crate) struct Content {
     pub(crate) summary: Vec<Sum>,
     /// What stands out: what is to be paid.
     pub(crate) total: Sum,
+    pub(crate) payment: Option<Payment>,
+    /// The name of the copy of the seller's logo.
+    pub(crate) logo: Option<String>,
     /// In this order, word for word.
     pub(crate) paragraphs: Vec<Paragraph>,
     pub(crate) notes_heading: &'static str,
@@ -213,7 +225,10 @@ fn reason(kind: InvoiceType) -> &'static str {
 fn parties(document: &Document) -> (Party, Option<Party>) {
     let mut lines = vec![format!("NIF {}", document.seller_nif)];
     lines.extend(document.seller_address.clone());
-    let seller = Party { heading: "EMISOR", name: document.seller_name.clone(), lines };
+    let style = document.style.clone().unwrap_or_default();
+    let contact = [style.email, style.phone].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+    let contact = Some(contact).filter(|c| !c.is_empty());
+    let seller = Party { heading: "EMISOR", name: document.seller_name.clone(), lines, contact };
     let customer = document.invoice.recipient.as_ref().map(|r| {
         let id = match (&r.nif, &r.foreign) {
             (Some(nif), _) => Some(format!("NIF {nif}")),
@@ -223,7 +238,7 @@ fn parties(document: &Document) -> (Party, Option<Party>) {
             (None, None) => None,
         };
         let lines = id.into_iter().chain(document.customer_address.clone()).collect();
-        Party { heading: "CLIENTE", name: r.name.clone(), lines }
+        Party { heading: "CLIENTE", name: r.name.clone(), lines, contact: None }
     });
     (seller, customer)
 }
@@ -268,6 +283,16 @@ fn totals(document: &Document) -> (Vec<Sum>, Sum) {
     summary.push(sum("Total factura", sums.total_cents));
     summary.push(sum(format!("Retención IRPF {}", percent(rate)), sums.irpf_cents.saturating_neg()));
     (summary, sum("Total a pagar", sums.payable_cents))
+}
+
+fn payment(document: &Document) -> Option<Payment> {
+    let style = document.style.as_ref()?;
+    let due = style.due_date.as_deref().map(|d| format!("Vencimiento  {}", day(d)));
+    let iban = style.iban.as_ref().map(|i| format!("IBAN  {i}"));
+    let heading = if iban.is_some() { "TRANSFERENCIA" } else { "PAGO" };
+    let reference = style.reference.as_ref().map(|r| format!("Referencia  {r}"));
+    let lines: Vec<String> = [iban, due, reference].into_iter().flatten().collect();
+    (!lines.is_empty()).then_some(Payment { heading, lines })
 }
 
 fn paragraphs(document: &Document) -> Vec<Paragraph> {
@@ -315,12 +340,15 @@ pub(crate) fn of(document: &Document, url: &str, env: Env) -> Content {
         columns: ["DESCRIPCIÓN", "CANT.", "PRECIO", "DTO.", "IVA", "IMPORTE"],
         lines: document.items.iter().map(row).collect(),
         summary,
+        // Nobody is asked to pay an invoice that leaves nothing to pay, such as a correction downwards.
+        payment: payment(document).filter(|_| total.cents > 0),
         total,
+        logo: document.style.as_ref().and_then(|s| s.logo.clone()),
         paragraphs: paragraphs(document),
         notes_heading: "NOTAS",
         notes: document.notes.clone(),
         footer: format!("Factura {}", invoice.number),
         page_label: "página {page} de {pages}",
-        accent: ACCENT.to_owned(),
+        accent: document.style.as_ref().and_then(|s| s.accent.clone()).unwrap_or_else(|| ACCENT.to_owned()),
     }
 }

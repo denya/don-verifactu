@@ -5,6 +5,9 @@ use crate::issue::{Document, IssueRequest, issue as run, preview};
 use crate::{pdf, seal};
 
 const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
+const MARK: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 20\"><g fill=\"#006453\">\
+                    <path d=\"M2 10a0 0 0 0 0 0 0\" fill=\"none\"/><path d=\"M2 2h16v16H2z\"/>\
+                    <path fill=\"#c2410c\" d=\"M34 2c11 0 11 16 0 16s-11-16 0-16z\"/></g></svg>";
 
 fn order(id: &str) -> Value {
     json!({
@@ -31,6 +34,15 @@ fn credit(id: &str, number: &str, reason: &str) -> Value {
 fn try_issue(dir: &Path, request: &Value, now: i64) -> Result<Entry, Fail> {
     let request: IssueRequest = serde_json::from_value(request.clone())?;
     run(&mut Journal::open(dir)?, &config(), Some(ADDRESS), &request, now)
+}
+
+/// An invoice of the test environment of an installation whose settings are in `home`.
+fn made_in(home: &Path, request: &Value) -> (Entry, Document) {
+    let config = Config { home: home.to_owned(), ..config() };
+    let request: IssueRequest = serde_json::from_value(request.clone()).unwrap();
+    let entry = run(&mut Journal::open(&home.join("test")).unwrap(), &config, Some(ADDRESS), &request, NOW).unwrap();
+    let document = Document::load(&entry).unwrap().unwrap();
+    (entry, document)
 }
 
 fn made(dir: &Path, request: &Value) -> (Entry, Document) {
@@ -251,7 +263,7 @@ fn paper(t: &Temp, request: &Value, env: Env) -> (std::path::PathBuf, String) {
     let (entry, document) = made(&t.0, request);
     let url = entry.record.qr_url.unwrap();
     let file = t.0.join("invoice.pdf");
-    fs::write(&file, pdf::render(&document, &url, env).unwrap()).unwrap();
+    fs::write(&file, pdf::render(&document, &url, env, None).unwrap()).unwrap();
     (file, url)
 }
 
@@ -625,7 +637,7 @@ fn the_longest_number_and_the_largest_amounts_fit_on_the_page() {
     let (entry, document) = made(&t.0, &request);
     let file = t.0.join("extreme.pdf");
     for env in [Env::Test, Env::Production] {
-        fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), env).unwrap()).unwrap();
+        fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), env, None).unwrap()).unwrap();
         for page in words(&file) {
             let wrong = misplaced(&page);
             assert!(wrong.is_empty(), "{env:?}: {wrong:#?}");
@@ -759,7 +771,7 @@ fn a_customer_outside_the_census_is_identified_as_07() {
     let xml = &entry.record.xml;
     assert!(xml.contains("<sf:CodigoPais>ES</sf:CodigoPais><sf:IDType>07</sf:IDType>"), "{xml}");
     let file = t.0.join("invoice.pdf");
-    fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test).unwrap()).unwrap();
+    fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test, None).unwrap()).unwrap();
     let text = text_of(&file);
     assert!(text.contains("NIF 00000000T"), "{text}");
     send(&t.0, &Pretend::says(OK), NOW).unwrap();
@@ -1187,14 +1199,21 @@ fn once_said_nothing_about_an_old_invoice_asks_again() {
     assert_eq!(upcoming(&t.0, "B", "p", NOW), "B0003");
 }
 
-/// What `contracts/document.example.json` shows is what a program that draws the invoice itself is given.
+/// What `contracts/document.example.json` shows is what a program that draws the invoice itself is given: the request of
+/// `contracts/issue.example.json` with a logo, an account to pay into and a way to reach the seller.
 #[test]
 fn the_document_of_the_contract_is_what_is_handed_over() {
     let t = Temp::new("contract");
-    let dir = t.0.join("test");
-    let request: Value = serde_json::from_str(include_str!("../../../contracts/issue.example.json")).unwrap();
-    let (entry, document) = made(&dir, &request);
+    let mut request: Value = serde_json::from_str(include_str!("../../../contracts/issue.example.json")).unwrap();
+    fs::create_dir_all(&t.0).unwrap();
+    fs::write(t.0.join("mark.svg"), MARK).unwrap();
+    request["print"] = json!({ "logo": t.0.join("mark.svg"), "iban": "ES82 0000 0000 0000 0000 0000", "dueDate": "2027-01-28",
+        "reference": "F2026-0001", "email": "hola@example.invalid", "phone": "+34 000 000 000" });
+    let (entry, document) = made_in(&t.0, &request);
     let mut handed = crate::files::handed(&t.0, Env::Test, &entry, &document).unwrap();
+    let logo = handed["logo"].take();
+    assert_eq!(fs::read_to_string(logo.as_str().unwrap()).unwrap(), MARK);
+    handed["logo"] = "/…/logos/<sha256>.svg".into();
     let image = handed["qr"]["png"].take();
     assert!(Path::new(image.as_str().unwrap()).is_file());
     handed["qr"]["png"] = "/…/test/invoices/F2026-0001.qr.png".into();
@@ -1256,4 +1275,81 @@ fn a_pdf_that_this_program_wrote_is_not_rewritten() {
     fs::write(file.with_extension("pdf.made"), mark).unwrap();
     assert_eq!(document_file(&t.0, Env::Test, &entry, &document).unwrap(), file);
     assert_eq!(fs::read(&file).unwrap(), earlier);
+}
+
+#[test]
+fn how_an_invoice_looks_stays_as_it_was_printed() {
+    let t = Temp::new("look");
+    let home = t.0.as_path();
+    let logo = home.join("mark.svg");
+    fs::write(&logo, MARK).unwrap();
+    let said =
+        json!({ "logo": logo, "accent": "#7A1F5C", "iban": "es82 0000 0000 0000 0000 0000", "email": "hola@example.invalid" });
+    crate::style::set(home, &serde_json::from_value(said).unwrap()).unwrap();
+    let mut request = order("a");
+    request["print"] = json!({ "dueDate": "2027-01-28", "reference": "F2026-0001" });
+    let (entry, document) = made_in(home, &request);
+    let style = document.style.clone().unwrap();
+    assert_eq!((style.iban.as_deref(), style.accent.as_deref()), (Some("ES82 0000 0000 0000 0000 0000"), Some("#7a1f5c")));
+    // None of it is in the record that goes to the tax agency.
+    let xml = entry.record.xml.clone();
+    assert!(["ES82", "example.invalid", ".svg", "28-01-2027", "#7a1f5c"].iter().all(|s| !xml.contains(s)), "{xml}");
+
+    let file = document_file(home, Env::Test, &entry, &document).unwrap();
+    let text = String::from_utf8(poppler("pdftotext", &["-raw", file.to_str().unwrap(), "-"])).unwrap();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for shown in ["TRANSFERENCIA", "IBAN ES82 0000", "Vencimiento 28/01/2027", "Referencia F2026-0001", "hola@example.invalid"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    let printed = fs::read(&file).unwrap();
+
+    // Other settings afterwards, and the person's own file gone: the invoice is the same, and can be drawn again.
+    crate::style::set(home, &serde_json::from_value(json!({ "accent": "#000" })).unwrap()).unwrap();
+    fs::remove_file(&logo).unwrap();
+    assert_eq!(document_file(home, Env::Test, &entry, &document).unwrap(), file);
+    assert_eq!(fs::read(&file).unwrap(), printed);
+    fs::remove_file(&file).unwrap();
+    document_file(home, Env::Test, &entry, &document).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), printed);
+    // A correction downwards asks for no transfer, though the settings have an account.
+    crate::style::set(home, &serde_json::from_value(json!({ "iban": "ES82 0000 0000 0000 0000 0000" })).unwrap()).unwrap();
+    let mut down = credit("e", "F2026-0001", "R1");
+    down["lines"] = json!([{ "description": "Descuento", "unitPriceCents": -1000, "rateBps": 2100 }]);
+    let (entry, document) = made_in(home, &down);
+    assert_eq!(crate::files::handed(home, Env::Test, &entry, &document).unwrap()["payment"], Value::Null);
+    crate::style::set(home, &serde_json::from_value(json!({ "accent": "#000" })).unwrap()).unwrap();
+    // The same request again is the same invoice, and a new one is printed as things are now.
+    assert_eq!(made_in(home, &request).1.style, Some(style));
+    let next = made_in(home, &order("b")).1.style.unwrap();
+    assert_eq!((next.accent.as_deref(), next.logo, next.iban), (Some("#000"), None, None));
+}
+
+#[test]
+fn a_picture_is_a_logo_too_and_a_check_writes_nothing() {
+    let t = Temp::new("picture");
+    let home = t.0.as_path();
+    let logo = home.join("mark.png");
+    let mut encoder = png::Encoder::new(fs::File::create(&logo).unwrap(), 4, 2);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().unwrap().write_image_data(&[200, 30, 30, 128].repeat(8)).unwrap();
+    let mut request = order("a");
+    request["print"] = json!({ "logo": logo });
+    let config = Config { home: home.to_owned(), ..config() };
+    let journal = Journal::open(&home.join("test")).unwrap();
+    preview(&journal, &config, Some(ADDRESS), &serde_json::from_value(request.clone()).unwrap(), NOW).unwrap();
+    assert!(!home.join("logos").exists());
+    drop(journal);
+
+    let (entry, document) = made_in(home, &request);
+    let file = document_file(home, Env::Test, &entry, &document).unwrap();
+    let images = String::from_utf8(poppler("pdfimages", &["-list", file.to_str().unwrap()])).unwrap();
+    assert!(images.contains("smask"), "{images}");
+    // A file that cannot be drawn stops the invoice before it exists.
+    fs::write(&logo, "not a picture").unwrap();
+    let mut refused = order("b");
+    refused["print"] = json!({ "logo": logo });
+    let config = Config { home: home.to_owned(), ..config };
+    let mut journal = Journal::open(&home.join("test")).unwrap();
+    let error = run(&mut journal, &config, Some(ADDRESS), &serde_json::from_value(refused).unwrap(), NOW).unwrap_err();
+    assert_eq!((error.code, journal.entries.len()), ("logo", 1));
 }

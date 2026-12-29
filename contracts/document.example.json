@@ -9,6 +9,7 @@
     "IMPORTE"
   ],
   "customer": {
+    "contact": null,
     "heading": "CLIENTE",
     "lines": [
       "NIF 89890002E",
@@ -76,6 +77,7 @@
       }
     }
   ],
+  "logo": "/…/logos/<sha256>.svg",
   "notes": [
     "Pago por transferencia en 30 días."
   ],
@@ -85,6 +87,14 @@
   "operationDate": null,
   "pageLabel": "página {page} de {pages}",
   "paragraphs": [],
+  "payment": {
+    "heading": "TRANSFERENCIA",
+    "lines": [
+      "IBAN  ES82 0000 0000 0000 0000 0000",
+      "Vencimiento  28/01/2027",
+      "Referencia  F2026-0001"
+    ]
+  },
   "qr": {
     "modules": 45,
     "png": "/…/test/invoices/F2026-0001.qr.png",
@@ -97,6 +107,7 @@
     "url": "https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=89890001K&numserie=F2026-0001&fecha=29-12-2026&importe=242.00"
   },
   "seller": {
+    "contact": "hola@example.invalid  ·  +34 000 000 000",
     "heading": "EMISOR",
     "lines": [
       "NIF 89890001K",

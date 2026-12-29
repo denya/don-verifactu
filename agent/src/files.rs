@@ -11,7 +11,8 @@ use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::issue::Document;
 use crate::journal::{Entry, sha256};
-use crate::{content, pdf};
+use crate::logo::Drawing;
+use crate::{content, logo, pdf, style};
 
 /// Where the PDF of an invoice is. A «/» of the number cannot be part of a file name; «~» is never part of a number.
 pub(crate) fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
@@ -41,12 +42,22 @@ pub(crate) fn pdf_file(home: &Path, env: Env, entry: &Entry, document: &Document
         return Ok(path);
     }
     let url = entry.record.qr_url.as_deref().unwrap_or_default();
-    let written = pdf::render(document, url, env).and_then(|bytes| {
+    let written = drawing(home, document).and_then(|logo| pdf::render(document, url, env, logo.as_ref())).and_then(|bytes| {
         pdf::put(&path, &bytes)?;
         replace(&mark, mark_of(entry, &bytes).as_bytes())
     });
     written.map_err(|e| failed(entry, &e.message))?;
     Ok(path)
+}
+
+/// The logo that an invoice was printed with, from the copy that was kept of it.
+fn drawing(home: &Path, document: &Document) -> Result<Option<Drawing>, Fail> {
+    let Some(name) = document.style.as_ref().and_then(|s| s.logo.as_deref()) else {
+        return Ok(None);
+    };
+    let file = style::logo_file(home, name);
+    let bytes = fs::read(&file).map_err(|e| Fail::new(Class::Store, "logo", format!("falta «{}»: {e}", file.display())))?;
+    Ok(Some(logo::read(&bytes)?.0))
 }
 
 /// Makes a file hold these bytes: it appears whole or not at all.
@@ -91,11 +102,16 @@ pub(crate) fn handed(home: &Path, env: Env, entry: &Entry, document: &Document) 
     let mut told = serde_json::to_value(document)?;
     let mut printed = serde_json::to_value(content::of(document, url, env))?;
     let code = crate::qr(url)?;
+    if let Some(logo) = printed.get_mut("logo").filter(|logo| !logo.is_null()) {
+        *logo = json!(style::logo_file(home, logo.as_str().unwrap_or_default()));
+    }
     if let (Some(into), Some(code)) = (printed.get_mut("qr").and_then(Value::as_object_mut), code.as_object()) {
         into.extend(code.clone());
         into.insert("png".to_owned(), json!(image_file));
     }
     if let (Some(told), Value::Object(printed)) = (told.as_object_mut(), printed) {
+        // What was chosen of its look is there as it is printed: «logo», «accent», «payment» and the seller's «contact».
+        told.remove("style");
         told.extend(printed);
     }
     Ok(told)

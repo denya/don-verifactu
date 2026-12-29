@@ -13,6 +13,7 @@ use crate::input::{
 };
 use crate::journal::{Entry, Journal, Operation, Status, sha256};
 use crate::series::{Sort, number};
+use crate::style::{self, Style};
 use crate::{pdf, seal};
 
 /// Limits of this program, not of the law: they keep the document readable.
@@ -63,6 +64,9 @@ pub(crate) struct IssueRequest {
     /// `false` when another program draws the invoice from the «document» of the answer: no PDF is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pdf: Option<bool>,
+    /// The look of this invoice, over what «verifactu style» keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    print: Option<Style>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -126,6 +130,9 @@ pub(crate) struct Document {
     /// Somebody else draws this invoice: `show` writes no PDF of its own for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) without_pdf: bool,
+    /// The look that it was printed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) style: Option<Style>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -371,7 +378,7 @@ fn draft(
     address: Option<&str>,
     request: &IssueRequest,
     now: i64,
-) -> Result<(SealRequest, Document), Fail> {
+) -> Result<(SealRequest, Document, Option<Vec<u8>>), Fail> {
     let original = request.corrects.as_ref().map(|c| original(journal, c)).transpose()?;
     let (kind, sort) = kind(request, original.as_ref())?;
     let simplified = matches!(kind, InvoiceType::F2 | InvoiceType::R5);
@@ -455,6 +462,8 @@ fn draft(
         rectifies: original.map(|o| Rectifies { invoices: vec![o.reference], replaces: None }),
     };
     let seller_name = printed::<120>("issuerName", &config.issuer.name)?;
+    let look = style::of(&config.home, request.print.as_ref())?;
+    warnings.extend(look.warnings);
     let document = Document {
         invoice: invoice.clone(),
         seller_name,
@@ -469,11 +478,12 @@ fn draft(
         warnings,
         series: Some(series),
         without_pdf: request.pdf == Some(false),
+        style: Some(look.style).filter(|style| *style != Style::default()),
     };
     let request_id = request.request_id.clone();
     let series = document.series.clone();
     let record = SealRequest { request_id, environment: request.environment, corrects_record: false, series, invoice };
-    Ok((record, document))
+    Ok((record, document, look.logo))
 }
 
 /// The request without the person's yes: the same invoice is asked for, approved or not.
@@ -522,8 +532,12 @@ pub(crate) fn issue(
         return Ok(done.clone());
     }
     config.admits(request.environment)?;
-    let (record, document) = draft(journal, config, address, request, now)?;
+    let (record, document, logo) = draft(journal, config, address, request, now)?;
     as_approved(request, &document)?;
+    // The copy of the logo is there before the record that names it.
+    if let (Some(name), Some(bytes)) = (document.style.as_ref().and_then(|s| s.logo.as_deref()), logo) {
+        style::keep_logo(&config.home, name, &bytes)?;
+    }
     seal::issued(journal, config, record, digest, serde_json::to_value(document)?, now)
 }
 
@@ -539,7 +553,7 @@ pub(crate) fn preview(
         return Document::load(done)?.ok_or_else(|| Fail::new(Class::Conflict, "request_changed", "esa petición es de «seal»"));
     }
     config.admits(request.environment)?;
-    let (record, document) = draft(journal, config, address, request, now)?;
+    let (record, document, _) = draft(journal, config, address, request, now)?;
     seal::check(journal, config, record, now)?;
     Ok(document)
 }

@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
-use pdf_writer::{Content as Canvas, Finish as _, Name, Pdf, Rect, Ref, Str, TextStr};
+use pdf_writer::{Content as Canvas, Filter, Finish as _, Name, Pdf, Rect, Ref, Str, TextStr};
 use qrcodegen::{QrCode, QrCodeEcc};
 use read_fonts::{FontRef, TableProvider as _};
 
@@ -18,6 +18,7 @@ use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::issue::Document;
 use crate::journal::sha256;
+use crate::logo::{self, Drawing, Step};
 
 /// Noto Sans, cut down to Latin, Greek and Cyrillic (`assets/OFL.txt`).
 const REGULAR: &[u8] = include_bytes!("../assets/NotoSans-subset.ttf");
@@ -42,7 +43,6 @@ const WHITE: Colour = [1.0, 1.0, 1.0];
 const INK: Colour = [0.0863, 0.1608, 0.1412];
 const SECOND: Colour = [0.2824, 0.3686, 0.3490];
 const RULE: Colour = [0.7882, 0.8471, 0.8314];
-const ACCENT: Colour = [0.0, 0.3922, 0.3255];
 const TINT: Colour = [0.9020, 0.9529, 0.9333];
 const RED: Colour = [0.7098, 0.0784, 0.1412];
 const PINK: Colour = [0.9882, 0.9020, 0.9059];
@@ -153,12 +153,16 @@ struct Sheet<'a> {
     pages: Vec<Canvas>,
     /// Where the page ends for the text: higher when the foot takes more than a line.
     bottom: i32,
+    /// The colour of the headings, the rule over the table and the total.
+    accent: Colour,
+    logo: Option<&'a Drawing>,
 }
 
 impl<'a> Sheet<'a> {
-    fn new(content: &'a Content) -> Result<Self, Fail> {
+    fn new(content: &'a Content, logo: Option<&'a Drawing>) -> Result<Self, Fail> {
         let (regular, bold, pages) = (Font::new(REGULAR)?, Font::new(SEMIBOLD)?, Vec::new());
-        let mut sheet = Self { content, regular, bold, pages, bottom: BOTTOM };
+        let accent = logo::colour(&content.accent).ok_or_else(|| broken("color desconocido"))?;
+        let mut sheet = Self { content, regular, bold, pages, bottom: BOTTOM, accent, logo };
         let foot = sheet.wrap(regular_foot(), &content.footer, FOOT_WIDTH).len();
         sheet.bottom = less(BOTTOM, times(120, foot.saturating_sub(1)));
         sheet.page();
@@ -271,7 +275,7 @@ impl<'a> Sheet<'a> {
         let content = self.content;
         let date = content.issue_date.date.split('-').rev().collect::<Vec<_>>().join("/");
         self.right(regular(100, SECOND), RIGHT, 450, &date);
-        let set = bold(130, ACCENT);
+        let set = bold(130, self.accent);
         let head = format!("{}   /   {}", content.title, content.number_text);
         // As it is when it fits, with its spaces; in lines when the number is long.
         let room = less(WIDE, 800);
@@ -319,7 +323,7 @@ impl<'a> Sheet<'a> {
     fn heading(&mut self) -> i32 {
         const FROM: i32 = 1820;
         let content = self.content;
-        self.right(bold(120, ACCENT), RIGHT, 920, content.title);
+        self.right(bold(120, self.accent), RIGHT, 920, content.title);
         let number = bold(LARGEST, INK);
         let mut y = 940;
         for line in self.wrap(number, &content.number_text, RIGHT - FROM) {
@@ -339,10 +343,13 @@ impl<'a> Sheet<'a> {
         const COLUMN: i32 = 2420;
         let content = self.content;
         let column = |sheet: &mut Self, x: i32, party: &Party| {
-            sheet.text(bold(90, ACCENT), x, y, party.heading);
+            sheet.text(bold(90, sheet.accent), x, y, party.heading);
             let mut last = sheet.block(bold(120, INK), x, add(y, 200), COLUMN, 170, &party.name);
             for (i, line) in party.lines.iter().enumerate() {
                 last = sheet.block(regular(95, INK), x, add(last, if i == 0 { 160 } else { 140 }), COLUMN, 140, line);
+            }
+            if let Some(contact) = &party.contact {
+                last = sheet.block(regular(90, SECOND), x, add(last, 140), COLUMN, 130, contact);
             }
             last
         };
@@ -365,16 +372,45 @@ impl<'a> Sheet<'a> {
         pdf.document_info(info).title(TextStr(&content.footer)).producer(TextStr("verifactu"));
         let kids = i32::try_from(count).unwrap_or(0);
         pdf.pages(tree).kids((0..count).map(|i| refs(i).0)).count(kids);
+        // After the fonts and the pages, so that an invoice without a picture is the same file as before.
+        let picture = Ref::new(add(times(2, count), 14));
+        let pictured = matches!(self.logo, Some(Drawing::Image { .. }));
         for (i, canvas) in std::mem::take(&mut self.pages).into_iter().enumerate() {
             let (page_ref, content_ref) = refs(i);
             let mut page = pdf.page(page_ref);
             page.media_box(Rect::new(0.0, 0.0, 595.3, 841.9)).parent(tree).contents(content_ref);
-            page.resources().fonts().pair(Name(b"F"), regular).pair(Name(b"B"), bold);
+            let mut resources = page.resources();
+            resources.fonts().pair(Name(b"F"), regular).pair(Name(b"B"), bold);
+            // The logo is on the first page alone.
+            if pictured && i == 0 {
+                resources.x_objects().pair(Name(b"L"), picture);
+            }
+            resources.finish();
             page.finish();
             pdf.stream(content_ref, &canvas.finish());
         }
         embed(&mut pdf, regular, Name(b"NotoSans"), &self.regular)?;
         embed(&mut pdf, bold, Name(b"NotoSans-SemiBold"), &self.bold)?;
+        if let Some(Drawing::Image { width, height, colours, alpha }) = self.logo {
+            let mask = Ref::new(picture.get().saturating_add(1));
+            let (width, height) = (i32::from(*width), i32::from(*height));
+            let packed = miniz_oxide::deflate::compress_to_vec_zlib(colours, 6);
+            let mut image = pdf.image_xobject(picture, &packed);
+            image.filter(Filter::FlateDecode);
+            image.width(width).height(height).bits_per_component(8);
+            image.color_space().device_rgb();
+            if alpha.is_some() {
+                image.s_mask(mask);
+            }
+            image.finish();
+            if let Some(alpha) = alpha {
+                let packed = miniz_oxide::deflate::compress_to_vec_zlib(alpha, 6);
+                let mut image = pdf.image_xobject(mask, &packed);
+                image.filter(Filter::FlateDecode);
+                image.width(width).height(height).bits_per_component(8);
+                image.color_space().device_gray();
+            }
+        }
         Ok(pdf.finish())
     }
 
@@ -463,7 +499,7 @@ impl Sheet<'_> {
     fn head(&mut self, layout: Layout, y: i32) -> i32 {
         let content = self.content;
         let set = bold(85, SECOND);
-        self.rect(LEFT, y, WIDE, 10, ACCENT);
+        self.rect(LEFT, y, WIDE, 10, self.accent);
         let mut baseline = add(y, 170);
         let [description, figures @ ..] = content.columns;
         self.text(set, LEFT, baseline, description);
@@ -573,7 +609,7 @@ impl Sheet<'_> {
             }
             baseline = add(baseline, if under { 320 } else { 170 });
         }
-        let (label, value) = (bold(110, ACCENT), bold(LARGEST, ACCENT));
+        let (label, value) = (bold(110, self.accent), bold(LARGEST, self.accent));
         // The box starts 14 points under the last baseline.
         let top = less(baseline, 30);
         let under = self.summary_line(label, value, &content.total, RIGHT - FROM - 100);
@@ -584,6 +620,47 @@ impl Sheet<'_> {
             self.right(value, RIGHT - 100, add(top, if under { 460 } else { 250 }), &content.total.text);
         }
         add(top, height)
+    }
+
+    /// How to pay, to the left of the totals, from the first baseline `y`. It gives back the last baseline, or `y`.
+    fn payment(&mut self, y: i32, draw: bool) -> i32 {
+        const WIDTH: i32 = 2270;
+        let content = self.content;
+        let Some(payment) = &content.payment else {
+            return y;
+        };
+        let set = regular(95, INK);
+        if draw {
+            self.text(bold(90, self.accent), LEFT, y, payment.heading);
+        }
+        let mut baseline = add(y, 190);
+        let mut last = y;
+        let lines: Vec<String> = payment.lines.iter().flat_map(|line| self.wrap(set, line, WIDTH)).collect();
+        for line in lines {
+            if draw {
+                self.text(set, LEFT, baseline, &line);
+            }
+            last = baseline;
+            baseline = add(baseline, 160);
+        }
+        last
+    }
+
+    /// The seller's logo, as large as fits the box at the top right.
+    fn mark(&mut self) {
+        let Some(drawing) = self.logo else {
+            return;
+        };
+        let Some(canvas) = self.pages.last_mut() else {
+            return;
+        };
+        match drawing {
+            Drawing::Image { width, height, .. } => {
+                let [left, low, wide, high] = fitted(f32::from(*width), f32::from(*height));
+                canvas.save_state().transform([wide, 0.0, 0.0, high, left, low]).x_object(Name(b"L")).restore_state();
+            }
+            Drawing::Paths { view, paths } => place(canvas, *view, paths),
+        }
     }
 
     /// What explains the invoice, word for word, and then the notes; `y` is the lower edge of what is above.
@@ -606,7 +683,7 @@ impl Sheet<'_> {
         if add(baseline, 180) > self.bottom {
             baseline = add(self.again(), 160);
         }
-        self.text(bold(90, ACCENT), LEFT, baseline, content.notes_heading);
+        self.text(bold(90, self.accent), LEFT, baseline, content.notes_heading);
         baseline = add(baseline, 180);
         for note in &content.notes {
             baseline = self.flow(regular(100, INK), note, baseline);
@@ -667,9 +744,63 @@ fn embed(pdf: &mut Pdf, font: Ref, base: Name<'_>, embedded: &Font) -> Result<()
     Ok(())
 }
 
+/// The box of the logo: 96 by 39 points, its right edge on that of the text.
+const LOGO_WIDE: f32 = 960.0;
+const LOGO_HIGH: f32 = 390.0;
+const LOGO_TOP: i32 = 280;
+
+/// Where a drawing of this size goes in the box, right aligned: left, low, width and height on the page.
+#[allow(clippy::float_arithmetic, reason = "a proportion is a fraction")]
+fn fitted(width: f32, height: f32) -> [f32; 4] {
+    let scale = (LOGO_WIDE / width).min(LOGO_HIGH / height);
+    let (wide, high) = (width * scale, height * scale);
+    [at(RIGHT) - wide, at(less(HEIGHT, LOGO_TOP)) - high, wide, high]
+}
+
+/// The filled paths of a logo, moved from their own box to the one on the page.
+#[allow(clippy::float_arithmetic, reason = "the coordinates of a drawing are fractions")]
+fn place(canvas: &mut Canvas, view: [f32; 4], paths: &[logo::Path]) {
+    let [from_x, from_y, width, height] = view;
+    let [left, low, wide, high] = fitted(width, height);
+    let scale = wide / width;
+    // The page counts from below and the drawing from above.
+    let to = |point: [f32; 2]| (left + (point[0] - from_x) * scale, low + high - (point[1] - from_y) * scale);
+    canvas.save_state();
+    for path in paths {
+        let [red, green, blue] = path.colour;
+        canvas.set_fill_rgb(red, green, blue);
+        for step in &path.steps {
+            match *step {
+                Step::Move(p) => {
+                    let (x, y) = to(p);
+                    canvas.move_to(x, y);
+                }
+                Step::Line(p) => {
+                    let (x, y) = to(p);
+                    canvas.line_to(x, y);
+                }
+                Step::Curve(first, second, last) => {
+                    let ((x1, y1), (x2, y2), (x3, y3)) = (to(first), to(second), to(last));
+                    canvas.cubic_to(x1, y1, x2, y2, x3, y3);
+                }
+                Step::Close => {
+                    canvas.close_path();
+                }
+            }
+        }
+        if path.even_odd {
+            canvas.fill_even_odd();
+        } else {
+            canvas.fill_nonzero();
+        }
+    }
+    canvas.restore_state();
+}
+
 /// The pages of this content.
-fn paint(content: &Content) -> Result<Vec<u8>, Fail> {
-    let mut sheet = Sheet::new(content)?;
+fn paint(content: &Content, logo: Option<&Drawing>) -> Result<Vec<u8>, Fail> {
+    let mut sheet = Sheet::new(content, logo)?;
+    sheet.mark();
     sheet.code()?;
     let dated = sheet.heading();
     // A test invoice takes 24 points more for its band.
@@ -678,16 +809,17 @@ fn paint(content: &Content) -> Result<Vec<u8>, Fail> {
     let low = sheet.parties(parties);
     let rule = add(low, 150).max(add(parties, 790));
     // What the totals take below the last row, from their first baseline on.
-    let after = sheet.totals(240, false);
+    let after = sheet.totals(240, false).max(add(sheet.payment(240, false), 40));
     let end = sheet.table(rule, after);
+    let paid = sheet.payment(add(end, 240), true);
     let totals = sheet.totals(add(end, 240), true);
-    sheet.prose(totals);
+    sheet.prose(totals.max(add(paid, 40)));
     sheet.finish()
 }
 
-/// The PDF of an invoice. `qr_url` is that of its record.
-pub(crate) fn render(document: &Document, qr_url: &str, env: Env) -> Result<Vec<u8>, Fail> {
-    paint(&of(document, qr_url, env))
+/// The PDF of an invoice. `qr_url` is that of its record, and `logo` the one that its document names.
+pub(crate) fn render(document: &Document, qr_url: &str, env: Env, logo: Option<&Drawing>) -> Result<Vec<u8>, Fail> {
+    paint(&of(document, qr_url, env), logo)
 }
 
 /// Makes the file hold these bytes: it appears whole or not at all. What it held before, if anything else, is kept in

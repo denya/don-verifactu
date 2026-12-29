@@ -13,11 +13,13 @@ mod input;
 mod issue;
 mod journal;
 mod leave;
+mod logo;
 mod paper;
 mod pdf;
 mod seal;
 mod send;
 mod series;
+mod style;
 #[cfg(test)]
 mod tests;
 
@@ -58,6 +60,8 @@ verifactu <comando>
   issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
                    (contracts/issue.example.json); con --check solo la comprueba y calcula, y da «approved», que una
                    factura real tiene que llevar
+  style            lee {\"logo\",\"accent\",\"iban\",\"email\",\"phone\"} y con ello viste las facturas que se expidan desde ahora
+                   (sustituye lo anterior; {} lo quita todo). Nada de esto entra en el registro VERI*FACTU
   invoices <test|production>         las facturas expedidas con «issue»
   show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
   rehearse         registra una factura ficticia de 1,21 euros en el entorno de pruebas y la remite
@@ -119,6 +123,12 @@ fn locked(home: &Path, env: Env) -> Result<(Journal, Config), Fail> {
         config.forget_stale_yes()?;
     }
     Ok((journal, config))
+}
+
+fn set_style(home: &Path, said: &style::Style) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let chosen = style::set(home, said)?;
+    Ok(json!({ "style": chosen.style, "warnings": chosen.warnings }))
 }
 
 /// The code as one SVG path in units of one module, so that any PDF library can draw it.
@@ -686,6 +696,7 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait")) => {
             issue_invoice(&home, flags.contains(&"--check"), !flags.contains(&"--no-send"), flags.contains(&"--wait"))
         }
+        ["style"] => set_style(&home, &read_input()?),
         ["invoices", name] => invoices(&home, env(name)?),
         ["show", name, number] => show(&home, env(name)?, number),
         ["rehearse"] => rehearse(&home),
