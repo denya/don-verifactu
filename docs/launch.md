@@ -1,52 +1,68 @@
 # Launch drafts
 
-Working title in the [README](../README.md). For the artwork, edit `NAME` in [render.py](../assets/render.py) and run `python3 assets/render.py` with librsvg, Inter and Menlo installed. Use [social-preview](../assets/social-preview.png) for GitHub, [og](../assets/og.png) for link cards and [square](../assets/square.png) for feeds. The QR icon carries no data.
+Nothing here is published. The name is a working title: see the [README](../README.md). For the artwork, edit `NAME` in [render.py](../assets/render.py) and run `python3 assets/render.py` with librsvg, Inter and Menlo installed. Use [social-preview](../assets/social-preview.png) for GitHub, [og](../assets/og.png) for link cards and [square](../assets/square.png) for feeds. The QR icon carries no data.
 
 ## GitHub description
 
-Local Rust CLI for Spain’s VERI*FACTU. AI agents and accounting software pass invoice JSON and get a linked XML record and QR code. For testing only.
+Verifactu (VERI*FACTU) for AI agents and accounting software: a local Rust CLI. Invoice JSON in, chained record and QR code out. Test only: nothing sent to the AEAT yet.
+
+The plain word `Verifactu` must stay in the description. The repository is found by it even if the name changes.
 
 ## Topics
 
-`verifactu` `aeat` `rust` `cli` `ai-agents` `local-first` `facturacion` `autonomos` `spain` `invoicing` `accounting` `json` `xml` `qr-code`
+`verifactu` `veri-factu` `aeat` `spain` `facturacion` `autonomos` `invoicing` `rust` `cli` `ai-agents` `llm` `local-first` `qr-code` `kani`
+
+Add `agent-skills` when the agent skill is merged.
 
 ## Search and listings
 
-- Lead with `verifactu cli`, `verifactu rust` and `verifactu ai agent`. The 29 Dec 2026 GitHub snapshot found 7 CLI and 6 Rust results among 438 for `verifactu`. These are repository counts. Search volume is unknown.
-- Use `VERI*FACTU` in the heading. Keep `verifactu` for the command. Searches for `veri*factu` and `VeriFactu` point to the same README.
-- For Spanish searches like `AEAT`, `factura electrónica` and `autónomo`, explain who generates the invoice and who prepares the record. Link to the [sample input](../contracts/seal.example.json) and [limits](../CONFORMITY.md).
-- Later, consider [Awesome Rust](https://github.com/rust-unofficial/awesome-rust) and [Awesome CLI Apps](https://github.com/agarrharr/awesome-cli-apps) after a usable release. Check inclusion criteria first.
+- Lead with `verifactu cli`, `verifactu rust` and `verifactu ai agent`. On 29 December 2026 GitHub listed 439 repositories for `verifactu`: 7 with `cli` and 6 in Rust. These are repository counts. Search volume is unknown.
+- The crate name `verifactu` on crates.io belongs to another project, [curriedsoftware/verifactu](https://github.com/curriedsoftware/verifactu), a Rust library for the same system. Publishing this program as a crate needs a different name.
+- Use `VERI*FACTU` in the heading. Keep `verifactu` for the command.
+- Do not call this *factura electrónica*. That is a different obligation (Facturae, Ley Crea y Crece). For Spanish searches like `AEAT` and `autónomo`, say who numbers the invoice and who prepares the record. Link to the [sample input](../contracts/seal.example.json) and the [requirements and gaps](../CONFORMITY.md).
+- After a usable release, consider [Awesome Rust](https://github.com/rust-unofficial/awesome-rust) and [Awesome CLI Apps](https://github.com/agarrharr/awesome-cli-apps). Check their inclusion criteria first.
 
 ## Alternative README openings
 
-**Agent first** — Give your AI agent a local command for Spain’s VERI*FACTU. Pass invoice data as JSON to `verifactu seal` and get back a linked XML record and QR data. For testing only.
+**Agent first** — A local command for your AI agent and Spain’s VERI*FACTU. The agent passes invoice data as JSON to `verifactu seal` and gets back a chained XML record and the QR code. For testing only.
 
-**Integration first** — Your billing software already numbers and prints invoices. The `verifactu` Rust CLI prepares the VERI*FACTU record and QR code on the same machine. Production is still locked.
+**Integration first** — Your billing software already numbers and prints invoices. The `verifactu` Rust CLI prepares the VERI*FACTU record and the QR code on the same machine. The real service stays locked.
 
 ## X · English draft
 
-I wanted my AI agent to handle VERI*FACTU without filling in a form. So I wrote a local Rust CLI. Invoice JSON goes in, a linked XML record and QR code come back.
+I did not want my AI agent to fill in a web form for every Spanish invoice. So I built a local Rust CLI for VERI*FACTU. Invoice JSON goes in. A chained XML record and the QR code come back.
 
-Test only. Nothing sent to the AEAT yet.
+Test only. Nothing has been sent to the AEAT yet.
 
 https://github.com/denya/verifactu
 
 ## LinkedIn · Borrador en español
 
-Si tu programa ya numera las facturas y genera el PDF, ¿qué le falta para preparar un registro VERI*FACTU?
+He escrito una herramienta en Rust para VERI*FACTU que se ejecuta en tu equipo. Está pensada para agentes de IA y programas de facturación.
 
-He escrito una herramienta en Rust que se ejecuta en tu equipo. Tu programa o tu agente de IA le pasa los datos en JSON. La herramienta guarda el registro, lo enlaza con el anterior y devuelve el XML y el QR para el PDF.
+Tu programa le pasa los datos de la factura en JSON. La herramienta guarda el registro, lo encadena con el anterior y devuelve el XML y el QR para la factura.
 
-El envío va por separado. Aún no he enviado ningún registro a la AEAT, ni siquiera en pruebas. La declaración responsable sigue en borrador.
+Es solo para pruebas. Aún no he enviado ningún registro a la AEAT, ni siquiera a su entorno de pruebas, y la declaración responsable sigue en borrador.
 
+El código es abierto:
 https://github.com/denya/verifactu
 
 ## Telegram · Черновик на русском
 
-А зачем моему агенту открывать браузер и заполнять форму, если у него уже есть все данные фактуры?
+Сделал утилиту для испанской системы VERI*FACTU, с которой работает ИИ-агент, а не человек. По правилам VERI*FACTU программа записывает каждую фактуру в цепочку и печатает на ней QR-код налоговой (AEAT).
 
-Сделал для него маленькую утилиту на Rust для испанского VERI*FACTU. Агент передаёт JSON, в ответ получает XML и QR-код для фактуры. Утилита сохраняет запись на компьютере и связывает её с предыдущей.
+Агент передаёт данные фактуры в JSON. Утилита сохраняет запись на компьютере, связывает её с предыдущей и возвращает XML и QR-код. Браузер и формы не нужны.
 
-Пока только для тестов. В AEAT ещё ничего не отправлял, даже на тестовый сервер. Отдельные свойства кода уже проверяем в Kani, с Lean ещё работаем.
+Пока только для тестов: в AEAT я ещё ничего не отправлял, даже на тестовый сервер. Суммы, НДС 21% и даты проверяет Kani, инструмент формальной проверки кода на Rust. Соответствие закону он не доказывает.
 
+Код открыт:
 https://github.com/denya/verifactu
+
+## After `verifactu issue` is merged
+
+Not checked against that code: the branch had no commits when this was written. Check each claim before use.
+
+- Image headline: `Invoice JSON in` / `PDF with QR out`. Terminal line: `$ verifactu issue`.
+- GitHub description: Verifactu (VERI*FACTU) for AI agents: a local Rust CLI. Short JSON in, numbered invoice PDF with the QR code out. Test only: nothing sent to the AEAT yet.
+- README first sentence: `verifactu` is a local Rust CLI for AI agents. It turns short invoice JSON into a numbered invoice PDF with the VERI\*FACTU QR code, and keeps the chained record.
+- Posts: replace “a chained XML record and the QR code come back” with “a numbered invoice PDF with the QR code comes back”. Keep the test-only line until the AEAT’s test service has accepted a record.
