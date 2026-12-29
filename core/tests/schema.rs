@@ -159,3 +159,14 @@ fn countries_are_those_of_the_schema() {
     }
     assert!(Country::new("").is_err() && Country::new("DE ES").is_err());
 }
+
+#[test]
+fn amounts_scale_to_the_nearest_cent_halves_away_from_zero() {
+    let scaled = |cents: i64, n: u32, d: u32| verifactu_core::Cents::new(cents).unwrap().scaled(n, d).unwrap().get();
+    // 21 % of 0.50 is 10.5 cents; 4 % of 58.97 is 235.88 cents.
+    assert_eq!([scaled(50, 2100, 10_000), scaled(-50, 2100, 10_000)], [11, -11]);
+    assert_eq!([scaled(5_897, 400, 10_000), scaled(2, 1, 4), scaled(-2, 1, 4), scaled(1, 1, 3)], [236, 1, -1, 0]);
+    // A quantity of 2.5 units at 0.01 and a whole one.
+    assert_eq!([scaled(1, 2_500, 1_000), scaled(1_999, 3_000, 1_000)], [3, 5_997]);
+    assert!(verifactu_core::Cents::new(verifactu_core::Cents::MAX).unwrap().scaled(2, 1).is_err());
+}

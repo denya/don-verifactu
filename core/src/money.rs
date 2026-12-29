@@ -24,6 +24,17 @@ impl Cents {
         self.0
     }
 
+    /// This amount times `numerator / denominator`, rounded to the nearest cent, halves away from zero, so that an amount and
+    /// its opposite round to opposite results.
+    pub fn scaled(self, numerator: u32, denominator: u32) -> Result<Self, Invalid> {
+        let bad = || Invalid::new("amount", "fuera de rango");
+        let product = i128::from(self.0).checked_mul(i128::from(numerator)).ok_or_else(bad)?;
+        let denominator = i128::from(denominator);
+        let half = product.signum().checked_mul(denominator / 2).ok_or_else(bad)?;
+        let rounded = product.checked_add(half).and_then(|n| n.checked_div(denominator)).ok_or_else(bad)?;
+        Self::new(i64::try_from(rounded).map_err(|_| bad())?)
+    }
+
     /// Exact sum, or an error when it leaves the range of the schema.
     pub fn sum(items: impl IntoIterator<Item = Self>) -> Result<Self, Invalid> {
         items.into_iter().try_fold(Self(0), |a, b| Self::new(a.0.saturating_add(b.0)))
