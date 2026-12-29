@@ -5,6 +5,7 @@ mod answer;
 mod cert;
 mod config;
 mod consent;
+mod content;
 mod declaration;
 mod fail;
 mod input;

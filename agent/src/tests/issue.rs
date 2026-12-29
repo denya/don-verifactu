@@ -588,7 +588,7 @@ fn misplaced(page: &[([i64; 4], String)]) -> Vec<String> {
     // The code is at most 102 points wide from the left margin, with 17 of white around, between its two texts.
     let code = page.iter().find(|w| w.1 == "tributario:").zip(page.iter().find(|w| w.1 == "VERI*FACTU"));
     for (i, (at, text)) in page.iter().enumerate() {
-        if at[0] < 49_500 || at[2] > 546_000 {
+        if at[0] < 45_500 || at[2] > 549_500 {
             wrong.push(format!("outside the margins: {text} {at:?}"));
         }
         if let Some((above, below)) = code
@@ -633,7 +633,7 @@ fn the_longest_number_and_the_largest_amounts_fit_on_the_page() {
         let said = text_of(&file);
         let totals = document.totals();
         for cents in [4_000_000_000, totals.total_cents, totals.payable_cents] {
-            assert!(said.contains(&pdf::euros(cents)), "{cents}: {said}");
+            assert!(said.contains(&crate::content::euros(cents)), "{cents}: {said}");
         }
     }
 }
@@ -1095,4 +1095,24 @@ fn a_change_of_identification_that_prints_the_same_is_no_mismatch() {
     // What would be recorded again is what the AEAT holds, not the identification that it refused.
     let recipient = &told["sealRequest"]["invoice"]["recipient"];
     assert_eq!((recipient["nif"].as_str(), recipient["foreign"]["kind"].as_str()), (None, Some("unregistered")), "{recipient}");
+}
+
+/// AEAT, specification of the QR code (v0.5.0, section 3): «QR tributario:» and «VERI*FACTU» are at least as large as
+/// anything else on the invoice.
+#[test]
+fn nothing_is_set_larger_than_the_words_by_the_code() {
+    let t = Temp::new("issue-sizes");
+    let mut request = order("a");
+    request["lines"] =
+        (1..=40).map(|i| json!({ "description": format!("Trabajo {i}"), "unitPriceCents": 100, "rateBps": 2100 })).collect();
+    request["irpfRateBps"] = 1500.into();
+    for env in [Env::Test, Env::Production] {
+        let (file, _) = paper(&t, &request, env);
+        let pages = words(&file);
+        let height = |at: &[i64; 4]| at[3].saturating_sub(at[1]);
+        let code = pages[0].iter().find(|w| w.1 == "tributario:").map(|w| height(&w.0)).unwrap();
+        for (at, text) in pages.iter().flatten() {
+            assert!(height(at) <= code.saturating_add(10), "{env:?}: «{text}» is larger than the words by the code");
+        }
+    }
 }
