@@ -199,3 +199,75 @@ fn a_line_states_a_rate_only_where_the_aeat_takes_one() {
     assert!(reversed.contains("<sf:TipoImpositivo>0.00</sf:TipoImpositivo>"), "{reversed}");
     assert!(reversed.contains("<sf:CuotaRepercutida>0.00</sf:CuotaRepercutida>"), "{reversed}");
 }
+
+/// Errors 1254 and 1255: which code a number of Northern Ireland begins with depends on the date of the operation.
+#[test]
+fn a_uk_vat_number_goes_by_the_date_of_the_operation() {
+    let admitted = |number: &str, operation: Option<&str>| {
+        let (country, id) = (Country::new("GB").unwrap(), Text::new("id", number).unwrap());
+        let party = Party { name: Text::new("n", "Ltd").unwrap(), id: PartyId::Foreign { country, kind: IdKind::Vat, id } };
+        let mut p = parts(Kind::Complete, party, vec![vat21()]);
+        p.operation_date = operation.map(|d| Date::parse("d", d).unwrap());
+        Alta::new(p).is_ok()
+    };
+    for (operation, gb, xi) in
+        [("2020-12-31", true, false), ("2021-01-01", true, true), ("2021-01-31", true, true), ("2021-02-01", false, true)]
+    {
+        assert_eq!(admitted("GB123456789", Some(operation)), gb, "GB on {operation}");
+        assert_eq!(admitted("XI123456789", Some(operation)), xi, "XI on {operation}");
+    }
+    // With no date of operation, the date of issue counts.
+    assert!(!admitted("GB123456789", None) && admitted("XI123456789", None));
+    // The old numbers have the same lengths.
+    assert!(admitted("GBGD001", Some("2020-06-01")) && !admitted("GB123456", Some("2020-06-01")));
+}
+
+/// The codes whose condition names a second field: that field is changed here, the rest stays.
+#[test]
+fn what_one_field_allows_depends_on_another() {
+    let good = |kind: Kind, recipient: Option<Party>, line: Line| Alta::new(parts(kind, recipient, vec![line])).is_ok();
+    let exempt = |regime, e| line(regime, Tax::Exempt(e));
+    let of = |code| corrective(code, Rectified::ByDifference);
+    let at_home = || {
+        let (country, id) = (Country::new("ES").unwrap(), Text::new("id", "89890002E").unwrap());
+        Party { name: Text::new("n", "SIN CENSO").unwrap(), id: PartyId::Foreign { country, kind: IdKind::Unregistered, id } }
+    };
+    // 1191 and 1192: the kind of correction limits how the customer is identified.
+    for (code, vat, passport) in [(RectifyCode::R1, true, true), (RectifyCode::R2, true, false), (RectifyCode::R3, false, false)]
+    {
+        assert_eq!(good(of(code), Some(abroad(IdKind::Vat)), vat21()), vat, "{code:?} VAT");
+        assert_eq!(good(of(code), Some(abroad(IdKind::Passport)), vat21()), passport, "{code:?} passport");
+        assert!(good(of(code), Some(local()), vat21()) && good(of(code), Some(at_home()), vat21()), "{code:?}");
+    }
+    // 1156: no VAT identification, nor any other, on a simplified invoice.
+    assert!(!good(Kind::Simplified, Some(abroad(IdKind::Vat)), vat21()));
+    assert!(!good(of(RectifyCode::R5), Some(abroad(IdKind::Vat)), vat21()));
+    // 1197: reverse charge by the type of invoice.
+    let reverse = || line(Regime::General, Tax::Reverse);
+    assert!(good(Kind::Complete, Some(local()), reverse()) && good(of(RectifyCode::R1), Some(local()), reverse()));
+    assert!(!good(Kind::Simplified, None, reverse()) && !good(of(RectifyCode::R5), None, reverse()));
+    // 1199 and 1286: the exemption by the regime.
+    for e in [Exemption::Art21, Exemption::Art22] {
+        assert!(!good(Kind::Complete, Some(local()), exempt(Regime::General, e)));
+        assert!(good(Kind::Complete, Some(local()), exempt(Regime::Export, e)));
+    }
+    assert!(!good(Kind::Complete, Some(local()), line(Regime::Export, Tax::NotSubject(NoSubject::Law))));
+    assert!(!good(Kind::Complete, Some(local()), line(Regime::Export, vat21().tax)));
+    // 1289: E5 by the identification of the customer.
+    assert!(good(Kind::Complete, Some(abroad(IdKind::Vat)), exempt(Regime::General, Exemption::Art25)));
+    assert!(!good(Kind::Complete, Some(local()), exempt(Regime::General, Exemption::Art25)));
+    // 1142: the tax is checked against the rate, except where the kind of correction puts it aside.
+    let wrong = || line(Regime::General, Tax::Charged { rate: Rate::General, tax: cents(9000) });
+    for (code, admitted) in [(RectifyCode::R1, false), (RectifyCode::R2, true), (RectifyCode::R3, true)] {
+        let substitution = corrective(code, Rectified::BySubstitution { base: cents(10_000), tax: cents(2100) });
+        assert_eq!(good(substitution, Some(local()), wrong()), admitted, "{code:?}");
+    }
+    assert!(good(of(RectifyCode::R1), Some(local()), wrong()), "by difference");
+    // 1150: the ceiling is that of F2 alone.
+    let big = || Line { regime: Regime::General, base: cents(400_000), tax: Tax::NotSubject(NoSubject::Law) };
+    assert!(!good(Kind::Simplified, None, big()));
+    assert!(good(Kind::Complete, Some(local()), big()) && good(of(RectifyCode::R5), None, big()));
+    // 1138: from 100 million the record needs a field that this program does not write.
+    let huge = Line { regime: Regime::General, base: cents(10_000_000_000), tax: Tax::NotSubject(NoSubject::Law) };
+    assert!(!good(Kind::Complete, Some(local()), huge));
+}
