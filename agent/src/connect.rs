@@ -279,14 +279,14 @@ fn warnings(client: Client, program: &Path) -> Vec<String> {
 /// Keeps the file as it is under a new name, then replaces it whole. A link stays a link: what it points to is written.
 fn replace(file: &Path, old: Option<&str>, new: &str) -> Result<Option<PathBuf>, Fail> {
     let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     let beside = |suffix: String| {
         let mut name = file.clone().into_os_string();
         name.push(suffix);
         PathBuf::from(name)
     };
     let mode = fs::metadata(&file).map(|m| m.permissions()).ok();
-    let backup = old.map(|_| beside(format!(".before-verifactu-{now}-{}", std::process::id())));
+    let backup = old.map(|_| beside(format!(".before-verifactu-{seconds}-{}", std::process::id())));
     if let Some(backup) = &backup {
         fs::copy(&file, backup)?;
     }

@@ -70,11 +70,13 @@ pub(crate) fn find(program: &str) -> Option<PathBuf> {
 }
 
 /// Bytes written as hexadecimal digits: how a secret or a path travels through a tool that only takes text.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().flat_map(|b| [b >> 4, b & 15]).filter_map(|n| char::from_digit(n.into(), 16)).collect()
 }
 
-/// The reverse of [`to_hex`], for text.
+/// Text from its hexadecimal digits, as the macOS Keychain item and the Windows windows give it.
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn from_hex(text: &str) -> Option<String> {
     let bytes: Option<Vec<u8>> = text
         .trim()

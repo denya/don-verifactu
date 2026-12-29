@@ -114,7 +114,7 @@ mod native {
     }
 }
 
-/// Windows Forms through PowerShell, which is part of Windows. Each script is one line without double quotes, and the text to
+/// Windows Forms through `PowerShell`, which is part of Windows. Each script is one line without double quotes, and the text to
 /// show travels in the environment, never as part of the script.
 #[cfg(windows)]
 mod native {
@@ -142,9 +142,10 @@ mod native {
                             '=' + [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($t.Text)).Replace('-', '') }";
 
     fn run(body: &str, text: &str) -> Result<String, Fail> {
-        let shell = std::env::var_os("SystemRoot")
-            .map(|root| Path::new(&root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
-            .unwrap_or_else(|| "powershell.exe".into());
+        let shell = std::env::var_os("SystemRoot").map_or_else(
+            || "powershell.exe".into(),
+            |root| Path::new(&root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        );
         let out = Command::new(shell)
             .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &format!("{FORMS}{body}")])
             .env("VERIFACTU_TEXT", text)
