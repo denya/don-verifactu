@@ -13,7 +13,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
-      - run: cargo install --locked cargo-deny && cargo deny check
+      - run: cargo +stable install --locked cargo-deny --version 0.22.3 && cargo deny check
   proofs:
     runs-on: ubuntu-latest
     steps:
