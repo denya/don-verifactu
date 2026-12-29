@@ -1,383 +1,275 @@
 import Verifactu.Hash
 
 /-!
-# Hash chain integrity for VERI*FACTU billing records
+# The chain of records
 
-Legal and technical sources:
-- RD 1007/2023, art. 16 (encadenamiento / inalterabilidad de los registros de facturación).
-- Orden HAC/1177/2024, art. 6.a (huella), art. 7.a (PrimerRegistro), art. 7.b (RegistroAnterior),
-  art. 13 (generación de la huella).
+Sources:
+- Orden HAC/1177/2024, art. 7.a (the first record says that it is the first), 7.b (every other one carries the issuer,
+  the number, the date and the first 64 characters of the digest of the record before), art. 13 (the digest).
+- AEAT, «Especificaciones técnicas para generación de la huella», v0.1.2: which fields are hashed.
 
-SHA-256 is NEVER axiomatised. Every theorem takes an arbitrary hash function `H : String → String`
-and states collision resistance (`CollisionFree H`) and non-empty digests (`NonEmptyDigest H`)
-as explicit hypotheses — or proves the disjunction `¬ ValidChain H ... ∨ HasCollision H`.
+`H` is any function on texts. Nothing is assumed of it except, where it says so, that a digest is never the empty text
+(SHA-256 gives 64 digits). SHA-256 does have collisions, as any function from all texts to 256 bits; so no theorem here
+says «there is no collision» or «there is one somewhere». They say where to find one: among the texts of the two chains
+that are compared.
 -/
 
 namespace Verifactu.Chain
 
 open Verifactu.Hash
 
-/-- A billing record's hashed body: either a registration (`RegistroAlta`) or a cancellation
-    (`RegistroAnulacion`). Source: Orden HAC/1177/2024, arts. 10 and 11. -/
-inductive RecordBody where
-  | alta (fields : AltaFields)
-  | cancel (fields : CancelFields)
+/-- How the next record names one: its invoice and its digest (art. 7.b). -/
+structure Named where
+  issuer : String
+  number : String
+  date   : String
+  digest : String
 deriving DecidableEq, Repr
 
-/-- Canonical string hashed for a record body. -/
-def canonical : RecordBody → String
-  | .alta f => altaCanonical f
-  | .cancel f => cancelCanonical f
-
-/-- The previous-record digest (`RegistroAnterior/Huella`, or `""` for `PrimerRegistro`).
-    Source: Orden HAC/1177/2024, arts. 7.a and 7.b. -/
-def prevHash : RecordBody → String
-  | .alta f => f.previous
-  | .cancel f => f.previous
-
-/-- Validity of all hashed fields of a record body. -/
-def ValidBody : RecordBody → Prop
-  | .alta f => ValidAlta f
-  | .cancel f => ValidCancel f
-
-/-- Unambiguity lifted to `RecordBody`: two valid record bodies with the same canonical string
-    are identical (and in particular have the same kind, Alta vs Cancel). -/
-theorem canonical_injective {a b : RecordBody}
-    (ha : ValidBody a) (hb : ValidBody b)
-    (heq : canonical a = canonical b) : a = b := by
-  cases a with
-  | alta fa =>
-    cases b with
-    | alta fb => exact congrArg RecordBody.alta (alta_canonical_injective ha hb heq)
-    | cancel fb => exact absurd heq (alta_cancel_canonical_disjoint fa fb)
-  | cancel fa =>
-    cases b with
-    | alta fb => exact absurd heq.symm (alta_cancel_canonical_disjoint fb fa)
-    | cancel fb => exact congrArg RecordBody.cancel (cancel_canonical_injective ha hb heq)
-
-/-- A sealed record in a chain: its hashed body together with its stored digest (`Huella`). -/
-structure ChainRecord where
-  body       : RecordBody
-  storedHash : String
+/-- What the hashed text takes from a record, apart from the link and the time. -/
+inductive Kind where
+  | alta (kind tax total : String)
+  | cancel
 deriving DecidableEq, Repr
 
-/-- Explicit hypothesis: `H` has no distinct inputs with the same digest.
-    Never assumed as a Lean axiom. -/
-def CollisionFree (H : String → String) : Prop :=
-  ∀ s₁ s₂, H s₁ = H s₂ → s₁ = s₂
+/-- A record as its XML says it. `rest` is everything that the AEAT leaves out of the hash: the description, the
+    recipient, the lines, the system. -/
+structure Rec where
+  issuer : String
+  number : String
+  date   : String
+  kind   : Kind
+  time   : String
+  /-- `none`: `PrimerRegistro`. `some`: `RegistroAnterior`. -/
+  link   : Option Named
+  digest : String
+  rest   : String
+deriving DecidableEq, Repr
 
-/-- Explicit disjunction counterpart: there exist two distinct strings with the same digest. -/
-def HasCollision (H : String → String) : Prop :=
-  ∃ s₁ s₂, s₁ ≠ s₂ ∧ H s₁ = H s₂
+/-- The digest of the record before, as the hashed text carries it: empty in the first record. -/
+def previous (r : Rec) : String :=
+  match r.link with
+  | none => ""
+  | some n => n.digest
 
-/-- Explicit hypothesis: `H` never produces the empty string (true of SHA-256, whose hex digest
-    always has 64 characters). Never assumed as a Lean axiom. -/
-def NonEmptyDigest (H : String → String) : Prop :=
-  ∀ s, H s ≠ ""
+/-- The hashed text of a record. -/
+def text (r : Rec) : String :=
+  match r.kind with
+  | .alta kind tax total =>
+      altaCanonical { issuer := r.issuer, number := r.number, date := r.date, kind, tax, total,
+                      previous := previous r, generatedAt := r.time }
+  | .cancel =>
+      cancelCanonical { issuer := r.issuer, number := r.number, date := r.date,
+                        previous := previous r, generatedAt := r.time }
 
-/-- All records in a chain have canonical-safe hashed fields. -/
-def AllValid (records : List ChainRecord) : Prop :=
-  ∀ r ∈ records, ValidBody r.body
+/-- No hashed field has a separator or a blank at its ends. The types of the program see to it (`SeriesNumber`, `Nif`…). -/
+def Clean (r : Rec) : Prop :=
+  match r.kind with
+  | .alta kind tax total =>
+      ValidAlta { issuer := r.issuer, number := r.number, date := r.date, kind, tax, total,
+                  previous := previous r, generatedAt := r.time }
+  | .cancel =>
+      ValidCancel { issuer := r.issuer, number := r.number, date := r.date,
+                    previous := previous r, generatedAt := r.time }
 
-/-- Chain verification predicate (Orden HAC/1177/2024, arts. 6.a, 7.a, 7.b, 13):
-    starting from expected previous hash `prev`, each record's `prevHash` equals `prev`,
-    its `storedHash` equals `H (canonical r.body)`, and the next record links to `r.storedHash`. -/
-def ValidChainFrom (H : String → String) : String → List ChainRecord → Prop
-  | _, [] => True
-  | prev, r :: rs =>
-      prevHash r.body = prev ∧
-      r.storedHash = H (canonical r.body) ∧
-      ValidChainFrom H r.storedHash rs
+def named (r : Rec) : Named :=
+  { issuer := r.issuer, number := r.number, date := r.date, digest := r.digest }
 
-/-- A complete chain starts with an empty previous digest (`PrimerRegistro = S`). -/
-def ValidChain (H : String → String) (records : List ChainRecord) : Prop :=
-  ValidChainFrom H "" records
+/-- The places of the records that do not fit, as `verifactu verify` tells them. -/
+def problemsFrom (H : String → String) : Nat → Option Named → List Rec → List Nat
+  | _, _, [] => []
+  | i, before, r :: rs =>
+      (if r.digest = H (text r) ∧ r.link = before then [] else [i]) ++ problemsFrom H (i + 1) (some (named r)) rs
 
-/-- Executable verifier corresponding to `ValidChainFrom`. -/
-def verifyChainFrom (H : String → String) : String → List ChainRecord → Bool
-  | _, [] => true
-  | prev, r :: rs =>
-      (prevHash r.body == prev) &&
-      (r.storedHash == H (canonical r.body)) &&
-      verifyChainFrom H r.storedHash rs
+def problems (H : String → String) (c : List Rec) : List Nat := problemsFrom H 0 none c
 
-/-- Executable chain verifier corresponding to `ValidChain`. -/
-def verifyChain (H : String → String) (records : List ChainRecord) : Bool :=
-  verifyChainFrom H "" records
+/-- Arts. 7.a, 7.b and 13 for a whole chain, written from its newest record to its first one. -/
+def Linked (H : String → String) : List Rec → Prop
+  | [] => True
+  | r :: before => r.digest = H (text r) ∧ r.link = before.head?.map named ∧ Linked H before
 
-/-- Soundness and completeness of the executable verifier `verifyChainFrom`. -/
-theorem verifyChainFrom_iff (H : String → String) (prev : String) (records : List ChainRecord) :
-    verifyChainFrom H prev records = true ↔ ValidChainFrom H prev records := by
-  induction records generalizing prev with
-  | nil => simp [verifyChainFrom, ValidChainFrom]
+/-- A chain is good when each digest is that of its text and each record names the one before it. -/
+def Good (H : String → String) (c : List Rec) : Prop := Linked H c.reverse
+
+/-- The verifier says that nothing is wrong exactly when the chain is good. -/
+theorem problems_none_iff (H : String → String) (c : List Rec) : problems H c = [] ↔ Good H c := by
+  suffices h : ∀ (rs before : List Rec) (i : Nat), Linked H before →
+      (problemsFrom H i (before.head?.map named) rs = [] ↔ Linked H (rs.reverse ++ before)) by
+    simpa [problems, Good] using h c [] 0 trivial
+  intro rs
+  induction rs with
+  | nil => intro before i hb; simp [problemsFrom, hb]
   | cons r rs ih =>
-    simp [verifyChainFrom, ValidChainFrom, ih, and_assoc]
+    intro before i hb
+    simp only [problemsFrom, List.append_eq_nil_iff, List.reverse_cons, List.append_assoc, List.singleton_append]
+    constructor
+    · rintro ⟨h1, h2⟩
+      have hr : r.digest = H (text r) ∧ r.link = before.head?.map named := by
+        by_cases h : r.digest = H (text r) ∧ r.link = before.head?.map named
+        · exact h
+        · simp [h] at h1
+      exact (ih (r :: before) (i + 1) ⟨hr.1, hr.2, hb⟩).mp h2
+    · intro h
+      have hall : ∀ a : List Rec, Linked H (a ++ r :: before) → Linked H (r :: before) := by
+        intro a
+        induction a with
+        | nil => exact id
+        | cons x a iha => exact fun h => iha h.2.2
+      have hr := hall _ h
+      exact ⟨by simp [hr.1, hr.2.1], (ih (r :: before) (i + 1) hr).mpr h⟩
 
-/-- Soundness and completeness of `verifyChain`. -/
-theorem verifyChain_iff (H : String → String) (records : List ChainRecord) :
-    verifyChain H records = true ↔ ValidChain H records :=
-  verifyChainFrom_iff H "" records
+/-- What the digest protects of a record. -/
+def hashed (r : Rec) : Rec := { r with rest := "" }
 
-/-- Decomposing `ValidChainFrom` across `++ [last]`. -/
-theorem validChainFrom_append_singleton {H : String → String} {prev : String}
-    {xs : List ChainRecord} {last : ChainRecord} :
-    ValidChainFrom H prev (xs ++ [last]) ↔
-      ValidChainFrom H prev xs ∧
-      prevHash last.body = (match xs.getLast? with | none => prev | some p => p.storedHash) ∧
-      last.storedHash = H (canonical last.body) := by
-  induction xs generalizing prev with
+/-- Two different texts with one digest, one from each chain: what a forger would need to have found. -/
+def CollisionBetween (H : String → String) (c d : List Rec) : Prop :=
+  ∃ r ∈ c, ∃ s ∈ d, text r ≠ text s ∧ H (text r) = H (text s)
+
+/-- Two clean records with one hashed text agree in every hashed field. -/
+theorem same_text {r s : Rec} (hr : Clean r) (hs : Clean s) (h : text r = text s) :
+    r.issuer = s.issuer ∧ r.number = s.number ∧ r.date = s.date ∧ r.kind = s.kind ∧ r.time = s.time ∧
+      previous r = previous s := by
+  unfold Clean at hr hs
+  unfold text at h
+  split at h <;> split at h
+  · rename_i k t o hk _ k' t' o' hk'
+    rw [hk] at hr; rw [hk'] at hs
+    have e := alta_canonical_injective hr hs h
+    simp only [AltaFields.mk.injEq] at e
+    simp_all
+  · exact absurd h (alta_cancel_canonical_disjoint _ _)
+  · exact absurd h.symm (alta_cancel_canonical_disjoint _ _)
+  · rename_i hk _ hk'
+    rw [hk] at hr; rw [hk'] at hs
+    have e := cancel_canonical_injective hr hs h
+    simp only [CancelFields.mk.injEq] at e
+    simp_all
+
+private theorem linked_same_tip {H : String → String} (hne : ∀ t, H t ≠ "") :
+    ∀ (c d : List Rec), Linked H c → Linked H d → (∀ r ∈ c, Clean r) → (∀ s ∈ d, Clean s) →
+      c.head?.map (·.digest) = d.head?.map (·.digest) →
+      c.map hashed = d.map hashed ∨ CollisionBetween H c d := by
+  intro c
+  induction c with
   | nil =>
-    simp [ValidChainFrom]
-  | cons x xs ih =>
-    cases xs with
+    intro d _ _ _ _ ht
+    cases d with
+    | nil => exact Or.inl rfl
+    | cons => simp at ht
+  | cons r c ih =>
+    intro d hc hd hcc hcd ht
+    cases d with
+    | nil => simp at ht
+    | cons s d =>
+      obtain ⟨hr, hrl, hc⟩ := hc
+      obtain ⟨hs, hsl, hd⟩ := hd
+      have hdig : r.digest = s.digest := by simpa using ht
+      by_cases htext : text r = text s
+      · have e := same_text (hcc r (by simp)) (hcd s (by simp)) htext
+        have hprev : c.head?.map (·.digest) = d.head?.map (·.digest) := by
+          have hp := e.2.2.2.2.2
+          unfold previous at hp
+          rw [hrl, hsl] at hp
+          cases c with
+          | nil =>
+            cases d with
+            | nil => rfl
+            | cons y d => simp [named] at hp; exact absurd (hd.1.symm.trans hp) (hne _)
+          | cons x c =>
+            cases d with
+            | nil => simp [named] at hp; exact absurd (hc.1.symm.trans hp) (hne _)
+            | cons y d => simpa [named] using hp
+        rcases ih d hc hd (fun r h => hcc r (by simp [h])) (fun s h => hcd s (by simp [h])) hprev with h | h
+        · left
+          have hl : r.link = s.link := by
+            rw [hrl, hsl]
+            cases c <;> cases d <;> simp_all [hashed, named]
+          obtain ⟨h1, h2, h3, h4, h5, _⟩ := e
+          simp only [List.map_cons, List.cons.injEq, h, and_true]
+          simp [hashed, h1, h2, h3, h4, h5, hl, hdig]
+        · obtain ⟨x, hx, y, hy, hh⟩ := h
+          exact Or.inr ⟨x, by simp [hx], y, by simp [hy], hh⟩
+      · exact Or.inr ⟨r, by simp, s, by simp, htext, by rw [← hr, ← hs, hdig]⟩
+
+/-- **Same tip.** Two good chains whose last records have the same digest are the same chain in every hashed field,
+    record by record and in length; or else the two chains themselves hold two different texts with one digest.
+
+    So whoever keeps the last digest (the AEAT does, of every record that it holds) and later gets another chain that
+    verifies and ends in it, has in hand either the same records or a collision. The condition on the tip is essential:
+    see `a_rewritten_tail_verifies`. -/
+theorem same_tip_same_chain_or_collision {H : String → String} (hne : ∀ t, H t ≠ "") {c d : List Rec}
+    (hc : Good H c) (hd : Good H d) (cleanC : ∀ r ∈ c, Clean r) (cleanD : ∀ r ∈ d, Clean r)
+    (tip : c.getLast?.map (·.digest) = d.getLast?.map (·.digest)) :
+    c.map hashed = d.map hashed ∨ CollisionBetween H c d := by
+  have h := linked_same_tip hne c.reverse d.reverse hc hd (by simpa using cleanC) (by simpa using cleanD)
+    (by simpa [List.head?_reverse] using tip)
+  rcases h with h | ⟨r, hr, s, hs, h⟩
+  · left
+    have := congrArg List.reverse h
+    simpa [List.map_reverse] using this
+  · exact Or.inr ⟨r, by simpa using hr, s, by simpa using hs, h⟩
+
+/-- **Changed, removed, inserted or reordered, with the same tip.** A copy that differs from a good chain in a hashed
+    field of any record, in their number or in their order, and keeps the last digest, fails verification at some place,
+    unless the two chains hold a collision. -/
+theorem tampering_that_keeps_the_tip_is_found {H : String → String} (hne : ∀ t, H t ≠ "") {c d : List Rec}
+    (hc : Good H c) (cleanC : ∀ r ∈ c, Clean r) (cleanD : ∀ r ∈ d, Clean r)
+    (tip : c.getLast?.map (·.digest) = d.getLast?.map (·.digest))
+    (differ : c.map hashed ≠ d.map hashed) :
+    problems H d ≠ [] ∨ CollisionBetween H c d := by
+  by_cases h : problems H d = []
+  · exact Or.inr ((same_tip_same_chain_or_collision hne hc ((problems_none_iff H d).mp h) cleanC cleanD tip).resolve_left differ)
+  · exact Or.inl h
+
+/-- What a person can choose in a record: all but its link and its digest. -/
+structure Content where
+  issuer : String
+  number : String
+  date   : String
+  kind   : Kind
+  time   : String
+  rest   : String
+
+/-- The record that is sealed after a chain (arts. 7.a, 7.b and 13). -/
+def sealed (H : String → String) (c : List Rec) (x : Content) : Rec :=
+  let r : Rec := { issuer := x.issuer, number := x.number, date := x.date, kind := x.kind, time := x.time,
+                   link := c.getLast?.map named, digest := "", rest := x.rest }
+  { r with digest := H (text r) }
+
+theorem good_append_sealed {H : String → String} {c : List Rec} (x : Content) (h : Good H c) :
+    Good H (c ++ [sealed H c x]) := by
+  unfold Good
+  simp only [List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append]
+  refine ⟨?_, by simp [sealed, List.head?_reverse], h⟩
+  simp only [sealed, text, previous]
+
+/-- **A changed tip.** From any good chain, whoever holds the program can seal any other contents again, one after another,
+    and the result verifies. So the chain alone does not show that its whole tail was written anew: only a copy of a
+    digest kept elsewhere does, such as the one that the AEAT holds. -/
+theorem a_rewritten_tail_verifies (H : String → String) (kept : List Rec) (contents : List Content)
+    (h : Good H kept) : problems H (contents.foldl (fun c x => c ++ [sealed H c x]) kept) = [] := by
+  rw [problems_none_iff]
+  induction contents generalizing kept with
+  | nil => exact h
+  | cons x xs ih => exact ih _ (good_append_sealed x h)
+
+/-- **What the hash leaves out.** The rest of a record (the description, the recipient, the lines) can change without any
+    problem in the chain: the AEAT's specification does not hash it. -/
+theorem the_rest_is_not_protected (H : String → String) (a b : List Rec) (r : Rec) (other : String)
+    (h : Good H (a ++ r :: b)) : Good H (a ++ { r with rest := other } :: b) := by
+  have key : ∀ x y : List Rec, Linked H (x ++ r :: y) → Linked H (x ++ { r with rest := other } :: y) := by
+    intro x
+    induction x with
     | nil =>
-      simp [ValidChainFrom, and_assoc]
-    | cons y ys =>
-      have hih := ih (prev := x.storedHash)
-      simp only [List.cons_append, ValidChainFrom, List.getLast?_cons_cons] at hih ⊢
-      constructor
-      · intro ⟨hp, hh, hrest⟩
-        have ⟨hv, hprev, hlast⟩ := hih.mp hrest
-        exact ⟨⟨hp, hh, hv⟩, hprev, hlast⟩
-      · intro ⟨⟨hp, hh, hv⟩, hprev, hlast⟩
-        exact ⟨hp, hh, hih.mpr ⟨hv, hprev, hlast⟩⟩
-
-/-- Helper: every record in a `ValidChainFrom` has `storedHash = H (canonical body)`. -/
-theorem validChainFrom_mem_hash {H : String → String} {prev : String} {xs : List ChainRecord}
-    (hv : ValidChainFrom H prev xs) {r : ChainRecord} (hr : r ∈ xs) :
-    r.storedHash = H (canonical r.body) := by
-  induction xs generalizing prev with
-  | nil => cases hr
-  | cons x xs ih =>
-    obtain ⟨_, hh, hrest⟩ := hv
-    cases hr with
-    | head => exact hh
-    | tail _ hmem => exact ih hrest hmem
-
-/-- Helper: `AllValid` splits over `++ [last]`. -/
-private theorem allValid_append_singleton {xs : List ChainRecord} {last : ChainRecord}
-    (h : AllValid (xs ++ [last])) : AllValid xs ∧ ValidBody last.body := by
-  constructor
-  · intro r hr
-    exact h r (List.mem_append_left [last] hr)
-  · exact h last (List.mem_append_right xs (List.Mem.head []))
-
-private theorem getLast?_snoc {α : Type} (xs : List α) (x : α) :
-    (xs ++ [x]).getLast? = some x := by
-  induction xs with
-  | nil => rfl
-  | cons y ys ih =>
-    cases ys with
-    | nil => rfl
-    | cons z zs => simpa using ih
-
-private theorem list_snoc_cases {α : Type} (xs : List α) :
-    xs = [] ∨ ∃ p last, xs = p ++ [last] := by
-  induction xs with
-  | nil => exact Or.inl rfl
-  | cons x xs ih =>
-    cases ih with
-    | inl h => exact Or.inr ⟨[], x, by simp [h]⟩
-    | inr h =>
-      obtain ⟨p, last, rfl⟩ := h
-      exact Or.inr ⟨x :: p, last, rfl⟩
-
-/-- Master theorem (RD 1007/2023 art. 16; Orden HAC/1177/2024 arts. 7.a, 7.b, 13):
-    Under a collision-free, non-empty hash function `H`, two valid chains of valid records
-    that end with the same tip digest are identical record-for-record. -/
-theorem chain_unique_by_tip {H : String → String}
-    (hcf : CollisionFree H) (hne : NonEmptyDigest H)
-    {c₁ c₂ : List ChainRecord} {a b : ChainRecord}
-    (hv₁ : ValidChain H (c₁ ++ [a])) (hv₂ : ValidChain H (c₂ ++ [b]))
-    (ha₁ : AllValid (c₁ ++ [a])) (ha₂ : AllValid (c₂ ++ [b]))
-    (htip : a.storedHash = b.storedHash) :
-    c₁ ++ [a] = c₂ ++ [b] := by
-  suffices hlen : ∀ (n : Nat) (c₁ c₂ : List ChainRecord) (a b : ChainRecord),
-      c₁.length = n →
-      ValidChain H (c₁ ++ [a]) → ValidChain H (c₂ ++ [b]) →
-      AllValid (c₁ ++ [a]) → AllValid (c₂ ++ [b]) →
-      a.storedHash = b.storedHash →
-      c₁ ++ [a] = c₂ ++ [b] from hlen c₁.length c₁ c₂ a b rfl hv₁ hv₂ ha₁ ha₂ htip
-  intro n
-  induction n with
-  | zero =>
-    intro c₁ c₂ a b hlen hv₁ hv₂ ha₁ ha₂ htip
-    have hc₁ : c₁ = [] := List.eq_nil_of_length_eq_zero hlen
-    subst hc₁
-    have ⟨_, hpa, hha⟩ := validChainFrom_append_singleton.mp hv₁
-    have ⟨hv₂_pre, hpb, hhb⟩ := validChainFrom_append_singleton.mp hv₂
-    have ⟨_, hba⟩ := allValid_append_singleton ha₁
-    have ⟨_, hbb⟩ := allValid_append_singleton ha₂
-    have hcan : canonical a.body = canonical b.body := hcf _ _ (by rw [← hha, ← hhb, htip])
-    have hbody : a.body = b.body := canonical_injective hba hbb hcan
-    have hab : a = b := by
-      cases a; cases b; simp only [ChainRecord.mk.injEq] at *; exact ⟨hbody, htip⟩
-    cases list_snoc_cases c₂ with
-    | inl hc₂ => subst hc₂; simp [hab]
-    | inr hex =>
-      obtain ⟨p₂, last₂, rfl⟩ := hex
-      simp only [List.getLast?_nil, getLast?_snoc] at hpa hpb
-      have hlast₂ : last₂.storedHash = H (canonical last₂.body) :=
-        validChainFrom_mem_hash hv₂_pre (List.mem_append_right p₂ (List.Mem.head []))
-      rw [hbody] at hpa
-      have hcontra : H (canonical last₂.body) = "" := by rw [← hlast₂, ← hpb, hpa]
-      exact absurd hcontra (hne (canonical last₂.body))
-  | succ k ih =>
-    intro c₁ c₂ a b hlen hv₁ hv₂ ha₁ ha₂ htip
-    cases list_snoc_cases c₁ with
-    | inl hc₁ => subst hc₁; simp at hlen
-    | inr hex₁ =>
-      obtain ⟨p₁, last₁, rfl⟩ := hex₁
-      have hp₁_len : p₁.length = k := by simp at hlen; exact hlen
-      have ⟨hv₁_pre, hpa, hha⟩ := validChainFrom_append_singleton.mp hv₁
-      have ⟨hv₂_pre, hpb, hhb⟩ := validChainFrom_append_singleton.mp hv₂
-      have ⟨hva₁, hba⟩ := allValid_append_singleton ha₁
-      have ⟨hva₂, hbb⟩ := allValid_append_singleton ha₂
-      have hcan : canonical a.body = canonical b.body := hcf _ _ (by rw [← hha, ← hhb, htip])
-      have hbody : a.body = b.body := canonical_injective hba hbb hcan
-      have hab : a = b := by
-        cases a; cases b; simp only [ChainRecord.mk.injEq] at *; exact ⟨hbody, htip⟩
-      cases list_snoc_cases c₂ with
-      | inl hc₂ =>
-        subst hc₂
-        simp only [getLast?_snoc, List.getLast?_nil] at hpa hpb
-        have hlast₁ : last₁.storedHash = H (canonical last₁.body) :=
-          validChainFrom_mem_hash hv₁_pre (List.mem_append_right p₁ (List.Mem.head []))
-        rw [hbody] at hpa
-        have hcontra : H (canonical last₁.body) = "" := by rw [← hlast₁, ← hpa, hpb]
-        exact absurd hcontra (hne (canonical last₁.body))
-      | inr hex₂ =>
-        obtain ⟨p₂, last₂, rfl⟩ := hex₂
-        simp only [getLast?_snoc] at hpa hpb
-        have htip_prev : last₁.storedHash = last₂.storedHash := by
-          rw [← hpa, ← hpb, hbody]
-        have hpre_eq := ih p₁ p₂ last₁ last₂ hp₁_len hv₁_pre hv₂_pre hva₁ hva₂ htip_prev
-        rw [hpre_eq, hab]
-
-/-- Disjunction form of `chain_unique_by_tip` (requires no axiom beyond `Classical.choice`):
-    if two distinct chains of valid records share the same tip digest, then either the second
-    chain fails verification or `H` has a collision. -/
-theorem tamper_detected_or_collision {H : String → String}
-    (hne : NonEmptyDigest H)
-    {c₁ c₂ : List ChainRecord} {a b : ChainRecord}
-    (hv₁ : ValidChain H (c₁ ++ [a]))
-    (ha₁ : AllValid (c₁ ++ [a])) (ha₂ : AllValid (c₂ ++ [b]))
-    (htip : a.storedHash = b.storedHash)
-    (hdiff : c₁ ++ [a] ≠ c₂ ++ [b]) :
-    ¬ ValidChain H (c₂ ++ [b]) ∨ HasCollision H := by
-  by_cases hcf : CollisionFree H
-  · left
-    intro hv₂
-    exact hdiff (chain_unique_by_tip hcf hne hv₁ hv₂ ha₁ ha₂ htip)
-  · right
-    unfold CollisionFree at hcf
-    -- Classical contrapositive of `∀ s₁ s₂, H s₁ = H s₂ → s₁ = s₂`.
-    have hex : ∃ s₁, ¬ ∀ s₂, H s₁ = H s₂ → s₁ = s₂ := Classical.not_forall.mp hcf
-    obtain ⟨s₁, hs₁⟩ := hex
-    have hex₂ : ∃ s₂, ¬ (H s₁ = H s₂ → s₁ = s₂) := Classical.not_forall.mp hs₁
-    obtain ⟨s₂, hs₂⟩ := hex₂
-    exact ⟨s₁, s₂, fun heq => hs₂ (fun _ => heq), Classical.byContradiction fun hne' => hs₂ (fun h => absurd h hne')⟩
-
-/-- 1. Modification detection: changing any record in a valid chain (while keeping the tip
-    digest anchored) either fails verification or exhibits a hash collision. -/
-theorem modify_detected_or_collision {H : String → String}
-    (hne : NonEmptyDigest H)
-    {pre suf : List ChainRecord} {r r' tip : ChainRecord}
-    (hv : ValidChain H (pre ++ r :: suf ++ [tip]))
-    (ha₁ : AllValid (pre ++ r :: suf ++ [tip]))
-    (ha₂ : AllValid (pre ++ r' :: suf ++ [tip]))
-    (hneq : r ≠ r') :
-    ¬ ValidChain H (pre ++ r' :: suf ++ [tip]) ∨ HasCollision H := by
-  have h1 : pre ++ r :: suf ++ [tip] = (pre ++ r :: suf) ++ [tip] := by simp [List.append_assoc]
-  have h2 : pre ++ r' :: suf ++ [tip] = (pre ++ r' :: suf) ++ [tip] := by simp [List.append_assoc]
-  rw [h1] at hv ha₁
-  rw [h2] at ha₂ ⊢
-  refine tamper_detected_or_collision hne hv ha₁ ha₂ rfl ?_
-  intro heq
-  have h3 := List.append_cancel_right heq
-  have h4 := list_append_left_cancel h3
-  simp only [List.cons.injEq] at h4
-  exact hneq h4.1
-
-/-- 2. Removal detection: removing any record from a valid chain (while keeping the tip
-    digest anchored) either fails verification or exhibits a hash collision. -/
-theorem remove_detected_or_collision {H : String → String}
-    (hne : NonEmptyDigest H)
-    {pre suf : List ChainRecord} {r tip : ChainRecord}
-    (hv : ValidChain H ((pre ++ r :: suf) ++ [tip]))
-    (ha₁ : AllValid ((pre ++ r :: suf) ++ [tip]))
-    (ha₂ : AllValid ((pre ++ suf) ++ [tip])) :
-    ¬ ValidChain H ((pre ++ suf) ++ [tip]) ∨ HasCollision H := by
-  refine tamper_detected_or_collision hne hv ha₁ ha₂ rfl ?_
-  intro heq
-  have hlen := congrArg List.length heq
-  simp at hlen
-
-/-- 3. Insertion detection: inserting any record into a valid chain (while keeping the tip
-    digest anchored) either fails verification or exhibits a hash collision. -/
-theorem insert_detected_or_collision {H : String → String}
-    (hne : NonEmptyDigest H)
-    {pre suf : List ChainRecord} {r tip : ChainRecord}
-    (hv : ValidChain H ((pre ++ suf) ++ [tip]))
-    (ha₁ : AllValid ((pre ++ suf) ++ [tip]))
-    (ha₂ : AllValid ((pre ++ r :: suf) ++ [tip])) :
-    ¬ ValidChain H ((pre ++ r :: suf) ++ [tip]) ∨ HasCollision H := by
-  refine tamper_detected_or_collision hne hv ha₁ ha₂ rfl ?_
-  intro heq
-  have hlen := congrArg List.length heq
-  simp at hlen
-
-/-- 4. Reordering detection: swapping two distinct records in a valid chain (while keeping the
-    tip digest anchored) either fails verification or exhibits a hash collision. -/
-theorem reorder_detected_or_collision {H : String → String}
-    (hne : NonEmptyDigest H)
-    {pre mid suf : List ChainRecord} {r₁ r₂ tip : ChainRecord}
-    (hv : ValidChain H ((pre ++ r₁ :: mid ++ r₂ :: suf) ++ [tip]))
-    (ha₁ : AllValid ((pre ++ r₁ :: mid ++ r₂ :: suf) ++ [tip]))
-    (ha₂ : AllValid ((pre ++ r₂ :: mid ++ r₁ :: suf) ++ [tip]))
-    (hneq : r₁ ≠ r₂) :
-    ¬ ValidChain H ((pre ++ r₂ :: mid ++ r₁ :: suf) ++ [tip]) ∨ HasCollision H := by
-  refine tamper_detected_or_collision hne hv ha₁ ha₂ rfl ?_
-  intro heq
-  have h3 := List.append_cancel_right heq
-  have h3' : pre ++ (r₁ :: (mid ++ r₂ :: suf)) = pre ++ (r₂ :: (mid ++ r₁ :: suf)) := by
-    simpa [List.append_assoc] using h3
-  have h4 := list_append_left_cancel h3'
-  simp only [List.cons.injEq] at h4
-  exact hneq h4.1
-
-/-- Local tamper detection (without fixing the tip): modifying the body of record `r` to a
-    different valid body `r'` while keeping the successor record `next` unchanged immediately
-    breaks `ValidChain` unless `H` has a collision. -/
-theorem local_modify_detected_or_collision {H : String → String}
-    {pre suf : List ChainRecord} {r r' next : ChainRecord}
-    (hv : ValidChain H (pre ++ r :: next :: suf))
-    (hvr : ValidBody r.body) (hvr' : ValidBody r'.body)
-    (hneq : r.body ≠ r'.body) :
-    ¬ ValidChain H (pre ++ r' :: next :: suf) ∨ HasCollision H := by
-  by_cases hcf : CollisionFree H
-  · left
-    intro hv'
-    -- Extract the link at `r :: next` from both chains.
-    have hlink : ∀ (p : String) (xs : List ChainRecord) (a b : ChainRecord) (tl : List ChainRecord),
-        ValidChainFrom H p (xs ++ a :: b :: tl) →
-        a.storedHash = H (canonical a.body) ∧ prevHash b.body = a.storedHash := by
-      intro p xs a b tl h
-      induction xs generalizing p with
-      | nil =>
-        obtain ⟨_, ha, hpb, _⟩ := h
-        exact ⟨ha, hpb⟩
-      | cons x xs ih =>
-        exact ih x.storedHash h.2.2
-    have ⟨hr, hnext⟩ := hlink "" pre r next suf hv
-    have ⟨hr', hnext'⟩ := hlink "" pre r' next suf hv'
-    have hhash : H (canonical r.body) = H (canonical r'.body) := by
-      rw [← hr, ← hr', ← hnext, hnext']
-    exact hneq (canonical_injective hvr hvr' (hcf _ _ hhash))
-  · right
-    unfold CollisionFree at hcf
-    have ⟨s₁, hs₁⟩ := Classical.not_forall.mp hcf
-    have ⟨s₂, hs₂⟩ := Classical.not_forall.mp hs₁
-    exact ⟨s₁, s₂, fun heq => hs₂ (fun _ => heq), Classical.byContradiction fun hne' => hs₂ (fun h => absurd h hne')⟩
+      rintro y ⟨h1, h2, h3⟩
+      exact ⟨h1, h2, h3⟩
+    | cons z x ih =>
+      rintro y ⟨h1, h2, h3⟩
+      refine ⟨h1, ?_, ih y h3⟩
+      rw [h2]
+      cases x <;> rfl
+  unfold Good at *
+  simp only [List.reverse_append, List.reverse_cons, List.append_assoc, List.singleton_append] at *
+  exact key _ _ h
 
 end Verifactu.Chain

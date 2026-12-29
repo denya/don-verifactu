@@ -1,1075 +1,928 @@
+import Verifactu.Journal
+
 /-!
-# Queue and delivery state machine for VERI*FACTU
+# One environment over time
 
-Legal and technical sources:
-- Orden HAC/1177/2024, art. 4.d (handling AEAT answers record-by-record, consulting on duplicates,
-  recording person-verified status).
-- Orden HAC/1177/2024, art. 16.1 (sending billing records in generation order).
-- Orden HAC/1177/2024, art. 16.2 (at most 1000 records per message; honouring `TiempoEsperaEnvio`).
-- Orden HAC/1177/2024, art. 16.4 (incidents and retries).
+The journal on the disk, the message on its way, and every way in which both can move: a record is sealed, and the program
+may die before or after telling the caller; a message is chosen and noted, and the program may die before it leaves; it
+leaves, and the program may die before the answer is noted, or there is no answer; the AEAT is asked; a person says what
+they saw. All theorems speak of every state that can be reached in this way from an empty journal.
 
-This module models the journal event log and queue selection, and proves over every reachable
-sequence of events (lost answers, crashes, duplicates, refusals, unreadable-record set-aside,
-consultations, and person statements):
-1. No sealed record is ever lost (`no_record_lost`).
-2. A sealed record's bytes (fields, XML, hash) never change (`sealed_bytes_immutable`).
-3. No record is ever reported accepted or accepted-with-errors without an AEAT answer (`Answered`
-   or `Looked`) or a person's word (`Stated`), and `stated = false` guarantees an AEAT answer
-   (`no_ungrounded_acceptance`).
-4. Sending follows generation order (`seq`), taking the earliest pending records up to `batch`,
-   apart from the documented rotation after `MAX_SET_ASIDE` consecutive unreadable records
-   (`batch_strictly_ordered`, `batch_fifo_when_normal`).
+What is taken for granted, and tested in Rust instead: a line of the journal is on the disk whole or not at all
+(`a_power_cut_loses_only_what_was_never_acknowledged`), and only one sender runs at a time (the lock of `flush`).
 -/
 
 namespace Verifactu.Queue
 
-/-- Maximum records per SOAP submission (Orden HAC/1177/2024, art. 16.2). -/
-def MAX_RECORDS : Nat := 1000
+open Verifactu.Chain
+open Verifactu.Journal
 
-/-- Consecutive unreadable lone records set aside before switching to rotation mode
-    so a systemic fault does not drain the queue. -/
-def MAX_SET_ASIDE : Nat := 2
+/-- A message that was chosen and noted, and perhaps left. -/
+structure Flight where
+  recs    : List Nat
+  /-- It was chosen while the queue was rotated. -/
+  rotated : Bool
+  gone    : Bool
 
-/-- Record operation kind (Orden HAC/1177/2024, arts. 10 and 11). -/
-inductive Operation where
-  | alta
-  | cancel
-deriving DecidableEq, Repr
+/-- A message that left. -/
+structure Message where
+  records : List Record
+  rotated : Bool
 
-/-- Delivery status of a sealed record in the journal. -/
-inductive Status where
-  | queued
-  | unknown
-  | accepted
-  | acceptedWithErrors
-  | rejected
-  | needsReview
-deriving DecidableEq, Repr
+/-- What the program has been told of the fate of records. -/
+inductive Heard where
+  /-- The answer to a message that left. -/
+  | answer (m : Message) (a : Answer)
+  | look (r : Record) (found : List (List Found))
+  | person (r : Record) (held : Bool)
 
-/-- Whether a record is still awaiting delivery or an answer from the AEAT. -/
-def Status.isPending : Status → Bool
-  | .queued | .unknown => true
-  | _ => false
+/-- `journal` is what is on the disk. The rest is not in the program: it is the history that the theorems speak of. -/
+structure State where
+  journal : Journal
+  flight  : Option Flight
+  sent    : List Message
+  heard   : List Heard
+  /-- Records that the caller was told of. -/
+  told    : List Record
 
-/-- Whether a status reports acceptance by the AEAT (or person verification). -/
-def Status.isAccepted : Status → Bool
-  | .accepted | .acceptedWithErrors => true
-  | _ => false
+def start : State := { journal := .empty, flight := none, sent := [], heard := [], told := [] }
 
-/-- Immutable sealed record data written once to the journal. -/
-structure SealedRecord where
-  seq           : Nat
-  requestId     : String
-  requestSha256 : String
-  operation     : Operation
-  issuer        : String
-  number        : String
-  issueDate     : String
-  sealedAt      : Int
-  hash          : String
-  xml           : String
-deriving DecidableEq, Repr
+/-- The records of a journal at some places. -/
+def at_ (j : Journal) (recs : List Nat) : List Record := recs.filterMap fun i => j.entries[i]?.map (·.record)
 
-/-- Per-record outcome reported by an AEAT answer, consultation, set-aside, or person. -/
-structure RecordResult where
-  seq     : Nat
-  status  : Status
-  code    : Option String
-  message : Option String
-deriving DecidableEq, Repr
+inductive Label where
+  | sealed (r : Record)
+  | answered
+  | other
+deriving DecidableEq
 
-/-- One journal entry: immutable sealed record plus mutable delivery metadata. -/
-structure Entry where
-  record  : SealedRecord
-  status  : Status
-  prior   : Status
-  csv     : Option String
-  code    : Option String
-  message : Option String
-  stated  : Bool
-deriving DecidableEq, Repr
+inductive Step (H : String → String) : State → Label → State → Prop where
+  /-- A new record reaches the disk; then the caller is told, or the program dies first. -/
+  | sealNew (s : State) (q : Request) (now : Int) (r : Record) (crash : Bool) :
+      judge H s.journal q now = .new r →
+      Step H s (.sealed r)
+        { s with journal := apply s.journal (.sealed r), told := if crash then s.told else r :: s.told }
+  /-- A repeated request is told the record that it made. -/
+  | sealAgain (s : State) (q : Request) (now : Int) (r : Record) :
+      judge H s.journal q now = .done r → Step H s .other { s with told := r :: s.told }
+  /-- The message is chosen, and noted before it leaves. -/
+  | choose (s : State) (now : Int) (recs : List Nat) (incident : Bool) :
+      s.flight = none → next s.journal now = .send recs incident →
+      Step H s .other
+        { s with journal := apply s.journal (.sending now recs incident),
+                 flight := some { recs, rotated := rotated s.journal, gone := false } }
+  | leave (s : State) (f : Flight) :
+      s.flight = some f → f.gone = false →
+      Step H s .other
+        { s with flight := some { f with gone := true },
+                 sent := s.sent ++ [{ records := at_ s.journal f.recs, rotated := f.rotated }] }
+  /-- An answer to a message that left, or its absence, is noted. -/
+  | conclude (s : State) (f : Flight) (a : Answer) :
+      s.flight = some f → f.gone = true →
+      Step H s .answered
+        { s with journal := apply s.journal (conclude s.journal f.recs a), flight := none,
+                 heard := .answer { records := at_ s.journal f.recs, rotated := f.rotated } a :: s.heard }
+  | look (s : State) (i : Nat) (e : Entry) (found : List (List Found)) (r : Result) :
+      s.flight = none → s.journal.entries[i]? = some e → e.status = .needsReview → look e found true = some r →
+      Step H s .other
+        { s with journal := apply s.journal (.looked r), heard := .look e.record found :: s.heard }
+  | person (s : State) (i : Nat) (e : Entry) (held : Bool) :
+      s.journal.entries[i]? = some e → e.status = .needsReview →
+      Step H s .other
+        { s with
+          journal := apply s.journal
+            (.stated { seq := e.record.seq, status := if held then .accepted else .rejected, code := e.code }),
+          heard := .person e.record held :: s.heard }
+  /-- The program dies, or the computer. The journal is what is on the disk. -/
+  | crash (s : State) : Step H s .other { s with flight := none }
 
-/-- Events appended to the journal (append-only log). -/
-inductive Event where
-  | sealed   (record : SealedRecord)
-  | sending  (ts : Int) (records : List Nat) (incident : Bool)
-  | failed   (ts : Int) (code : String) (detail : String)
-  | setAside (ts : Int) (answerSha : String) (result : RecordResult)
-  | stated   (ts : Int) (result : RecordResult)
-  | looked   (ts : Int) (answerSha : String) (result : RecordResult)
-  | answered (ts : Int) (waitSeconds : Int) (csv : Option String) (answerSha : String) (results : List RecordResult)
-deriving DecidableEq, Repr
+inductive Reachable (H : String → String) : State → Prop where
+  | start : Reachable H start
+  | step {s s' : State} {l : Label} : Reachable H s → Step H s l s' → Reachable H s'
 
-/-- State of one environment's journal. -/
-structure Journal where
-  entries     : List Entry
-  lastSent    : Option Int
-  waitSeconds : Int
-  batch       : Nat
-  lastMessage : List Nat
-  setAside    : Nat
-  refused     : Option Nat
-deriving DecidableEq, Repr
+/-! ### Entries under an event -/
 
-/-- Initial empty journal. -/
-def Journal.empty : Journal :=
-  { entries := []
-    lastSent := none
-    waitSeconds := 60
-    batch := MAX_RECORDS
-    lastMessage := []
-    setAside := 0
-    refused := none }
+def isSealed : Event → Option Record
+  | .sealed r => some r
+  | _ => none
 
-/-- Update entry at index `seq` if it exists; returns `none` if out of bounds. -/
-def updateAt (entries : List Entry) (seq : Nat) (f : Entry → Entry) : Option (List Entry) :=
-  match entries, seq with
-  | [], _ => none
-  | e :: es, 0 => some (f e :: es)
-  | e :: es, n + 1 => (updateAt es n f).map (e :: ·)
-
-/-- Apply a list of `seq` updates in sequence. -/
-def updateMany (entries : List Entry) (seqs : List Nat) (f : Entry → Entry) : Option (List Entry) :=
-  seqs.foldlM (fun es seq => updateAt es seq f) entries
-
-/-- Apply `RecordResult` to an entry (setting `stated := false`). -/
-def takeResult (entries : List Entry) (r : RecordResult) : Option (List Entry) :=
-  updateAt entries r.seq fun e =>
-    { e with status := r.status, code := r.code, message := r.message, stated := false }
-
-/-- Apply `Answered` results, preserving CSV for accepted records. -/
-def applyAnsweredResults (entries : List Entry) (csv : Option String) (results : List RecordResult) :
-    Option (List Entry) :=
-  results.foldlM (fun es r =>
-    updateAt es r.seq fun e =>
-      let csv' := if r.status.isAccepted then csv else e.csv
-      { e with status := r.status, code := r.code, message := r.message, csv := csv', stated := false })
-    entries
-
-/-- Failure codes where the AEAT rejected the entire message without accepting any record. -/
-def isWholeMessageRefusal (code : String) : Bool :=
-  code == "unreadable_record" || code == "refused_message" || code == "refused_certificate"
-
-/-- Deterministic event application function (pure state transition). -/
-def applyEvent (j : Journal) (ev : Event) : Option Journal :=
-  match ev with
-  | .sealed r =>
-    if r.seq == j.entries.length then
-      let entry : Entry :=
-        { record := r, status := .queued, prior := .queued,
-          csv := none, code := none, message := none, stated := false }
-      some { j with entries := j.entries ++ [entry] }
-    else
-      none
-  | .sending atTime records _ =>
-    match updateMany j.entries records (fun e => { e with prior := e.status, status := .unknown }) with
-    | none => none
-    | some es => some { j with entries := es, lastSent := some atTime, lastMessage := records }
-  | .failed _ code _ =>
-    let batch' := if code == "unreadable_record" then (j.lastMessage.length + 1) / 2 else j.batch
-    let refused' :=
-      match j.lastMessage, code == "refused_message" with
-      | [seq], true => some seq
-      | _, _ => j.refused
-    if isWholeMessageRefusal code then
-      match updateMany j.entries j.lastMessage (fun e => { e with status := e.prior }) with
-      | none => none
-      | some es => some { j with entries := es, batch := batch', refused := refused' }
-    else
-      some { j with batch := batch', refused := refused' }
-  | .setAside _ _ r =>
-    match takeResult j.entries r with
-    | none => none
-    | some es => some { j with entries := es, batch := MAX_RECORDS, setAside := j.setAside + 1 }
-  | .looked _ _ r =>
-    match takeResult j.entries r with
-    | none => none
-    | some es => some { j with entries := es }
-  | .stated _ r =>
-    match takeResult j.entries r with
-    | none => none
-    | some es =>
-      match updateAt es r.seq (fun e => { e with stated := true }) with
-      | none => none
-      | some es' => some { j with entries := es' }
-  | .answered _ waitSecs csv _ results =>
-    match applyAnsweredResults j.entries csv results with
-    | none => none
-    | some es =>
-      some { j with
-        entries := es
-        waitSeconds := waitSecs
-        batch := MAX_RECORDS
-        setAside := 0
-        refused := none }
-
-/-- Protocol well-formedness rules for an event emitted by the sender / CLI:
-    - `sending` only sends currently pending records (and at most `MAX_RECORDS`).
-    - `setAside` only records `needsReview` or `rejected` (never `accepted` or `acceptedWithErrors`).
-    - `stated` only settles a `needsReview` record as `accepted` or `rejected`. -/
-def ValidEvent (j : Journal) : Event → Prop
-  | .sealed r => r.seq = j.entries.length
-  | .sending _ records _ =>
-      records.length ≤ MAX_RECORDS ∧
-      ∀ seq ∈ records, ∃ h : seq < j.entries.length, (j.entries[seq]'h).status.isPending = true
-  | .failed _ _ _ => True
-  | .setAside _ _ r => r.status = .needsReview ∨ r.status = .rejected
-  | .looked _ _ _ => True
-  | .stated _ r =>
-      (∃ h : r.seq < j.entries.length, (j.entries[r.seq]'h).status = .needsReview) ∧
-      (r.status = .accepted ∨ r.status = .rejected)
-  | .answered _ _ _ _ _ => True
-
-/-- Single valid step of the journal state machine. -/
-def Step (j : Journal) (ev : Event) (j' : Journal) : Prop :=
-  ValidEvent j ev ∧ applyEvent j ev = some j'
-
-/-- Multi-step reachability from `Journal.empty`, recording the exact event trace. -/
-inductive Reachable : List Event → Journal → Prop where
-  | init : Reachable [] Journal.empty
-  | step {evs : List Event} {j j' : Journal} {ev : Event} :
-      Reachable evs j → Step j ev j' → Reachable (evs ++ [ev]) j'
-
-/-! ### Helper lemmas for `updateAt`, `updateMany`, `takeResult`, `applyAnsweredResults` -/
-
-theorem updateAt_length {es es' : List Entry} {seq : Nat} {f : Entry → Entry}
-    (h : updateAt es seq f = some es') : es'.length = es.length := by
-  induction es generalizing seq es' with
-  | nil => simp [updateAt] at h
-  | cons e es ih =>
-    cases seq with
-    | zero =>
-      simp [updateAt] at h
-      subst h; rfl
-    | succ n =>
-      simp only [updateAt] at h
-      cases h' : updateAt es n f with
-      | none => rw [h'] at h; simp at h
-      | some rest =>
-        rw [h'] at h; simp at h; subst h
-        simp [ih h']
-
-theorem updateAt_record_eq {es es' : List Entry} {seq : Nat} {f : Entry → Entry}
-    (h : updateAt es seq f = some es')
-    (hf : ∀ e, (f e).record = e.record)
-    (i : Nat) (hi : i < es.length) :
-    (es'[i]'(by rw [updateAt_length h]; exact hi)).record = (es[i]'hi).record := by
-  induction es generalizing seq es' i with
-  | nil => cases hi
-  | cons e es ih =>
-    cases seq with
-    | zero =>
-      simp [updateAt] at h; subst h
-      cases i with
-      | zero => exact hf e
-      | succ k => rfl
-    | succ n =>
-      simp only [updateAt] at h
-      cases h' : updateAt es n f with
-      | none => rw [h'] at h; simp at h
-      | some rest =>
-        rw [h'] at h; simp at h; subst h
-        cases i with
-        | zero => rfl
-        | succ k => exact ih h' k (Nat.lt_of_succ_lt_succ hi)
-
-theorem updateAt_get_ne {es es' : List Entry} {seq : Nat} {f : Entry → Entry}
-    (h : updateAt es seq f = some es')
-    (i : Nat) (hi : i < es.length) (hne : i ≠ seq) :
-    es'[i]'(by rw [updateAt_length h]; exact hi) = es[i]'hi := by
-  induction es generalizing seq es' i with
-  | nil => cases hi
-  | cons e es ih =>
-    cases seq with
-    | zero =>
-      simp [updateAt] at h; subst h
-      cases i with
-      | zero => exact absurd rfl hne
-      | succ k => rfl
-    | succ n =>
-      simp only [updateAt] at h
-      cases h' : updateAt es n f with
-      | none => rw [h'] at h; simp at h
-      | some rest =>
-        rw [h'] at h; simp at h; subst h
-        cases i with
-        | zero => rfl
-        | succ k => exact ih h' k (Nat.lt_of_succ_lt_succ hi) (fun hk => hne (congrArg Nat.succ hk))
-
-theorem updateAt_get_eq {es es' : List Entry} {seq : Nat} {f : Entry → Entry}
-    (h : updateAt es seq f = some es') (hi : seq < es.length) :
-    es'[seq]'(by rw [updateAt_length h]; exact hi) = f (es[seq]'hi) := by
-  induction es generalizing seq es' with
-  | nil => cases hi
-  | cons e es ih =>
-    cases seq with
-    | zero =>
-      simp [updateAt] at h; subst h; rfl
-    | succ n =>
-      simp only [updateAt] at h
-      cases h' : updateAt es n f with
-      | none => rw [h'] at h; simp at h
-      | some rest =>
-        rw [h'] at h; simp at h; subst h
-        exact ih h' (Nat.lt_of_succ_lt_succ hi)
-
-theorem updateMany_length {es es' : List Entry} {seqs : List Nat} {f : Entry → Entry}
-    (h : updateMany es seqs f = some es') : es'.length = es.length := by
-  unfold updateMany at h
-  induction seqs generalizing es with
-  | nil =>
-    simp [List.foldlM] at h; subst h; rfl
-  | cons s ss ih =>
-    simp only [List.foldlM, bind, Option.bind] at h
-    cases h1 : updateAt es s f with
-    | none => rw [h1] at h; simp at h
-    | some mid =>
-      rw [h1] at h
-      rw [ih h, updateAt_length h1]
-
-theorem updateMany_record_eq {es es' : List Entry} {seqs : List Nat} {f : Entry → Entry}
-    (h : updateMany es seqs f = some es')
-    (hf : ∀ e, (f e).record = e.record)
-    (i : Nat) (hi : i < es.length) :
-    (es'[i]'(by rw [updateMany_length h]; exact hi)).record = (es[i]'hi).record := by
-  unfold updateMany at h
-  induction seqs generalizing es with
-  | nil =>
-    simp [List.foldlM] at h; subst h; rfl
-  | cons s ss ih =>
-    simp only [List.foldlM, bind, Option.bind] at h
-    cases h1 : updateAt es s f with
-    | none => rw [h1] at h; simp at h
-    | some mid =>
-      rw [h1] at h
-      have hmid : i < mid.length := by rw [updateAt_length h1]; exact hi
-      rw [ih h hmid, updateAt_record_eq h1 hf i hi]
-
-theorem applyAnsweredResults_length {es es' : List Entry} {csv : Option String} {rs : List RecordResult}
-    (h : applyAnsweredResults es csv rs = some es') : es'.length = es.length := by
-  unfold applyAnsweredResults at h
-  induction rs generalizing es with
-  | nil =>
-    simp [List.foldlM] at h; subst h; rfl
-  | cons r rs ih =>
-    simp only [List.foldlM, bind, Option.bind] at h
-    cases h1 : updateAt es r.seq _ with
-    | none => rw [h1] at h; simp at h
-    | some mid =>
-      rw [h1] at h
-      rw [ih h, updateAt_length h1]
-
-theorem applyAnsweredResults_record_eq {es es' : List Entry} {csv : Option String} {rs : List RecordResult}
-    (h : applyAnsweredResults es csv rs = some es')
-    (i : Nat) (hi : i < es.length) :
-    (es'[i]'(by rw [applyAnsweredResults_length h]; exact hi)).record = (es[i]'hi).record := by
-  unfold applyAnsweredResults at h
-  induction rs generalizing es with
-  | nil =>
-    simp [List.foldlM] at h; subst h; rfl
-  | cons r rs ih =>
-    simp only [List.foldlM, bind, Option.bind] at h
-    cases h1 : updateAt es r.seq _ with
-    | none => rw [h1] at h; simp at h
-    | some mid =>
-      rw [h1] at h
-      have hmid : i < mid.length := by rw [updateAt_length h1]; exact hi
-      rw [ih h hmid]
-      exact updateAt_record_eq h1 (fun _ => rfl) i hi
-
-/-! ### Invariant 1 & 2: No record lost, and sealed record bytes never change -/
-
-/-- Single-step monotonicity of `entries.length`. -/
-theorem step_preserves_length {j j' : Journal} {ev : Event} (h : applyEvent j ev = some j') :
-    j.entries.length ≤ j'.entries.length := by
+theorem entries_apply (j : Journal) (ev : Event) :
+    (apply j ev).entries = j.entries.mapIdx (touch j ev) ++ ((isSealed ev).map fresh).toList := by
   cases ev with
-  | sealed r =>
-    simp only [applyEvent] at h
-    split at h
-    · cases h; simp
-    · cases h
-  | sending _ recs _ =>
-    simp only [applyEvent] at h
-    cases hm : updateMany j.entries recs _ with
-    | none => rw [hm] at h; cases h
-    | some es => rw [hm] at h; cases h; simp [updateMany_length hm]
-  | failed _ code _ =>
-    simp only [applyEvent] at h
-    split at h
-    · cases hm : updateMany j.entries j.lastMessage _ with
-      | none => rw [hm] at h; cases h
-      | some es => rw [hm] at h; cases h; simp [updateMany_length hm]
-    · cases h; exact Nat.le_refl _
-  | setAside _ _ r =>
-    simp only [applyEvent] at h
-    cases ht : takeResult j.entries r with
-    | none => rw [ht] at h; cases h
-    | some es => rw [ht] at h; cases h; unfold takeResult at ht; simp [updateAt_length ht]
-  | looked _ _ r =>
-    simp only [applyEvent] at h
-    cases ht : takeResult j.entries r with
-    | none => rw [ht] at h; cases h
-    | some es => rw [ht] at h; cases h; unfold takeResult at ht; simp [updateAt_length ht]
-  | stated _ r =>
-    simp only [applyEvent] at h
-    cases ht : takeResult j.entries r with
-    | none => rw [ht] at h; cases h
-    | some es =>
-      rw [ht] at h; dsimp only at h
-      cases hu : updateAt es r.seq (fun e => { e with stated := true }) with
-      | none => rw [hu] at h; cases h
-      | some es' =>
-        rw [hu] at h; cases h; unfold takeResult at ht
-        simp [updateAt_length hu, updateAt_length ht]
-  | answered _ _ csv _ rs =>
-    simp only [applyEvent] at h
-    cases ha : applyAnsweredResults j.entries csv rs with
-    | none => rw [ha] at h; cases h
-    | some es => rw [ha] at h; cases h; simp [applyAnsweredResults_length ha]
+  | failed f => cases f <;> simp [apply, isSealed]
+  | _ => simp [apply, isSealed]
 
-/-- Single-step monotonicity and immutability of sealed records. -/
-theorem step_preserves_records {j j' : Journal} {ev : Event} (h : applyEvent j ev = some j') :
-    j.entries.length ≤ j'.entries.length ∧
-    ∀ (i : Nat) (hi : i < j.entries.length),
-      (j'.entries[i]'(Nat.lt_of_lt_of_le hi (step_preserves_length h))).record =
-      (j.entries[i]'hi).record := by
-  refine ⟨step_preserves_length h, fun i hi => ?_⟩
-  cases ev with
-  | sealed r =>
-    simp only [applyEvent] at h
-    split at h
-    · cases h; simp [List.getElem_append_left hi]
-    · cases h
-  | sending _ recs _ =>
-    simp only [applyEvent] at h
-    cases hm : updateMany j.entries recs _ with
-    | none => rw [hm] at h; cases h
-    | some es => rw [hm] at h; cases h; exact updateMany_record_eq hm (fun _ => rfl) i hi
-  | failed _ code _ =>
-    simp only [applyEvent] at h
-    split at h
-    · cases hm : updateMany j.entries j.lastMessage _ with
-      | none => rw [hm] at h; cases h
-      | some es => rw [hm] at h; cases h; exact updateMany_record_eq hm (fun _ => rfl) i hi
-    · cases h; rfl
-  | setAside _ _ r =>
-    simp only [applyEvent] at h
-    cases ht : takeResult j.entries r with
-    | none => rw [ht] at h; cases h
-    | some es => rw [ht] at h; cases h; unfold takeResult at ht; exact updateAt_record_eq ht (fun _ => rfl) i hi
-  | looked _ _ r =>
-    simp only [applyEvent] at h
-    cases ht : takeResult j.entries r with
-    | none => rw [ht] at h; cases h
-    | some es => rw [ht] at h; cases h; unfold takeResult at ht; exact updateAt_record_eq ht (fun _ => rfl) i hi
-  | stated _ r =>
-    simp only [applyEvent] at h
-    cases ht : takeResult j.entries r with
-    | none => rw [ht] at h; cases h
-    | some es =>
-      rw [ht] at h; dsimp only at h
-      cases hu : updateAt es r.seq (fun e => { e with stated := true }) with
-      | none => rw [hu] at h; cases h
-      | some es' =>
-        rw [hu] at h; cases h; unfold takeResult at ht
-        have hmid : i < es.length := by rw [updateAt_length ht]; exact hi
-        rw [updateAt_record_eq hu (fun _ => rfl) i hmid, updateAt_record_eq ht (fun _ => rfl) i hi]
-  | answered _ _ csv _ rs =>
-    simp only [applyEvent] at h
-    cases ha : applyAnsweredResults j.entries csv rs with
-    | none => rw [ha] at h; cases h
-    | some es => rw [ha] at h; cases h; exact applyAnsweredResults_record_eq ha i hi
+theorem touch_record (j : Journal) (ev : Event) (i : Nat) (e : Entry) : (touch j ev i e).record = e.record := by
+  cases ev <;> simp only [touch, take] <;> split <;> rfl
 
-/-- Multi-step sequence of events applied to an arbitrary starting journal `j₁`. -/
-inductive Steps : Journal → List Event → Journal → Prop where
-  | nil (j : Journal) : Steps j [] j
-  | cons {j₁ j₂ j₃ : Journal} {ev : Event} {evs : List Event} :
-      Step j₁ ev j₂ → Steps j₂ evs j₃ → Steps j₁ (ev :: evs) j₃
+theorem get_apply (j : Journal) (ev : Event) (h : isSealed ev = none) (i : Nat) :
+    (apply j ev).entries[i]? = j.entries[i]?.map (touch j ev i) := by
+  rw [entries_apply, h]; simp [List.getElem?_mapIdx]
 
-/-- Theorem (Orden HAC/1177/2024, arts. 4.d, 16.1; RD 1007/2023, art. 16):
-    Over any sequence of events (lost answers, crashes, duplicates, refusals, set-asides,
-    consultations, person statements), no sealed record is ever lost. -/
-theorem no_record_lost {j₁ j₂ : Journal} {evs : List Event} (h : Steps j₁ evs j₂) :
-    j₁.entries.length ≤ j₂.entries.length := by
-  induction h with
-  | nil _ => exact Nat.le_refl _
-  | cons hstep _ ih =>
-    exact Nat.le_trans (step_preserves_records hstep.2).1 ih
+theorem get_sealed (j : Journal) (r : Record) (i : Nat) :
+    (apply j (.sealed r)).entries[i]? =
+      if i < j.entries.length then j.entries[i]? else if i = j.entries.length then some (fresh r) else none := by
+  have hm : j.entries.mapIdx (touch j (.sealed r)) = j.entries := by
+    apply List.ext_getElem?; intro i; rw [List.getElem?_mapIdx]; cases j.entries[i]? <;> rfl
+  rw [entries_apply, hm]
+  simp only [isSealed, Option.map_some, Option.toList_some, List.getElem?_append]
+  split
+  · rfl
+  · rename_i h
+    split
+    · rename_i h'; simp [h']
+    · rename_i h'
+      rw [List.getElem?_eq_none]; simp; omega
 
-/-- Theorem (RD 1007/2023, art. 16; Orden HAC/1177/2024, art. 16.1):
-    Over any sequence of events, the bytes (fields, XML, hash) of every sealed record
-    never change. -/
-theorem sealed_bytes_immutable {j₁ j₂ : Journal} {evs : List Event} (h : Steps j₁ evs j₂)
-    (i : Nat) (hi : i < j₁.entries.length) :
-    (j₂.entries[i]'(Nat.lt_of_lt_of_le hi (no_record_lost h))).record = (j₁.entries[i]'hi).record := by
-  induction h with
-  | nil _ => rfl
-  | cons hstep hrest ih =>
-    have h1 := step_preserves_records hstep.2
-    have hi2 : i < _ := Nat.lt_of_lt_of_le hi h1.1
-    rw [ih hi2, h1.2 i hi]
+theorem records_apply (j : Journal) (ev : Event) :
+    (apply j ev).entries.map (·.record) = j.entries.map (·.record) ++ (isSealed ev).toList := by
+  rw [entries_apply, List.map_append]
+  congr 1
+  · apply List.ext_getElem?; intro i
+    simp only [List.getElem?_map, List.getElem?_mapIdx]
+    cases j.entries[i]? <;> simp [touch_record]
+  · cases isSealed ev <;> simp [fresh]
 
-/-! ### Invariant 3: No ungrounded acceptance -/
+/-! ### Nothing sealed is lost or changed -/
 
-/-- Whether an event trace contains an AEAT answer (`Answered` or `Looked`) that reported
-    acceptance status `st` for record `seq`. -/
-def AeatReportedAccepted (evs : List Event) (seq : Nat) (st : Status) : Prop :=
-  ∃ ev ∈ evs,
-    (∃ t w csv sha rs, ev = .answered t w csv sha rs ∧ ∃ r ∈ rs, r.seq = seq ∧ r.status = st) ∨
-    (∃ t sha r, ev = .looked t sha r ∧ r.seq = seq ∧ r.status = st)
+/-- The event that a step adds to the journal, if any. -/
+theorem step_journal {H : String → String} {s s' : State} {l : Label} (h : Step H s l s') :
+    s'.journal = s.journal ∨ ∃ ev, s'.journal = apply s.journal ev := by
+  cases h <;> first | exact Or.inl rfl | (right; dsimp only; exact ⟨_, rfl⟩)
 
-/-- Whether an event trace contains a person's statement (`Stated`) that reported
-    `accepted` for record `seq`. -/
-def PersonReportedAccepted (evs : List Event) (seq : Nat) : Prop :=
-  ∃ ev ∈ evs, ∃ t r, ev = .stated t r ∧ r.seq = seq ∧ r.status = .accepted
+theorem step_keeps_records {H : String → String} {s s' : State} {l : Label} (h : Step H s l s') :
+    s.journal.entries.map (·.record) <+: s'.journal.entries.map (·.record) := by
+  rcases step_journal h with h | ⟨ev, h⟩
+  · rw [h]; exact List.prefix_refl _
+  · rw [h, records_apply]; exact List.prefix_append _ _
 
-/-- Combined grounding invariant carried inductively over reachable states:
-    1. `prior` is always pending (`queued` or `unknown`).
-    2. Whenever `status` is `accepted` or `acceptedWithErrors`, either:
-       - `stated = false` and an AEAT answer (`Answered` or `Looked`) in `evs` reported it, or
-       - `stated = true`, `status = accepted`, and a `Stated` event in `evs` reported it. -/
-def Grounded (evs : List Event) (j : Journal) : Prop :=
-  ∀ (i : Nat) (hi : i < j.entries.length),
-    let e := j.entries[i]'hi
-    e.prior.isPending = true ∧
-    (e.status.isAccepted = true →
-      (e.stated = false ∧ AeatReportedAccepted evs i e.status) ∨
-      (e.stated = true ∧ e.status = .accepted ∧ PersonReportedAccepted evs i))
+/-- `s'` comes some time after `s`. -/
+inductive Later (H : String → String) : State → State → Prop where
+  | now (s : State) : Later H s s
+  | step {s t u : State} {l : Label} : Later H s t → Step H t l u → Later H s u
 
-private theorem aeatReported_mono {evs : List Event} {ev : Event} {seq : Nat} {st : Status}
-    (h : AeatReportedAccepted evs seq st) : AeatReportedAccepted (evs ++ [ev]) seq st := by
-  obtain ⟨e, he, hbody⟩ := h
-  exact ⟨e, List.mem_append_left [ev] he, hbody⟩
+theorem Reachable.later {H : String → String} {s t : State} (h : Reachable H s) (l : Later H s t) : Reachable H t := by
+  induction l with
+  | now => exact h
+  | step _ st ih => exact ih.step st
 
-private theorem personReported_mono {evs : List Event} {ev : Event} {seq : Nat}
-    (h : PersonReportedAccepted evs seq) : PersonReportedAccepted (evs ++ [ev]) seq := by
-  obtain ⟨e, he, hbody⟩ := h
-  exact ⟨e, List.mem_append_left [ev] he, hbody⟩
+/-- **Nothing sealed is lost, moved or changed**, whatever happens afterwards: crashes, refusals, answers, people. -/
+theorem sealed_records_stay {H : String → String} {s t : State} (l : Later H s t) :
+    s.journal.entries.map (·.record) <+: t.journal.entries.map (·.record) := by
+  induction l with
+  | now => exact List.prefix_refl _
+  | step _ st ih => exact ih.trans (step_keeps_records st)
 
-private theorem updateMany_sending_preserves_grounded {es es' : List Entry} {recs : List Nat}
-    (hvalid : ∀ seq ∈ recs, ∃ h : seq < es.length, (es[seq]'h).status.isPending = true)
-    (hm : updateMany es recs (fun e => { e with prior := e.status, status := .unknown }) = some es')
-    (hprior : ∀ (i : Nat) (hi : i < es.length), (es[i]'hi).prior.isPending = true)
-    (evs : List Event) (ev : Event)
-    (hacc : ∀ (i : Nat) (hi : i < es.length),
-      (es[i]'hi).status.isAccepted = true →
-        ((es[i]'hi).stated = false ∧ AeatReportedAccepted evs i (es[i]'hi).status) ∨
-        ((es[i]'hi).stated = true ∧ (es[i]'hi).status = .accepted ∧ PersonReportedAccepted evs i)) :
-    ∀ (i : Nat) (hi : i < es'.length),
-      (es'[i]'hi).prior.isPending = true ∧
-      ((es'[i]'hi).status.isAccepted = true →
-        ((es'[i]'hi).stated = false ∧ AeatReportedAccepted (evs ++ [ev]) i (es'[i]'hi).status) ∨
-        ((es'[i]'hi).stated = true ∧ (es'[i]'hi).status = .accepted ∧ PersonReportedAccepted (evs ++ [ev]) i)) := by
-  unfold updateMany at hm
-  induction recs generalizing es with
-  | nil =>
-    simp [List.foldlM] at hm; subst hm
-    intro i hi
-    refine ⟨hprior i hi, fun hst => ?_⟩
-    cases hacc i hi hst with
-    | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-    | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-  | cons s ss ih =>
-    simp only [List.foldlM, bind, Option.bind] at hm
-    cases h1 : updateAt es s (fun e => { e with prior := e.status, status := .unknown }) with
-    | none => rw [h1] at hm; simp at hm
-    | some mid =>
-      rw [h1] at hm
-      have hlen : mid.length = es.length := updateAt_length h1
-      have hvalid_ss : ∀ seq ∈ ss, ∃ h : seq < mid.length, (mid[seq]'h).status.isPending = true := by
-        intro seq hseq
-        obtain ⟨hseq_lt, hseq_pend⟩ := hvalid seq (List.Mem.tail s hseq)
-        refine ⟨by rw [hlen]; exact hseq_lt, ?_⟩
-        by_cases heq : seq = s
-        · subst heq
-          rw [updateAt_get_eq h1 hseq_lt]
-          rfl
-        · rw [updateAt_get_ne h1 seq hseq_lt heq]
-          exact hseq_pend
-      have hprior_mid : ∀ (i : Nat) (hi : i < mid.length), (mid[i]'hi).prior.isPending = true := by
-        intro i hi
-        have hi' : i < es.length := by rw [← hlen]; exact hi
-        by_cases heq : i = s
-        · subst heq
-          rw [updateAt_get_eq h1 hi']
-          obtain ⟨_, hs_pend⟩ := hvalid i (List.Mem.head ss)
-          exact hs_pend
-        · rw [updateAt_get_ne h1 i hi' heq]
-          exact hprior i hi'
-      have hacc_mid : ∀ (i : Nat) (hi : i < mid.length),
-          (mid[i]'hi).status.isAccepted = true →
-            ((mid[i]'hi).stated = false ∧ AeatReportedAccepted evs i (mid[i]'hi).status) ∨
-            ((mid[i]'hi).stated = true ∧ (mid[i]'hi).status = .accepted ∧ PersonReportedAccepted evs i) := by
-        intro i hi hst
-        have hi' : i < es.length := by rw [← hlen]; exact hi
-        by_cases heq : i = s
-        · subst heq
-          rw [updateAt_get_eq h1 hi'] at hst
-          simp [Status.isAccepted] at hst
-        · rw [updateAt_get_ne h1 i hi' heq] at hst ⊢
-          exact hacc i hi' hst
-      exact ih hvalid_ss hm hprior_mid hacc_mid
+/-- What a message or an answer to the caller names is on the disk. -/
+def OnDisk (s : State) (r : Record) : Prop := s.journal.entries[r.seq]?.map (·.record) = some r
 
-private theorem updateMany_restore_preserves_grounded {es es' : List Entry} {seqs : List Nat}
-    (hm : updateMany es seqs (fun e => { e with status := e.prior }) = some es')
-    (hprior : ∀ (i : Nat) (hi : i < es.length), (es[i]'hi).prior.isPending = true)
-    (evs : List Event) (ev : Event)
-    (hacc : ∀ (i : Nat) (hi : i < es.length),
-      (es[i]'hi).status.isAccepted = true →
-        ((es[i]'hi).stated = false ∧ AeatReportedAccepted evs i (es[i]'hi).status) ∨
-        ((es[i]'hi).stated = true ∧ (es[i]'hi).status = .accepted ∧ PersonReportedAccepted evs i)) :
-    ∀ (i : Nat) (hi : i < es'.length),
-      (es'[i]'hi).prior.isPending = true ∧
-      ((es'[i]'hi).status.isAccepted = true →
-        ((es'[i]'hi).stated = false ∧ AeatReportedAccepted (evs ++ [ev]) i (es'[i]'hi).status) ∨
-        ((es'[i]'hi).stated = true ∧ (es'[i]'hi).status = .accepted ∧ PersonReportedAccepted (evs ++ [ev]) i)) := by
-  unfold updateMany at hm
-  induction seqs generalizing es with
-  | nil =>
-    simp [List.foldlM] at hm; subst hm
-    intro i hi
-    refine ⟨hprior i hi, fun hst => ?_⟩
-    cases hacc i hi hst with
-    | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-    | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-  | cons s ss ih =>
-    simp only [List.foldlM, bind, Option.bind] at hm
-    cases h1 : updateAt es s (fun e => { e with status := e.prior }) with
-    | none => rw [h1] at hm; simp at hm
-    | some mid =>
-      rw [h1] at hm
-      have hlen : mid.length = es.length := updateAt_length h1
-      have hprior_mid : ∀ (i : Nat) (hi : i < mid.length), (mid[i]'hi).prior.isPending = true := by
-        intro i hi
-        have hi' : i < es.length := by rw [← hlen]; exact hi
-        by_cases heq : i = s
-        · subst heq; rw [updateAt_get_eq h1 hi']; exact hprior i hi'
-        · rw [updateAt_get_ne h1 i hi' heq]; exact hprior i hi'
-      have hacc_mid : ∀ (i : Nat) (hi : i < mid.length),
-          (mid[i]'hi).status.isAccepted = true →
-            ((mid[i]'hi).stated = false ∧ AeatReportedAccepted evs i (mid[i]'hi).status) ∨
-            ((mid[i]'hi).stated = true ∧ (mid[i]'hi).status = .accepted ∧ PersonReportedAccepted evs i) := by
-        intro i hi hst
-        have hi' : i < es.length := by rw [← hlen]; exact hi
-        by_cases heq : i = s
-        · subst heq
-          rw [updateAt_get_eq h1 hi'] at hst
-          have hp := hprior i hi'
-          cases hst_p : (es[i]'hi').prior <;> simp [hst_p, Status.isPending, Status.isAccepted] at hp hst
-        · rw [updateAt_get_ne h1 i hi' heq] at hst ⊢
-          exact hacc i hi' hst
-      exact ih hm hprior_mid hacc_mid
+private theorem onDisk_step {H : String → String} {s s' : State} {l : Label} (h : Step H s l s') {r : Record}
+    (hr : OnDisk s r) : OnDisk s' r := by
+  obtain ⟨t, ht⟩ := step_keeps_records h
+  unfold OnDisk at *
+  rw [← List.getElem?_map] at *
+  have := (List.getElem?_eq_some_iff.mp hr).1
+  rw [← ht, List.getElem?_append_left this, hr]
 
-private theorem applyAnsweredResults_preserves_grounded
-    {es es' : List Entry} {t w : Int} {csv : Option String} {sha : String}
-    {rs allRs : List RecordResult} {evs : List Event}
-    (hsub : ∀ r ∈ rs, r ∈ allRs)
-    (ha : applyAnsweredResults es csv rs = some es')
-    (hprior : ∀ (i : Nat) (hi : i < es.length), (es[i]'hi).prior.isPending = true)
-    (hacc : ∀ (i : Nat) (hi : i < es.length),
-      (es[i]'hi).status.isAccepted = true →
-        ((es[i]'hi).stated = false ∧
-          AeatReportedAccepted (evs ++ [.answered t w csv sha allRs]) i (es[i]'hi).status) ∨
-        ((es[i]'hi).stated = true ∧ (es[i]'hi).status = .accepted ∧
-          PersonReportedAccepted (evs ++ [.answered t w csv sha allRs]) i)) :
-    ∀ (i : Nat) (hi : i < es'.length),
-      (es'[i]'hi).prior.isPending = true ∧
-      ((es'[i]'hi).status.isAccepted = true →
-        ((es'[i]'hi).stated = false ∧
-          AeatReportedAccepted (evs ++ [.answered t w csv sha allRs]) i (es'[i]'hi).status) ∨
-        ((es'[i]'hi).stated = true ∧ (es'[i]'hi).status = .accepted ∧
-          PersonReportedAccepted (evs ++ [.answered t w csv sha allRs]) i)) := by
-  unfold applyAnsweredResults at ha
-  induction rs generalizing es with
-  | nil =>
-    simp [List.foldlM] at ha; subst ha
-    intro i hi
-    exact ⟨hprior i hi, hacc i hi⟩
-  | cons r rs ih =>
-    simp only [List.foldlM, bind, Option.bind] at ha
-    cases h1 : updateAt es r.seq _ with
-    | none => rw [h1] at ha; simp at ha
-    | some mid =>
-      rw [h1] at ha
-      have hlen : mid.length = es.length := updateAt_length h1
-      have hprior_mid : ∀ (i : Nat) (hi : i < mid.length), (mid[i]'hi).prior.isPending = true := by
-        intro i hi
-        have hi' : i < es.length := by rw [← hlen]; exact hi
-        by_cases heq : i = r.seq
-        · subst heq; rw [updateAt_get_eq h1 hi']; exact hprior r.seq hi'
-        · rw [updateAt_get_ne h1 i hi' heq]; exact hprior i hi'
-      have hacc_mid : ∀ (i : Nat) (hi : i < mid.length),
-          (mid[i]'hi).status.isAccepted = true →
-            ((mid[i]'hi).stated = false ∧
-              AeatReportedAccepted (evs ++ [.answered t w csv sha allRs]) i (mid[i]'hi).status) ∨
-            ((mid[i]'hi).stated = true ∧ (mid[i]'hi).status = .accepted ∧
-              PersonReportedAccepted (evs ++ [.answered t w csv sha allRs]) i) := by
-        intro i hi hst
-        have hi' : i < es.length := by rw [← hlen]; exact hi
-        by_cases heq : i = r.seq
-        · subst heq
-          rw [updateAt_get_eq h1 hi'] at hst ⊢
-          left
-          refine ⟨rfl, .answered t w csv sha allRs, List.mem_append_right evs (List.Mem.head []), ?_⟩
-          left
-          exact ⟨t, w, csv, sha, allRs, rfl, r, hsub r (List.Mem.head rs), rfl, rfl⟩
-        · rw [updateAt_get_ne h1 i hi' heq] at hst ⊢
-          exact hacc i hi' hst
-      exact ih (fun x hx => hsub x (List.Mem.tail r hx)) ha hprior_mid hacc_mid
+/-! ### What holds of the journal in every reachable state -/
 
-/-- Main grounding theorem (Orden HAC/1177/2024, art. 4.d):
-    In every reachable journal state, no record is reported `accepted` or `acceptedWithErrors`
-    without either an AEAT answer (`Answered` or `Looked`, with `stated = false`) or a person's
-    explicit statement (`Stated`, with `stated = true` and `status = accepted`). -/
-theorem no_ungrounded_acceptance {evs : List Event} {j : Journal} (h : Reachable evs j) :
-    Grounded evs j := by
-  induction h with
-  | init =>
-    intro i hi
-    simp [Journal.empty] at hi
-  | @step evs j j' ev _ hstep ih =>
-    obtain ⟨hvalid, happly⟩ := hstep
-    cases ev with
-    | sealed r =>
-      simp only [applyEvent] at happly
-      split at happly
-      · cases happly
-        intro i hi
-        by_cases hlt : i < j.entries.length
-        · simp only [List.getElem_append_left hlt]
-          have ⟨hp, ha⟩ := ih i hlt
-          refine ⟨hp, fun hst => ?_⟩
-          cases ha hst with
-          | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-          | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-        · have heq : i = j.entries.length := by
-            simp at hi; omega
-          subst heq
-          simp [Status.isPending, Status.isAccepted]
-      · cases happly
-    | sending t recs inc =>
-      simp only [applyEvent] at happly
-      cases hm : updateMany j.entries recs _ with
-      | none => rw [hm] at happly; cases happly
-      | some es =>
-        rw [hm] at happly; cases happly
-        exact updateMany_sending_preserves_grounded hvalid.2 hm
-          (fun i hi => (ih i hi).1) evs (.sending t recs inc) (fun i hi => (ih i hi).2)
-    | failed t code detail =>
-      simp only [applyEvent] at happly
-      split at happly
-      · cases hm : updateMany j.entries j.lastMessage _ with
-        | none => rw [hm] at happly; cases happly
-        | some es =>
-          rw [hm] at happly; cases happly
-          exact updateMany_restore_preserves_grounded hm
-            (fun i hi => (ih i hi).1) evs (.failed t code detail) (fun i hi => (ih i hi).2)
-      · cases happly
-        intro i hi
-        have ⟨hp, ha⟩ := ih i hi
-        refine ⟨hp, fun hst => ?_⟩
-        cases ha hst with
-        | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-        | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-    | setAside t sha r =>
-      simp only [applyEvent] at happly
-      cases ht : takeResult j.entries r with
-      | none => rw [ht] at happly; cases happly
-      | some es =>
-        rw [ht] at happly; cases happly
-        unfold takeResult at ht
-        have hlen : es.length = j.entries.length := updateAt_length ht
-        intro i hi
-        have hi' : i < j.entries.length := by rw [← hlen]; exact hi
-        by_cases heq : i = r.seq
-        · subst heq
-          rw [updateAt_get_eq ht hi']
-          refine ⟨(ih r.seq hi').1, fun hst => ?_⟩
-          cases hvalid with
-          | inl hr => simp [hr, Status.isAccepted] at hst
-          | inr hr => simp [hr, Status.isAccepted] at hst
-        · rw [updateAt_get_ne ht i hi' heq]
-          have ⟨hp, ha⟩ := ih i hi'
-          refine ⟨hp, fun hst => ?_⟩
-          cases ha hst with
-          | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-          | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-    | looked t sha r =>
-      simp only [applyEvent] at happly
-      cases ht : takeResult j.entries r with
-      | none => rw [ht] at happly; cases happly
-      | some es =>
-        rw [ht] at happly; cases happly
-        unfold takeResult at ht
-        have hlen : es.length = j.entries.length := updateAt_length ht
-        intro i hi
-        have hi' : i < j.entries.length := by rw [← hlen]; exact hi
-        by_cases heq : i = r.seq
-        · subst heq
-          rw [updateAt_get_eq ht hi']
-          refine ⟨(ih r.seq hi').1, fun _ => ?_⟩
-          left
-          refine ⟨rfl, .looked t sha r, List.mem_append_right evs (List.Mem.head []), ?_⟩
-          right
-          exact ⟨t, sha, r, rfl, rfl, rfl⟩
-        · rw [updateAt_get_ne ht i hi' heq]
-          have ⟨hp, ha⟩ := ih i hi'
-          refine ⟨hp, fun hst => ?_⟩
-          cases ha hst with
-          | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-          | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-    | stated t r =>
-      simp only [applyEvent] at happly
-      cases ht : takeResult j.entries r with
-      | none => rw [ht] at happly; cases happly
-      | some es =>
-        rw [ht] at happly; dsimp only at happly
-        cases hu : updateAt es r.seq (fun e => { e with stated := true }) with
-        | none => rw [hu] at happly; cases happly
-        | some es' =>
-          rw [hu] at happly; cases happly
-          unfold takeResult at ht
-          have hlen1 : es.length = j.entries.length := updateAt_length ht
-          have hlen2 : es'.length = es.length := updateAt_length hu
-          intro i hi
-          have hi_es : i < es.length := by rw [← hlen2]; exact hi
-          have hi' : i < j.entries.length := by rw [← hlen1]; exact hi_es
-          by_cases heq : i = r.seq
-          · subst heq
-            rw [updateAt_get_eq hu hi_es, updateAt_get_eq ht hi']
-            refine ⟨(ih r.seq hi').1, fun hst => ?_⟩
-            cases hvalid.2 with
-            | inl hacc =>
-              right
-              refine ⟨rfl, hacc, .stated t r, List.mem_append_right evs (List.Mem.head []), ?_⟩
-              exact ⟨t, r, rfl, rfl, hacc⟩
-            | inr hrej => simp [hrej, Status.isAccepted] at hst
-          · rw [updateAt_get_ne hu i hi_es heq, updateAt_get_ne ht i hi' heq]
-            have ⟨hp, ha⟩ := ih i hi'
-            refine ⟨hp, fun hst => ?_⟩
-            cases ha hst with
-            | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-            | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
-    | answered t w csv sha rs =>
-      simp only [applyEvent] at happly
-      cases ha : applyAnsweredResults j.entries csv rs with
-      | none => rw [ha] at happly; cases happly
-      | some es =>
-        rw [ha] at happly; cases happly
-        refine applyAnsweredResults_preserves_grounded (fun _ h => h) ha
-          (fun i hi => (ih i hi).1) ?_
-        intro i hi hst
-        cases (ih i hi).2 hst with
-        | inl h => exact Or.inl ⟨h.1, aeatReported_mono h.2⟩
-        | inr h => exact Or.inr ⟨h.1, h.2.1, personReported_mono h.2.2⟩
+structure Inv (H : String → String) (s : State) : Prop where
+  place : ∀ (i : Nat) (e : Entry), s.journal.entries[i]? = some e → e.record.seq = i
+  told : ∀ r ∈ s.told, OnDisk s r
+  sent : ∀ m ∈ s.sent, ∀ r ∈ m.records, OnDisk s r
+  /-- While a message is on its way its records are `unknown`, and were pending before. -/
+  flight : ∀ f, s.flight = some f → s.journal.lastMessage = f.recs ∧ f.recs ≠ [] ∧
+    f.recs.length ≤ maxRecords ∧ ∀ i ∈ f.recs, ∃ e, s.journal.entries[i]? = some e ∧ e.status = .unknown ∧ e.prior.pending = true
+  batch : 0 < s.journal.batch ∧ s.journal.batch ≤ maxRecords
 
-/-! ### Invariant 4: Generation-order sending and documented set-aside rotation -/
+private theorem mem_queue {j : Journal} {i : Nat} :
+    i ∈ queue j ↔ ∃ e, j.entries[i]? = some e ∧ e.status.pending = true := by
+  unfold queue pendingAt
+  simp only [List.mem_filter, List.mem_range]
+  constructor
+  · rintro ⟨h, hp⟩
+    rw [List.getElem?_eq_getElem h] at hp ⊢
+    exact ⟨_, rfl, by simpa using hp⟩
+  · rintro ⟨e, he, hp⟩
+    exact ⟨(List.getElem?_eq_some_iff.mp he).1, by simp [he, hp]⟩
 
-/-- All pending entries in the journal, in journal order. -/
-def pendingQueue (j : Journal) : List Entry :=
-  j.entries.filter (fun e => e.status.isPending)
+theorem queue_sorted (j : Journal) : (queue j).Pairwise (· < ·) := List.pairwise_lt_range.filter _
 
-/-- Index of the first element in `xs` satisfying `p`, or `0` if none does. -/
-def firstPosOrZero {α : Type} (p : α → Bool) (xs : List α) : Nat :=
-  match xs.findIdx? p with
-  | some idx => idx
-  | none => 0
-
-/-- Next batch of records selected for sending (Orden HAC/1177/2024, arts. 16.1 and 16.2).
-    Normally takes the first `j.batch` pending records in generation order. Only when at least
-    `MAX_SET_ASIDE` consecutive unreadable records have been set aside and a lone record `r` was
-    refused does it rotate past `r` so a readable later record can clear the blockage. -/
-def selectBatch (j : Journal) : List Entry :=
-  let q := pendingQueue j
-  let skip :=
-    if j.setAside ≥ MAX_SET_ASIDE then
-      match j.refused with
-      | some r => firstPosOrZero (fun e => e.record.seq > r) q
-      | none => 0
-    else
-      0
-  (q.drop skip).take j.batch
-
-/-- Strictly ascending list of natural numbers (order preservation predicate). -/
-def StrictlySorted : List Nat → Prop
-  | [] => True
-  | [_] => True
-  | a :: b :: rest => a < b ∧ StrictlySorted (b :: rest)
-
-/-- `entries[i].record.seq = i` holds in every reachable journal state. -/
-theorem seq_matches_index {evs : List Event} {j : Journal} (h : Reachable evs j) :
-    ∀ (i : Nat) (hi : i < j.entries.length), (j.entries[i]'hi).record.seq = i := by
-  induction h with
-  | init =>
-    intro i hi; simp [Journal.empty] at hi
-  | @step evs j j' ev _ hstep ih =>
-    obtain ⟨hvalid, happly⟩ := hstep
-    have hpres := step_preserves_records happly
-    intro i hi
-    by_cases hlt : i < j.entries.length
-    · rw [hpres.2 i hlt]
-      exact ih i hlt
-    · cases ev with
-      | sealed r =>
-        simp only [applyEvent] at happly
-        split at happly
-        · cases happly
-          have heq : i = j.entries.length := by simp at hi; omega
-          subst heq
-          simp
-          exact hvalid
-        · cases happly
-      | sending _ recs _ =>
-        simp only [applyEvent] at happly
-        cases hm : updateMany j.entries recs _ with
-        | none => rw [hm] at happly; cases happly
-        | some es => rw [hm] at happly; cases happly; rw [updateMany_length hm] at hi; exact absurd hi hlt
-      | failed _ code _ =>
-        simp only [applyEvent] at happly
-        split at happly
-        · cases hm : updateMany j.entries j.lastMessage _ with
-          | none => rw [hm] at happly; cases happly
-          | some es => rw [hm] at happly; cases happly; rw [updateMany_length hm] at hi; exact absurd hi hlt
-        · cases happly; exact absurd hi hlt
-      | setAside _ _ r =>
-        simp only [applyEvent] at happly
-        cases ht : takeResult j.entries r with
-        | none => rw [ht] at happly; cases happly
-        | some es => rw [ht] at happly; cases happly; unfold takeResult at ht; rw [updateAt_length ht] at hi; exact absurd hi hlt
-      | looked _ _ r =>
-        simp only [applyEvent] at happly
-        cases ht : takeResult j.entries r with
-        | none => rw [ht] at happly; cases happly
-        | some es => rw [ht] at happly; cases happly; unfold takeResult at ht; rw [updateAt_length ht] at hi; exact absurd hi hlt
-      | stated _ r =>
-        simp only [applyEvent] at happly
-        cases ht : takeResult j.entries r with
-        | none => rw [ht] at happly; cases happly
-        | some es =>
-          rw [ht] at happly; dsimp only at happly
-          cases hu : updateAt es r.seq (fun e => { e with stated := true }) with
-          | none => rw [hu] at happly; cases happly
-          | some es' =>
-            rw [hu] at happly; cases happly; unfold takeResult at ht
-            rw [updateAt_length hu, updateAt_length ht] at hi; exact absurd hi hlt
-      | answered _ _ csv _ rs =>
-        simp only [applyEvent] at happly
-        cases ha : applyAnsweredResults j.entries csv rs with
-        | none => rw [ha] at happly; cases happly
-        | some es => rw [ha] at happly; cases happly; rw [applyAnsweredResults_length ha] at hi; exact absurd hi hlt
-
-private theorem strictlySorted_of_indexed {xs : List Entry}
-    (h : ∀ (i j : Nat) (hi : i < xs.length) (hj : j < xs.length), i < j → (xs[i]'hi).record.seq < (xs[j]'hj).record.seq) :
-    StrictlySorted (xs.map (fun e => e.record.seq)) := by
-  induction xs with
-  | nil => trivial
-  | cons x xs ih =>
-    cases xs with
-    | nil => trivial
-    | cons y ys =>
-      constructor
-      · exact h 0 1 (by simp) (by simp) (by omega)
-      · apply ih
-        intro i j hi hj hij
-        exact h (i + 1) (j + 1) (Nat.succ_lt_succ hi) (Nat.succ_lt_succ hj) (Nat.succ_lt_succ hij)
-
-private theorem strictlySorted_filter {xs : List Entry} (p : Entry → Bool)
-    (h : StrictlySorted (xs.map (fun e => e.record.seq))) :
-    StrictlySorted ((xs.filter p).map (fun e => e.record.seq)) := by
-  -- Stronger helper: also preserves lower bound.
-  have go : ∀ (l : List Entry), StrictlySorted (l.map (fun e => e.record.seq)) →
-      StrictlySorted ((l.filter p).map (fun e => e.record.seq)) ∧
-      ∀ (k : Nat), (∀ e ∈ l, k < e.record.seq) → ∀ e ∈ l.filter p, k < e.record.seq := by
-    intro l hl
-    refine ⟨?_, fun k hk e he => hk e (List.mem_filter.mp he).1⟩
-    induction l with
-    | nil => trivial
-    | cons x xs ih =>
-      simp only [List.filter_cons]
-      have hxs : StrictlySorted (xs.map (fun e => e.record.seq)) := by
-        cases xs with
-        | nil => trivial
-        | cons y ys => exact hl.2
-      have hlt_all : ∀ e ∈ xs, x.record.seq < e.record.seq := by
-        clear ih hxs
-        induction xs generalizing x with
-        | nil => intro _ hm; cases hm
-        | cons y ys ihy =>
-          intro e hm
-          cases hm with
-          | head => exact hl.1
-          | tail _ hmem =>
-            exact Nat.lt_trans hl.1 (ihy y hl.2 e hmem)
+theorem choice_sublist (j : Journal) : (choice j).Sublist (queue j) := by
+  unfold choice
+  refine (List.take_sublist _ _).trans ?_
+  cases j.refused with
+  | none => simp
+  | some r =>
+    by_cases h : maxAside ≤ j.asideCount
+    · simp only [h, ite_true]
       split
-      · have ih_res := ih hxs
-        cases hfilt : xs.filter p with
-        | nil => trivial
-        | cons y ys =>
-          simp only [List.map_cons]
-          refine ⟨hlt_all y (List.mem_filter.mp (hfilt ▸ List.Mem.head ys)).1, ?_⟩
-          rw [hfilt] at ih_res
-          exact ih_res
-      · exact ih hxs
-  exact (go xs h).1
+      · exact List.Sublist.refl _
+      · exact List.dropWhile_sublist _
+    · simp [h]
 
-private theorem strictlySorted_drop {xs : List Nat} (n : Nat) (h : StrictlySorted xs) :
-    StrictlySorted (xs.drop n) := by
-  induction n generalizing xs with
-  | zero => exact h
-  | succ k ih =>
-    cases xs with
-    | nil => trivial
-    | cons x xs =>
-      simp only [List.drop_succ_cons]
-      cases xs with
-      | nil => exact ih trivial
-      | cons y ys => exact ih h.2
+private theorem next_send {j : Journal} {now : Int} {recs : List Nat} {inc : Bool} (h : next j now = .send recs inc) :
+    recs = choice j ∧ recs ≠ [] ∧ left j now ≤ 0 := by
+  unfold next at h
+  dsimp only at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i h1 h2
+      simp only [Next.send.injEq] at h
+      exact ⟨h.1.symm, h.1 ▸ h1, by omega⟩
 
-private theorem strictlySorted_take {xs : List Nat} (n : Nat) (h : StrictlySorted xs) :
-    StrictlySorted (xs.take n) := by
-  induction n generalizing xs with
-  | zero => trivial
-  | succ k ih =>
-    cases xs with
-    | nil => trivial
-    | cons x xs =>
-      cases k with
-      | zero => trivial
-      | succ m =>
-        cases xs with
-        | nil => trivial
-        | cons y ys =>
-          exact ⟨h.1, ih h.2⟩
+/-- What an answer does to one entry of the message. -/
+inductive Outcome (e : Entry) (a : Answer) : Entry → Prop where
+  | same : Outcome e a e
+  | back : Outcome e a { e with status := e.prior }
+  | aside (code : Option String) (status : Status) : status = .needsReview ∨ status = .rejected →
+      Outcome e a (take { seq := e.record.seq, status, code } e)
+  | told (wait : Option Int) (csv : Option String) (ls : List Line) (r : Result) (csv' : Option String) :
+      a = .lines wait csv ls → resultOf ls e = some r → Outcome e a { take r e with csv := csv' }
 
-/-- Theorem (Orden HAC/1177/2024, art. 16.1):
-    For every reachable journal state, `selectBatch j` is always strictly ordered by generation
-    sequence number `seq`. -/
-theorem batch_strictly_ordered {evs : List Event} {j : Journal} (h : Reachable evs j) :
-    StrictlySorted ((selectBatch j).map (fun e => e.record.seq)) := by
-  have hall : StrictlySorted (j.entries.map (fun e => e.record.seq)) := by
-    apply strictlySorted_of_indexed
-    intro a b ha hb hab
-    rw [seq_matches_index h a ha, seq_matches_index h b hb]
-    exact hab
-  have hq : StrictlySorted ((pendingQueue j).map (fun e => e.record.seq)) :=
-    strictlySorted_filter _ hall
-  unfold selectBatch
-  rw [List.map_take, List.map_drop]
-  exact strictlySorted_take _ (strictlySorted_drop _ hq)
+theorem resultOf_seq {ls : List Line} {e : Entry} {r : Result} (h : resultOf ls e = some r) : r.seq = e.record.seq := by
+  unfold resultOf at h
+  split at h
+  · cases h
+  · rename_i r' others heq
+    have hr : r' ∈ (ls.filter (·.names e.record)).map (verdict e) := by rw [heq]; simp
+    obtain ⟨l, _, hl⟩ := List.mem_map.mp hr
+    split at h <;> cases h
+    · rfl
+    · rw [← hl]; rfl
 
-/-- Theorem (Orden HAC/1177/2024, art. 16.1):
-    Whenever the queue is not in the documented set-aside rotation mode (`setAside < MAX_SET_ASIDE`
-    or `refused = none`), `selectBatch j` selects the exact prefix of pending records in generation
-    order (strict FIFO up to `j.batch`). -/
-theorem batch_fifo_when_normal (j : Journal)
-    (h : j.setAside < MAX_SET_ASIDE ∨ j.refused = none) :
-    selectBatch j = (pendingQueue j).take j.batch := by
-  unfold selectBatch
+/-- One answer about a record, in full. -/
+theorem heldBy_known {e : Entry} {m : List Found} {r : Result} (h : heldBy e m = .known r) :
+    r.seq = e.record.seq ∧ (r.status = .rejected ∨
+      ∃ f ∈ m, f.issuer = e.record.body.issuer ∧ f.number = e.record.body.number ∧ f.date = e.record.body.date ∧
+        ((e.record.op = .alta ∧ f.digest = some e.record.body.digest) ∨ (e.record.op = .cancel ∧ f.state = .cancelled))) := by
+  unfold heldBy at h
+  dsimp only at h
+  cases hf : m.find? fun f =>
+      f.issuer == e.record.body.issuer && f.number == e.record.body.number && f.date == e.record.body.date with
+  | none => rw [hf] at h; cases h
+  | some f =>
+    rw [hf] at h
+    have hm := List.mem_of_find?_eq_some hf
+    have hp := List.find?_some hf
+    simp only [Bool.and_eq_true, beq_iff_eq] at hp
+    dsimp only at h
+    cases hop : e.record.op <;> cases hst : f.state <;> simp only [hop, hst] at h <;> (repeat' split at h) <;>
+      first
+        | (cases h; done)
+        | (cases h; exact ⟨rfl, Or.inl rfl⟩)
+        | (cases h; exact ⟨rfl, Or.inr ⟨f, hm, hp.1.1, hp.1.2, hp.2, by simp_all⟩⟩)
+
+theorem heldBy_seq {e : Entry} {m : List Found} {r : Result} (h : heldBy e m = .known r) : r.seq = e.record.seq :=
+  (heldBy_known h).1
+
+theorem look_seq {e : Entry} {found : List (List Found)} {b : Bool} {r : Result} (h : look e found b = some r) :
+    r.seq = e.record.seq := by
+  induction found generalizing b with
+  | nil => unfold look at h; split at h <;> cases h; rfl
+  | cons m ms ih =>
+    unfold look at h
+    split at h
+    · cases h; exact heldBy_seq (by assumption)
+    · exact ih h
+    · exact ih h
+
+private theorem conclude_unsealed (j : Journal) (recs : List Nat) (a : Answer) : isSealed (conclude j recs a) = none := by
+  unfold conclude
+  repeat' split
+  all_goals rfl
+
+/-- An answer touches the entries of the message, and no other. -/
+theorem conclude_touch {j : Journal} {recs : List Nat} (a : Answer) (last : j.lastMessage = recs)
+    (place : ∀ (i : Nat) (e : Entry), j.entries[i]? = some e → e.record.seq = i)
+    {i : Nat} {e : Entry} (he : j.entries[i]? = some e) :
+    (i ∉ recs → touch j (conclude j recs a) i e = e) ∧ Outcome e a (touch j (conclude j recs a) i e) := by
+  have failed : ∀ f, (i ∉ recs → touch j (.failed f) i e = e) ∧ Outcome e a (touch j (.failed f) i e) := by
+    intro f
+    simp only [touch, last]
+    constructor
+    · intro h; simp [h]
+    · split
+      · exact .back
+      · exact .same
+  cases a with
+  | lines wait csv ls =>
+    simp only [conclude, touch]
+    split
+    · exact ⟨fun _ => rfl, .same⟩
+    · rename_i r hr
+      have hmem := List.mem_of_find?_eq_some hr
+      have hseq : r.seq = i := by simpa using List.find?_some hr
+      obtain ⟨k, hk, hb⟩ := List.mem_filterMap.mp hmem
+      obtain ⟨e', he', hres⟩ := Option.bind_eq_some_iff.mp hb
+      have hki : k = i := by rw [← place k e' he', ← resultOf_seq hres, hseq]
+      subst hki
+      rw [he] at he'; cases he'
+      exact ⟨fun h => absurd hk h, .told wait csv ls r _ rfl hres⟩
+  | fault f =>
+    cases f with
+    | unreadable code =>
+      simp only [conclude]
+      split
+      · rename_i seq
+        split
+        · simp only [touch]
+          constructor
+          · intro h; simp at h; simp [h]
+          · split
+            · rename_i h
+              subst h
+              rw [← place i e he]
+              refine .aside (some code) _ ?_
+              split <;> simp
+            · exact .same
+        · exact failed _
+      · exact failed _
+    | refusedMessage => exact failed _
+    | refusedCertificate => exact failed _
+    | noAnswer => exact failed _
+
+private theorem lt_of_get {j : Journal} {i : Nat} {e : Entry} (h : j.entries[i]? = some e) : i < j.entries.length :=
+  (List.getElem?_eq_some_iff.mp h).1
+
+private theorem judge_new {H : String → String} {j : Journal} {q : Request} {now : Int} {r : Record}
+    (h : judge H j q now = .new r) :
+    j.entries.find? (·.record.requestId == q.requestId) = none ∧
+    (ofNumber j q.content.number).any (·.record.body.date != q.content.date) = false ∧
+    ∃ mark time, markOf (history j q.content.number) q = .ok mark ∧ stamp j now = some time ∧
+      r = { seq := j.entries.length, requestId := q.requestId, request := q.request, op := q.op, mark,
+            sealedAt := time, version := q.version, body := sealed H (j.entries.map (·.record.body)) q.content } := by
+  unfold judge at h
+  split at h
+  · split at h <;> cases h
+  · rename_i hf
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i hd
+        split at h
+        · cases h
+        · cases h
+        · rename_i mark time hm ht
+          cases h
+          exact ⟨hf, by simpa using hd, mark, time, hm, ht, rfl⟩
+
+theorem inv_start (H : String → String) : Inv H start where
+  place := by simp [start, Journal.empty]
+  told := by simp [start]
+  sent := by simp [start]
+  flight := by simp [start]
+  batch := by simp [start, Journal.empty, maxRecords]
+
+/-- The parts of the invariant about places, for any event but a new record. -/
+private theorem place_apply {j : Journal} {ev : Event} (hu : isSealed ev = none)
+    (place : ∀ (i : Nat) (e : Entry), j.entries[i]? = some e → e.record.seq = i) :
+    ∀ (i : Nat) (e : Entry), (apply j ev).entries[i]? = some e → e.record.seq = i := by
+  intro i e h
+  rw [get_apply j ev hu] at h
+  obtain ⟨e₀, he₀, rfl⟩ := Option.map_eq_some_iff.mp h
+  rw [touch_record]; exact place i e₀ he₀
+
+theorem inv_step {H : String → String} {s s' : State} {l : Label} (inv : Inv H s) (h : Step H s l s') : Inv H s' := by
+  have keepTold : ∀ r ∈ s.told, OnDisk s' r := fun r hr => onDisk_step h (inv.told r hr)
+  have keepSent : ∀ m ∈ s.sent, ∀ r ∈ m.records, OnDisk s' r := fun m hm r hr => onDisk_step h (inv.sent m hm r hr)
   cases h with
-  | inl hlt =>
-    have hnot : ¬ (j.setAside ≥ MAX_SET_ASIDE) := Nat.not_le.mpr hlt
-    simp [hnot]
-  | inr hnone =>
-    simp [hnone]
+  | sealNew q now r crash hd =>
+    obtain ⟨_, _, mark, time, _, _, hr⟩ := judge_new hd
+    have hseq : r.seq = s.journal.entries.length := by rw [hr]
+    have new : (apply s.journal (.sealed r)).entries[r.seq]?.map (·.record) = some r := by
+      rw [get_sealed]; simp [hseq, fresh]
+    refine ⟨?_, ?_, keepSent, ?_, inv.batch⟩
+    · intro i e he
+      dsimp only at he
+      rw [get_sealed] at he
+      split at he
+      · exact inv.place i e he
+      · split at he
+        · cases he; simp [fresh, *]
+        · cases he
+    · intro x hx
+      cases crash
+      · rcases List.mem_cons.mp hx with rfl | hx
+        · exact new
+        · exact keepTold x hx
+      · exact keepTold x hx
+    · intro f hf
+      obtain ⟨h1, h2, h4, h3⟩ := inv.flight f hf
+      refine ⟨h1, h2, h4, fun i hi => ?_⟩
+      obtain ⟨e, he, hs⟩ := h3 i hi
+      exact ⟨e, by dsimp only; rw [get_sealed, ite_eq_left (lt_of_get he)]; exact he, hs⟩
+  | sealAgain q now r hd =>
+    refine ⟨inv.place, ?_, inv.sent, inv.flight, inv.batch⟩
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · unfold judge at hd
+      split at hd
+      · rename_i e he
+        split at hd <;> cases hd
+        obtain ⟨i, hi, he⟩ := List.getElem_of_mem (List.mem_of_find?_eq_some he)
+        have hg : s.journal.entries[i]? = some e := by rw [List.getElem?_eq_getElem hi, he]
+        show s.journal.entries[e.record.seq]?.map (·.record) = some e.record
+        rw [inv.place i e hg, hg]; rfl
+      · split at hd
+        · cases hd
+        · split at hd
+          · cases hd
+          · split at hd <;> cases hd
+    · exact inv.told x hx
+  | choose now recs inc hf hn =>
+    obtain ⟨hc, hne, _⟩ := next_send hn
+    refine ⟨place_apply rfl inv.place, keepTold, keepSent, ?_, inv.batch⟩
+    intro f hf'
+    cases hf'
+    refine ⟨rfl, hne, ?_, fun i hi => ?_⟩
+    · rw [hc]
+      exact Nat.le_trans (by unfold choice; exact List.length_take_le _ _) inv.batch.2
+    obtain ⟨e, he, hp⟩ := mem_queue.mp ((choice_sublist _).subset (hc ▸ hi))
+    exact ⟨_, by dsimp only; rw [get_apply _ _ rfl, he]; rfl, by simp [touch, hi], by simpa [touch, hi] using hp⟩
+  | leave f hf hg =>
+    refine ⟨inv.place, inv.told, ?_, ?_, inv.batch⟩
+    · intro m hm r hr
+      rcases List.mem_append.mp hm with hm | hm
+      · exact inv.sent m hm r hr
+      · simp only [List.mem_singleton] at hm
+        subst hm
+        obtain ⟨i, _, hi⟩ := List.mem_filterMap.mp hr
+        obtain ⟨e, he, rfl⟩ := Option.map_eq_some_iff.mp hi
+        show s.journal.entries[e.record.seq]?.map (·.record) = some e.record
+        rw [inv.place i e he, he]; rfl
+    · intro f' hf'
+      cases hf'
+      exact inv.flight f hf
+  | conclude f a hf hg =>
+    refine ⟨place_apply (conclude_unsealed _ _ _) inv.place, keepTold, keepSent, by simp, ?_⟩
+    obtain ⟨h1, h2, h4, _⟩ := inv.flight f hf
+    have hlen : 0 < f.recs.length := List.length_pos_iff.mpr h2
+    have hbatch := inv.batch
+    generalize conclude s.journal f.recs a = ev
+    cases ev with
+    | failed f => cases f <;> simp [apply, h1] <;> first | omega | exact hbatch
+    | _ => simp [apply, maxRecords] <;> exact hbatch
+
+  | look i e found r hf he hs hl => exact ⟨place_apply rfl inv.place, keepTold, keepSent, by simp [hf], inv.batch⟩
+  | person i e held he hs =>
+    refine ⟨place_apply rfl inv.place, keepTold, keepSent, ?_, inv.batch⟩
+    intro f hf
+    obtain ⟨h1, h2, h4, h3⟩ := inv.flight f hf
+    refine ⟨h1, h2, h4, fun k hk => ?_⟩
+    obtain ⟨e', he', hu, hp⟩ := h3 k hk
+    have hne : k ≠ e.record.seq := by
+      rw [inv.place i e he]; intro h; subst h; rw [he] at he'; cases he'; rw [hs] at hu; cases hu
+    exact ⟨e', by dsimp only; rw [get_apply _ _ rfl, he']; simp [touch, hne], hu, hp⟩
+  | crash => exact ⟨inv.place, inv.told, inv.sent, by simp, inv.batch⟩
+
+theorem Reachable.inv {H : String → String} {s : State} (h : Reachable H s) : Inv H s := by
+  induction h with
+  | start => exact inv_start H
+  | step _ st ih => exact inv_step ih st
+
+/-- **What the caller was told of is never lost**: from then on, in every state, that very record is in its place. -/
+theorem what_was_acknowledged_stays {H : String → String} {s t : State} (h : Reachable H s) (l : Later H s t)
+    {r : Record} (hr : r ∈ s.told) : t.journal.entries[r.seq]?.map (·.record) = some r := by
+  have h0 : OnDisk s r := h.inv.told r hr
+  induction l with
+  | now => exact h0
+  | step _ st ih => exact onDisk_step st ih
+
+/-- **Always the same bytes.** What any message carried under a place is what the journal holds there now. -/
+theorem messages_carry_what_was_sealed {H : String → String} {s : State} (h : Reachable H s) {m : Message}
+    (hm : m ∈ s.sent) {r : Record} (hr : r ∈ m.records) : s.journal.entries[r.seq]?.map (·.record) = some r :=
+  h.inv.sent m hm r hr
+
+/-! ### The word of the AEAT is final and has a source -/
+
+/-- An entry changes only while it waits for an answer or for a person. -/
+theorem settled_is_final_step {H : String → String} {s s' : State} {l : Label} (inv : Inv H s) (h : Step H s l s')
+    {i : Nat} {e : Entry} (he : s.journal.entries[i]? = some e) (hs : e.status.settled = true) :
+    s'.journal.entries[i]? = some e := by
+  have notUnknown : e.status ≠ .unknown := by intro h; rw [h] at hs; cases hs
+  have notReview : e.status ≠ .needsReview := by intro h; rw [h] at hs; cases hs
+  cases h with
+  | sealNew q now r crash hd => dsimp only; rw [get_sealed, ite_eq_left (lt_of_get he)]; exact he
+  | sealAgain => exact he
+  | choose now recs inc hf hn =>
+    dsimp only; rw [get_apply _ _ rfl, he]
+    have : i ∉ recs := by
+      intro hi
+      obtain ⟨e', he', hp⟩ := mem_queue.mp ((choice_sublist _).subset ((next_send hn).1 ▸ hi))
+      rw [he] at he'; cases he'
+      revert hs hp; cases e.status <;> simp [Status.settled, Status.pending, Status.held]
+    simp [touch, this]
+  | leave => exact he
+  | conclude f a hf hg =>
+    obtain ⟨h1, _, _, h3⟩ := inv.flight f hf
+    dsimp only; rw [get_apply _ _ (conclude_unsealed _ _ _), he]
+    have : i ∉ f.recs := by
+      intro hi; obtain ⟨e', he', hu, _⟩ := h3 i hi; rw [he] at he'; cases he'; exact notUnknown hu
+    simp [(conclude_touch a h1 inv.place he).1 this]
+  | look k e' found r hf hk hr hl =>
+    dsimp only; rw [get_apply _ _ rfl, he]
+    have : i ≠ r.seq := by
+      intro hi
+      have : r.seq = e'.record.seq := look_seq hl
+      rw [this, inv.place k e' hk] at hi; subst hi; rw [he] at hk; cases hk; exact notReview hr
+    simp [touch, this]
+  | person k e' held hk hr =>
+    dsimp only; rw [get_apply _ _ rfl, he]
+    have : i ≠ e'.record.seq := by
+      rw [inv.place k e' hk]; intro hi; subst hi; rw [he] at hk; cases hk; exact notReview hr
+    simp [touch, this]
+  | crash => exact he
+
+/-- **A record that the AEAT has accepted or refused is never sent again, and what is told of it never changes.** -/
+theorem settled_is_final {H : String → String} {s t : State} (h : Reachable H s) (l : Later H s t) {i : Nat} {e : Entry}
+    (he : s.journal.entries[i]? = some e) (hs : e.status.settled = true) : t.journal.entries[i]? = some e := by
+  induction l with
+  | now => exact he
+  | step l st ih => exact settled_is_final_step (h.later l).inv st ih hs
+
+/-- A line of an answer that names this record and says this of it. -/
+def LineSays (a : Answer) (r : Record) (s : Status) : Prop :=
+  ∃ wait csv ls, a = .lines wait csv ls ∧ ∃ l ∈ ls, l.names r = true ∧
+    l.verdict = (if s = .accepted then .correct else .correctWithErrors)
+
+/-- The AEAT, asked, shows this very record, or that the invoice that it cancels is cancelled. -/
+def Shown (found : List (List Found)) (r : Record) : Prop :=
+  ∃ month ∈ found, ∃ f ∈ month, f.issuer = r.body.issuer ∧ f.number = r.body.number ∧ f.date = r.body.date ∧
+    ((r.op = .alta ∧ f.digest = some r.body.digest) ∨ (r.op = .cancel ∧ f.state = .cancelled))
+
+/-- Where an accepted status comes from. -/
+def Grounds (s : State) (e : Entry) : Prop :=
+  (e.stated = true ∧ .person e.record true ∈ s.heard) ∨
+  (e.stated = false ∧
+    ((∃ m ∈ s.sent, e.record ∈ m.records ∧ ∃ a, .answer m a ∈ s.heard ∧ LineSays a e.record e.status) ∨
+     (∃ found, .look e.record found ∈ s.heard ∧ Shown found e.record)))
+
+def WasSent (s : State) (r : Record) : Prop := ∃ m ∈ s.sent, r ∈ m.records
+
+/-- What holds of the history. -/
+structure Past (s : State) : Prop where
+  gone : ∀ f, s.flight = some f → f.gone = true →
+    { records := at_ s.journal f.recs, rotated := f.rotated } ∈ s.sent
+  held : ∀ (i : Nat) (e : Entry), s.journal.entries[i]? = some e → e.status.held = true → Grounds s e
+  first : ∀ (i : Nat) (e : Entry), s.journal.entries[i]? = some e → e.status.pending = false → WasSent s e.record
+  line : ∀ f, s.flight = some f → f.rotated = false → ∀ i ∈ f.recs, ∀ k < i, ∀ e, s.journal.entries[k]? = some e →
+    k ∈ f.recs ∨ WasSent s e.record
+  order : ∀ pre m post, s.sent = pre ++ m :: post → m.rotated = false → ∀ r ∈ m.records, ∀ k < r.seq, ∀ e,
+    s.journal.entries[k]? = some e → ∃ m' ∈ pre ++ [m], e.record ∈ m'.records
+  sorted : ∀ m ∈ s.sent, (m.records.map (·.seq)).Pairwise (· < ·) ∧ m.records.length ≤ maxRecords
+  flightSorted : ∀ f, s.flight = some f → f.recs.Pairwise (· < ·)
+
+private theorem look_shown {e : Entry} {found : List (List Found)} {b : Bool} {r : Result} (h : look e found b = some r)
+    (hr : r.status.held = true) : Shown found e.record := by
+  induction found generalizing b with
+  | nil => unfold look at h; split at h <;> cases h; cases hr
+  | cons m ms ih =>
+    have up : Shown ms e.record → Shown (m :: ms) e.record := fun ⟨x, hx, y⟩ => ⟨x, List.mem_cons_of_mem _ hx, y⟩
+    unfold look at h
+    split at h
+    · rename_i hk
+      cases h
+      rcases (heldBy_known hk).2 with h | ⟨f, hf, h⟩
+      · rw [h] at hr; cases hr
+      · exact ⟨m, by simp, f, hf, h⟩
+    · exact up (ih h)
+    · exact up (ih h)
+
+private theorem resultOf_line {wait : Option Int} {csv : Option String} {ls : List Line} {e : Entry} {r : Result}
+    (h : resultOf ls e = some r) (hr : r.status.held = true) : LineSays (.lines wait csv ls) e.record r.status := by
+  unfold resultOf at h
+  split at h
+  · cases h
+  · rename_i r' others heq
+    have hmem : r' ∈ (ls.filter (·.names e.record)).map (verdict e) := by rw [heq]; simp
+    obtain ⟨l, hl, hv⟩ := List.mem_map.mp hmem
+    obtain ⟨hl, hn⟩ := List.mem_filter.mp hl
+    split at h <;> cases h
+    · cases hr
+    · refine ⟨wait, csv, ls, rfl, l, hl, hn, ?_⟩
+      subst hv
+      revert hr
+      unfold verdict
+      cases l.verdict <;> dsimp only <;> (try split) <;> simp_all [Status.held]
+
+private theorem at_apply {j : Journal} (ev : Event) {recs : List Nat}
+    (h : ∀ i ∈ recs, ∃ e, j.entries[i]? = some e) : at_ (apply j ev) recs = at_ j recs := by
+  induction recs with
+  | nil => rfl
+  | cons i recs ih =>
+    have ih := ih fun k hk => h k (by simp [hk])
+    obtain ⟨e, he⟩ := h i (by simp)
+    have hlt := lt_of_get he
+    have hi : ((apply j ev).entries[i]?).map (·.record) = (j.entries[i]?).map (·.record) := by
+      rw [← List.getElem?_map, ← List.getElem?_map, records_apply, List.getElem?_append_left (by simpa using hlt)]
+    unfold at_ at *
+    rw [List.filterMap_cons, List.filterMap_cons, hi, ih]
+
+private theorem WasSent.mono {s s' : State} {r : Record} (h : WasSent s r) (hs : s.sent ⊆ s'.sent) : WasSent s' r :=
+  let ⟨m, hm, hr⟩ := h; ⟨m, hs hm, hr⟩
+
+private theorem Grounds.mono {s s' : State} {e : Entry} (h : Grounds s e) (hs : s.sent ⊆ s'.sent)
+    (hh : s.heard ⊆ s'.heard) : Grounds s' e := by
+  rcases h with ⟨h1, h2⟩ | ⟨h1, ⟨m, hm, hr, a, ha, hl⟩ | ⟨found, hf, hl⟩⟩
+  · exact Or.inl ⟨h1, hh h2⟩
+  · exact Or.inr ⟨h1, Or.inl ⟨m, hs hm, hr, a, hh ha, hl⟩⟩
+  · exact Or.inr ⟨h1, Or.inr ⟨found, hh hf, hl⟩⟩
+
+/-- For a journal that only grew or changed entries, an entry of the new one was there before with the same record. -/
+private theorem get_old {j : Journal} {ev : Event} (hu : isSealed ev = none) {i : Nat} {e : Entry}
+    (h : (apply j ev).entries[i]? = some e) : ∃ e₀, j.entries[i]? = some e₀ ∧ e = touch j ev i e₀ ∧ e.record = e₀.record := by
+  rw [get_apply j ev hu] at h
+  obtain ⟨e₀, he₀, rfl⟩ := Option.map_eq_some_iff.mp h
+  exact ⟨e₀, he₀, rfl, touch_record _ _ _ _⟩
+
+/-- A choice that is not rotated takes the oldest pending records. -/
+private theorem choice_takes_the_oldest {j : Journal} (hr : rotated j = false) {i k : Nat} (hi : i ∈ choice j) (hk : k < i)
+    (hq : k ∈ queue j) : k ∈ choice j := by
+  have hc : choice j = (queue j).take j.batch := by
+    unfold choice
+    unfold rotated at hr
+    cases h : j.refused with
+    | none => simp
+    | some r => rw [h] at hr; simp at hr; simp [Nat.not_le.mpr hr]
+  rw [hc] at hi ⊢
+  have hs := queue_sorted j
+  rw [← List.take_append_drop j.batch (queue j)] at hs hq
+  rcases List.mem_append.mp hq with h | h
+  · exact h
+  · exact absurd ((List.pairwise_append.mp hs).2.2 i hi k h) (by omega)
+
+private theorem at_seqs {j : Journal} (place : ∀ (i : Nat) (e : Entry), j.entries[i]? = some e → e.record.seq = i)
+    {recs : List Nat} (h : ∀ i ∈ recs, ∃ e, j.entries[i]? = some e) : (at_ j recs).map (·.seq) = recs := by
+  induction recs with
+  | nil => rfl
+  | cons i recs ih =>
+    obtain ⟨e, he⟩ := h i (by simp)
+    have := ih (fun k hk => h k (by simp [hk]))
+    unfold at_ at *
+    simp [he, place i e he, this]
+
+private theorem mem_at {j : Journal} {recs : List Nat} {i : Nat} {e : Entry} (hi : i ∈ recs) (he : j.entries[i]? = some e) :
+    e.record ∈ at_ j recs := List.mem_filterMap.mpr ⟨i, hi, by rw [he]; rfl⟩
+
+theorem past_start : Past start where
+  gone := by simp [start]
+  held := by simp [start, Journal.empty]
+  first := by simp [start, Journal.empty]
+  line := by simp [start]
+  order := by simp [start]
+  sorted := by simp [start]
+  flightSorted := by simp [start]
+
+/-- The parts that only a change of the journal can break, for an event that adds no record. -/
+private theorem past_event {s : State} (past : Past s) (inv : Inv H s) {ev : Event} (hu : isSealed ev = none)
+    {heard : List Heard} (hh : s.heard ⊆ heard) {flight : Option Flight}
+    (hf : ∀ f, flight = some f → s.flight = some f)
+    (change : ∀ (i : Nat) (e : Entry), s.journal.entries[i]? = some e →
+      let e' := touch s.journal ev i e
+      (e'.status.held = true → e.status.held = false → Grounds { s with heard } e') ∧
+      (e'.status.held = true → e.status.held = true → e' = e) ∧
+      (e'.status.pending = false → e.status.pending = true → WasSent s e.record)) :
+    Past { s with journal := apply s.journal ev, flight, heard } where
+  gone f h1 h2 := by
+    have h := past.gone f (hf f h1) h2
+    have h3 := (inv.flight f (hf f h1)).2.2.2
+    dsimp only
+    rw [at_apply ev (fun i hi => (h3 i hi).imp fun _ h => h.1)]; exact h
+  held i e h hs := by
+    obtain ⟨e₀, he₀, rfl, _⟩ := get_old hu h
+    have c := change i e₀ he₀
+    by_cases h0 : e₀.status.held = true
+    · rw [c.2.1 hs h0]
+      exact (past.held i e₀ he₀ h0).mono (List.Subset.refl _) hh
+    · exact c.1 hs (by simpa using h0)
+  first i e h hs := by
+    obtain ⟨e₀, he₀, rfl, hr⟩ := get_old hu h
+    rw [hr]
+    by_cases h0 : e₀.status.pending = true
+    · exact (change i e₀ he₀).2.2 hs h0
+    · exact past.first i e₀ he₀ (by simpa using h0)
+  line f h1 h2 i hi k hk e h := by
+    obtain ⟨e₀, he₀, _, hr⟩ := get_old hu h
+    rw [hr]; exact past.line f (hf f h1) h2 i hi k hk e₀ he₀
+  order pre m post h1 h2 r hr k hk e h := by
+    obtain ⟨e₀, he₀, _, hr'⟩ := get_old hu h
+    rw [hr']; exact past.order pre m post h1 h2 r hr k hk e₀ he₀
+  sorted := past.sorted
+  flightSorted f h := past.flightSorted f (hf f h)
+
+theorem past_step {H : String → String} {s s' : State} {l : Label} (inv : Inv H s) (past : Past s) (h : Step H s l s') :
+    Past s' := by
+  cases h with
+  | sealNew q now r crash hd =>
+    have hseq : r.seq = s.journal.entries.length := by obtain ⟨_, _, _, _, _, _, hr⟩ := judge_new hd; rw [hr]
+    -- A record before some place that is taken is an old one.
+    have old : ∀ (i : Nat) (e : Entry), i < s.journal.entries.length →
+        (apply s.journal (.sealed r)).entries[i]? = some e → s.journal.entries[i]? = some e := by
+      intro i e hi h; rwa [get_sealed, ite_eq_left hi] at h
+    have split : ∀ (i : Nat) (e : Entry), (apply s.journal (.sealed r)).entries[i]? = some e →
+        s.journal.entries[i]? = some e ∨ e = fresh r := by
+      intro i e h
+      rw [get_sealed] at h
+      split at h
+      · exact Or.inl h
+      · split at h <;> cases h; exact Or.inr rfl
+    refine ⟨?_, ?_, ?_, ?_, ?_, past.sorted, past.flightSorted⟩
+    · intro f h1 h2
+      have h3 := (inv.flight f h1).2.2.2
+      dsimp only
+      rw [at_apply _ (fun i hi => (h3 i hi).imp fun _ h => h.1)]; exact past.gone f h1 h2
+    · intro i e h hs
+      rcases split i e h with h | rfl
+      · exact (past.held i e h hs).mono (List.Subset.refl _) (List.Subset.refl _)
+      · cases hs
+    · intro i e h hs
+      rcases split i e h with h | rfl
+      · exact past.first i e h hs
+      · cases hs
+    · intro f h1 h2 i hi k hk e h
+      obtain ⟨e', he', _⟩ := (inv.flight f h1).2.2.2 i hi
+      exact past.line f h1 h2 i hi k hk e (old k e (Nat.lt_trans hk (lt_of_get he')) h)
+    · intro pre m post h1 h2 x hx k hk e h
+      have hd := inv.sent m (by rw [h1]; simp) x hx
+      obtain ⟨e', he', _⟩ := Option.map_eq_some_iff.mp hd
+      exact past.order pre m post h1 h2 x hx k hk e (old k e (Nat.lt_trans hk (lt_of_get he')) h)
+  | sealAgain q now r hd => exact ⟨past.gone, past.held, past.first, past.line, past.order, past.sorted, past.flightSorted⟩
+  | choose now recs inc hf hn =>
+    obtain ⟨hc, hne, _⟩ := next_send hn
+    have base := past_event (H := H) past inv (ev := .sending now recs inc) rfl (heard := s.heard) (List.Subset.refl _)
+      (flight := none) (by simp) (by
+        intro i e he
+        dsimp only [touch]
+        split <;> simp_all [Status.held, Status.pending]
+        intro h1 h2 h3; exact absurd h1 (by simp [h2, h3]))
+    refine ⟨(by intro f h1 h2; cases h1; cases h2), base.held, base.first, ?_, base.order, base.sorted, ?_⟩
+    · intro f h1 h2 i hi k hk e he
+      cases h1
+      obtain ⟨e₀, he₀, _, hr⟩ := get_old rfl he
+      by_cases hp : e₀.status.pending = true
+      · left
+        dsimp only at hi ⊢
+        rw [hc] at hi ⊢
+        exact choice_takes_the_oldest h2 hi hk (mem_queue.mpr ⟨e₀, he₀, hp⟩)
+      · right; rw [hr]; exact past.first k e₀ he₀ (by simpa using hp)
+    · intro f h1; cases h1
+      dsimp only; rw [hc]; exact (queue_sorted _).sublist (choice_sublist _)
+  | leave f hf hg =>
+    have h3 := (inv.flight f hf).2.2.2
+    have sub : s.sent ⊆ s.sent ++ [{ records := at_ s.journal f.recs, rotated := f.rotated }] :=
+      List.subset_append_left _ _
+    have seqs := at_seqs inv.place (fun i hi => (h3 i hi).imp fun _ h => h.1)
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro f' h1 _; cases h1; simp
+    · intro i e h hs; exact (past.held i e h hs).mono sub (List.Subset.refl _)
+    · intro i e h hs; exact (past.first i e h hs).mono sub
+    · intro f' h1 h2 i hi k hk e he
+      cases h1
+      exact (past.line f hf h2 i hi k hk e he).imp id fun h => h.mono sub
+    · intro pre m post h1 h2 r hr k hk e he
+      rcases List.append_eq_append_iff.mp h1 with ⟨as, ha, hb⟩ | ⟨bs, ha, hb⟩
+      · -- The new message, or one that is not there.
+        cases as with
+        | nil =>
+          simp only [List.nil_append, List.cons.injEq] at hb
+          obtain ⟨rfl, _⟩ := hb
+          have hr' : r.seq ∈ f.recs := by rw [← seqs]; exact List.mem_map_of_mem hr
+          rcases past.line f hf h2 r.seq hr' k hk e he with h | ⟨m', hm', hx⟩
+          · exact ⟨_, List.mem_append_right _ (List.mem_singleton.mpr rfl), mem_at h he⟩
+          · exact ⟨m', by simp at ha; simp [ha, hm'], hx⟩
+        | cons a as => simp at hb
+      · cases bs with
+        | nil =>
+          simp only [List.nil_append, List.cons.injEq] at hb
+          obtain ⟨rfl, _⟩ := hb
+          have hr' : r.seq ∈ f.recs := by rw [← seqs]; exact List.mem_map_of_mem hr
+          rcases past.line f hf h2 r.seq hr' k hk e he with h | ⟨m', hm', hx⟩
+          · exact ⟨_, List.mem_append_right _ (List.mem_singleton.mpr rfl), mem_at h he⟩
+          · exact ⟨m', by simp at ha; simp [← ha, hm'], hx⟩
+        | cons b bs =>
+          simp only [List.cons_append, List.cons.injEq] at hb
+          obtain ⟨rfl, _⟩ := hb
+          exact past.order pre m bs ha h2 r hr k hk e he
+    · intro m hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact past.sorted m hm
+      · simp only [List.mem_singleton] at hm; subst hm
+        dsimp only
+        rw [seqs]
+        refine ⟨past.flightSorted f hf, ?_⟩
+        have := congrArg List.length seqs
+        rw [List.length_map] at this
+        rw [this]; exact (inv.flight f hf).2.2.1
+    · intro f' h1; cases h1; exact past.flightSorted f hf
+  | conclude f a hf hg =>
+    obtain ⟨h1, _, _, h3⟩ := inv.flight f hf
+    have hsent := past.gone f hf hg
+    refine past_event (H := H) past inv (conclude_unsealed _ _ _) (List.subset_cons_self _ _) (flight := none) (by simp) ?_
+    intro i e he
+    have ht := conclude_touch a h1 inv.place he
+    by_cases hi : i ∈ f.recs
+    · obtain ⟨e', he', hu, hp⟩ := h3 i hi
+      rw [he] at he'; cases he'
+      have hm := mem_at hi he
+      have hw : WasSent s e.record := ⟨_, hsent, hm⟩
+      refine ⟨?_, by simp [hu, Status.held], fun _ _ => hw⟩
+      intro hh _
+      generalize touch s.journal (conclude s.journal f.recs a) i e = e' at hh ht
+      cases ht.2 with
+      | same => rw [hu] at hh; cases hh
+      | back => dsimp only at hh; revert hh hp; cases e.prior <;> simp [Status.held, Status.pending]
+      | aside code status hs => rcases hs with rfl | rfl <;> cases hh
+      | told wait csv ls r csv' hla hr =>
+        exact Or.inr ⟨rfl, Or.inl ⟨_, hsent, hm, a, by simp, by rw [hla]; exact resultOf_line hr hh⟩⟩
+    · dsimp only; rw [ht.1 hi]
+      exact ⟨by simp_all, fun _ _ => rfl, by simp_all⟩
+  | look i e found r hf he hs hl =>
+    refine past_event (H := H) past inv rfl (List.subset_cons_self _ _) (fun f h => h) ?_
+    intro k e' he'
+    dsimp only [touch]
+    split
+    · rename_i hk
+      rw [hk, look_seq hl, inv.place i e he, he] at he'; cases he'
+      have hw : r.status.held = true → Shown found e.record := look_shown hl
+      refine ⟨fun hh _ => Or.inr ⟨rfl, Or.inr ⟨found, by simp [take], hw hh⟩⟩, ?_, ?_⟩ <;>
+        simp [hs, Status.held, Status.pending]
+    · exact ⟨by simp_all, fun _ _ => rfl, by simp_all⟩
+  | person i e held he hs =>
+    refine past_event (H := H) past inv rfl (List.subset_cons_self _ _) (fun f h => h) ?_
+    intro k e' he'
+    dsimp only [touch]
+    split
+    · rename_i hk
+      rw [hk, inv.place i e he, he] at he'; cases he'
+      refine ⟨?_, ?_, ?_⟩
+      · cases held
+        · intro hh; cases hh
+        · intro _ _; exact Or.inl ⟨rfl, by simp [take]⟩
+      all_goals simp [hs, Status.held, Status.pending]
+    · exact ⟨by simp_all, fun _ _ => rfl, by simp_all⟩
+  | crash => exact ⟨by simp, past.held, past.first, by simp, past.order, past.sorted, by simp⟩
+
+theorem Reachable.past {H : String → String} {s : State} (h : Reachable H s) : Past s := by
+  induction h with
+  | start => exact past_start
+  | step h st ih => exact past_step h.inv ih st
+
+/-- **No record is told as accepted without a source.** Either a person said it, and the journal marks it so (`stated`);
+    or a line of the answer to a message that left with this record names its issuer, its number, its date and its
+    operation, and says so; or the AEAT, asked, showed this record's own digest (for a cancellation: that the invoice is
+    cancelled). A lost answer, a fault, a duplicate or a line about another record never does it. -/
+theorem accepted_has_grounds {H : String → String} {s : State} (h : Reachable H s) {e : Entry} (he : e ∈ s.journal.entries)
+    (hs : e.status.held = true) : Grounds s e := by
+  obtain ⟨i, hi⟩ := List.getElem?_of_mem he
+  exact h.past.held i e hi hs
+
+/-- **Order (art. 16.1).** When a message leaves with a record, every older record leaves with it or left before. The one
+    exception is a message chosen while the queue is rotated: after two records in a row that the AEAT could not read. -/
+theorem no_record_overtakes {H : String → String} {s : State} (h : Reachable H s) {before after : List Message} {m : Message}
+    (hm : s.sent = before ++ m :: after) (hr : m.rotated = false) {r : Record} (h1 : r ∈ m.records) {older : Entry}
+    (h2 : older ∈ s.journal.entries) (h3 : older.record.seq < r.seq) :
+    ∃ m' ∈ before ++ [m], older.record ∈ m'.records := by
+  obtain ⟨i, hi⟩ := List.getElem?_of_mem h2
+  rw [h.inv.place i older hi] at h3
+  exact h.past.order before m after hm hr r h1 i h3 older hi
+
+/-- **A message (arts. 16.1 and 16.2)** carries its records in the order in which they were sealed, none twice, and at
+    most 1000. This holds of the rotated ones too. -/
+theorem a_message_is_in_order {H : String → String} {s : State} (h : Reachable H s) {m : Message} (hm : m ∈ s.sent) :
+    (m.records.map (·.seq)).Pairwise (· < ·) ∧ m.records.length ≤ 1000 := h.past.sorted m hm
+
+/-- **Nothing pending is forgotten**: while a record is pending, the program sends or says how long it waits. -/
+theorem pending_is_never_idle {H : String → String} {s : State} (h : Reachable H s) {e : Entry}
+    (he : e ∈ s.journal.entries) (hp : e.status.pending = true) (now : Int) : next s.journal now ≠ .idle := by
+  obtain ⟨i, hi⟩ := List.getElem?_of_mem he
+  have hq : i ∈ queue s.journal := mem_queue.mpr ⟨e, hi, hp⟩
+  have hc : choice s.journal ≠ [] := by
+    have some_of : ∀ l : List Nat, (if l.isEmpty then queue s.journal else l) ≠ [] := by
+      intro l h0
+      split at h0
+      · rw [h0] at hq; cases hq
+      · simp_all
+    unfold choice
+    intro h0
+    rcases List.take_eq_nil_iff.mp h0 with h0 | h0
+    · have := h.inv.batch.1; omega
+    · exact some_of _ h0
+  unfold next
+  simp only [hc, ite_false]
+  split <;> simp
+
+/-- **The pause (art. 16.2).** A message is chosen only once the seconds that the AEAT asked for have gone by since the
+    last one, unless the clock was set back by more than a minute. -/
+theorem a_message_waits {j : Journal} {now last : Int} {recs : List Nat} {incident : Bool}
+    (h : next j now = .send recs incident) (hl : j.lastSent = some last) : last + j.wait ≤ now ∨ now + 60 < last := by
+  have := (next_send h).2.2
+  unfold left at this
+  rw [hl] at this
+  dsimp only at this
+  split at this <;> omega
 
 end Verifactu.Queue
