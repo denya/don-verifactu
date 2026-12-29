@@ -202,7 +202,8 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
     let queue: Vec<&Entry> = journal.entries.iter().filter(|e| e.pending()).collect();
     // While lone records are refused one after another, each turn tries the next one: a record that is read shows that the
     // fault was in the others, and then they are set aside too.
-    let skip = if journal.set_aside < MAX_SET_ASIDE { 0 } else { journal.refused.checked_rem(queue.len()).unwrap_or(0) };
+    let after = journal.refused.filter(|_| journal.set_aside >= MAX_SET_ASIDE);
+    let skip = queue.iter().position(|e| Some(e.record.seq) > after).unwrap_or(0);
     let sent: Vec<Entry> = queue.into_iter().skip(skip).take(journal.batch).cloned().collect();
     if sent.is_empty() {
         return Ok(Turn::Idle);

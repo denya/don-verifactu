@@ -151,8 +151,8 @@ pub(crate) struct Journal {
     last_message: Vec<usize>,
     /// Records set aside since the AEAT last answered a message.
     pub(crate) set_aside: usize,
-    /// Messages refused as such since the AEAT last answered one.
-    pub(crate) refused: usize,
+    /// The last record refused alone and left in the queue since the AEAT last answered a message.
+    pub(crate) refused: Option<usize>,
 }
 
 /// Records that one message may carry (art. 16.2 of Orden HAC/1177/2024).
@@ -192,7 +192,7 @@ impl Journal {
             batch: MAX_RECORDS,
             last_message: Vec::new(),
             set_aside: 0,
-            refused: 0,
+            refused: None,
         };
         for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
             let place = n.saturating_add(1);
@@ -244,8 +244,8 @@ impl Journal {
                 if code == UNREADABLE {
                     self.batch = self.last_message.len().div_ceil(2);
                 }
-                if code == REFUSED_MESSAGE {
-                    self.refused = self.refused.saturating_add(1);
+                if let ([seq], REFUSED_MESSAGE) = (&self.last_message[..], code.as_str()) {
+                    self.refused = Some(*seq);
                 }
                 // With these answers the AEAT took nothing of the message.
                 if [UNREADABLE, REFUSED_MESSAGE, REFUSED_CERTIFICATE].contains(&code.as_str()) {
@@ -270,7 +270,7 @@ impl Journal {
                 self.wait_seconds = wait_seconds;
                 self.batch = MAX_RECORDS;
                 self.set_aside = 0;
-                self.refused = 0;
+                self.refused = None;
                 for result in results {
                     // The receipt of a message is that of the records that it brought in.
                     if matches!(result.status, Status::Accepted | Status::AcceptedWithErrors) {

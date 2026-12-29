@@ -452,6 +452,35 @@ fn unreadable_records_in_a_row_do_not_hold_back_the_rest() {
 }
 
 #[test]
+fn a_queue_that_grows_before_each_turn_moves_too() {
+    let aeat = Pretend { unreadable: "ilegible", ..Pretend::says(OK) };
+    for before in 0..12 {
+        let t = Temp::new(&format!("grows-{before}"));
+        for n in 0..5 {
+            let mut request = invoice(&format!("BAD-{n}"));
+            request["invoice"]["description"] = "ilegible".into();
+            seal_at(&t.0, request, NOW).unwrap();
+        }
+        let mut now = NOW;
+        let mut turn = || {
+            now += 100;
+            send(&t.0, &aeat, now).is_ok()
+        };
+        // Until two are set aside and a third is refused.
+        while turn() {}
+        for _ in 0..before {
+            turn();
+        }
+        for n in 0..10 {
+            issue(&t.0, &format!("F-{n}"));
+            turn();
+        }
+        let entries = Journal::open(&t.0).unwrap().entries;
+        assert!(entries.iter().any(|e| e.status == Status::Accepted), "{before} turns before");
+    }
+}
+
+#[test]
 fn a_repeat_refused_for_another_reason_is_asked_about() {
     let t = Temp::new("other-reason");
     let ours = issue(&t.0, "F-1").record.hash;
