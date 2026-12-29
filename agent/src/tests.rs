@@ -657,6 +657,29 @@ fn a_person_settles_what_the_program_cannot() {
     assert_eq!(state(true).unwrap_err().code, "not_in_review");
 }
 
+/// A person answers while the program is still asking.
+struct Meanwhile<'a>(&'a Path);
+
+impl Transport for Meanwhile<'_> {
+    fn post(&self, body: &str) -> Result<String, Fail> {
+        let said = serde_json::from_value(json!({ "requestId": "F-1", "environment": "test", "held": true }))?;
+        seal::state(&mut Journal::open(self.0)?, &said, NOW)?;
+        Pretend::says(OK).post(body)
+    }
+}
+
+#[test]
+fn what_was_settled_while_the_program_asked_is_not_settled_again() {
+    let t = Temp::new("meanwhile");
+    issue(&t.0, "F-1");
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW).unwrap_err();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(status(&t.0, 0), Status::NeedsReview);
+    settle(&t.0, &config().issuer, &Meanwhile(&t.0), NOW + 100).unwrap();
+    let entry = Journal::open(&t.0).unwrap().entries.remove(0);
+    assert_eq!((entry.status, entry.stated), (Status::Accepted, true));
+}
+
 #[test]
 fn a_refused_certificate_keeps_the_queue() {
     let t = Temp::new("refused");

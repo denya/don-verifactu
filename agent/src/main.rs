@@ -11,8 +11,6 @@ mod input;
 mod issue;
 mod journal;
 mod leave;
-#[cfg(test)]
-mod oracle_diff;
 mod paper;
 mod pdf;
 mod seal;

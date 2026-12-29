@@ -153,7 +153,13 @@ pub(crate) fn settle(dir: &Path, issuer: &Issuer, transport: &impl Transport, no
     let mut failed = Ok(());
     for entry in entries.iter().filter(|e| e.status == Status::NeedsReview) {
         match look(dir, issuer, transport, &entries, entry) {
-            Ok(Some((answer_sha256, result))) => Journal::open(dir)?.append(Event::Looked { at: now, answer_sha256, result })?,
+            Ok(Some((answer_sha256, result))) => {
+                let mut journal = Journal::open(dir)?;
+                // A person may have settled it meanwhile, and a later record may already rest on that.
+                if journal.entries.get(result.seq).is_some_and(|e| e.status == Status::NeedsReview) {
+                    journal.append(Event::Looked { at: now, answer_sha256, result })?;
+                }
+            }
             Ok(None) => {}
             Err(e) => failed = Err(e),
         }
