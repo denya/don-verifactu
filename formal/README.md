@@ -6,7 +6,7 @@ Kani (`core/src/proofs.rs`) stays in place for low-level properties of the Rust 
 
 ## 1. Proved about the model (in Lean 4)
 
-Every theorem in `Verifactu.*` is machine-checked with zero `sorry`, zero custom `axiom`, zero `unsafe`, and zero `partial` (enforced by `formal/scripts/check-axioms.sh`, which restricts all axioms to Lean's standard `propext`, `Classical.choice`, and `Quot.sound`).
+Every theorem in `Verifactu.*` is machine-checked with zero `sorry`, zero custom `axiom`, zero `unsafe`, and zero `partial` (enforced by `formal/scripts/check-proofs.sh`, which restricts all axioms to Lean's standard `propext`, `Classical.choice`, and `Quot.sound`).
 
 | Module | Legal / technical source | Proved theorems |
 |---|---|---|
@@ -39,7 +39,7 @@ Formal proofs and differential tests cannot establish:
 
 ```sh
 # Build proofs and verify no sorry / extra axioms
-./formal/scripts/check-axioms.sh
+./formal/scripts/check-proofs.sh
 
 # Build Lean oracle and run Rust <-> Lean differential tests (including negative controls)
 ./formal/scripts/diff-test.sh

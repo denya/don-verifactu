@@ -70,6 +70,9 @@ def main() -> int:
     oracle = str(ROOT / "formal/.lake/build/bin/verifactu-oracle")
     env = {**os.environ, "CARGO_TARGET_DIR": target, "VERIFACTU_ORACLE": oracle}
     command = ["cargo", "test", "--locked", "-p", "verifactu", "tests::model", "--", "--ignored"]
+    before = subprocess.run(command, cwd=copy, env=env, capture_output=True, text=True, timeout=600)
+    if before.returncode != 0 or "7 passed" not in before.stdout:
+        sys.exit(f"the comparison fails before any change:\n{before.stdout[-2000:]}{before.stderr[-2000:]}")
     survived = 0
     print("| Change | What it breaks | Noticed by |\n|---|---|---|", flush=True)
     for name, what, file, text, other in MUTATIONS:

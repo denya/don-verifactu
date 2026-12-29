@@ -114,7 +114,7 @@ After an update, `declare`, `rehearse` and `go-live --accept` again: each versio
 | Hash | The AEAT's three official examples |
 | XML | Each kind of record and the whole message against the AEAT's schemas (`contracts/aeat`) |
 | Amounts, dates, tax ids | [Kani](https://github.com/model-checking/kani) proofs of sums, of the 21 % tax, of dates from 1970 to 9999 and of tax id parsing (`core/src/proofs.rs`); tests for the rest |
-| Canonical text, chain, queue, go-live gate | [Lean 4](formal/README.md) proofs of the model (no `sorry`, no extra axioms) plus a differential test against the real Rust code (`./formal/scripts/check-axioms.sh`, `./formal/scripts/diff-test.sh`) |
+| Canonical text, chain, queue, go-live gate | [Lean 4](formal/README.md) proofs of the model (no `sorry`, no extra axioms) plus a differential test against the real Rust code (`./formal/scripts/check-proofs.sh`, `./formal/scripts/diff-test.sh`) |
 | Invoices | Numbering, rounding and totals; interruption at every step; the text of the PDF read back and its QR code decoded |
 | Lost answers, duplicates, unreadable records | A pretend AEAT. The real one has not been tried yet |
 | Power cuts, altered files, several writers | Tests that cut the journal at many bytes, alter it and write from eight threads |
@@ -124,7 +124,7 @@ After an update, `declare`, `rehearse` and `go-live --accept` again: each versio
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny check
 cargo kani -p verifactu-core
-./formal/scripts/check-axioms.sh && ./formal/scripts/diff-test.sh
+./formal/scripts/check-proofs.sh && ./formal/scripts/diff-test.sh
 ```
 
 `xmllint`, `openssl` and poppler (`pdftotext`, `pdftoppm`) are needed for the tests.
