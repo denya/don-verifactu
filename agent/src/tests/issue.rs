@@ -1464,7 +1464,11 @@ fn what_cannot_be_drawn_can_still_be_issued_without_a_pdf() {
     let refused = try_issue(&t.0, &request, NOW).unwrap_err();
     assert!(refused.code == "customer.name" && refused.message.contains("de derecha a izquierda"), "{}", refused.message);
     request["pdf"] = false.into();
-    assert_eq!(made(&t.0, &request).1.invoice.recipient.unwrap().name, "סטודיו לדוגמה");
+    let (entry, document) = made(&t.0, &request);
+    assert_eq!(document.invoice.recipient.as_ref().unwrap().name, "סטודיו לדוגמה");
+    // Asked for later, the file is refused rather than drawn wrong.
+    let refused = document_file(&t.0, Env::Test, &entry, &document).unwrap_err();
+    assert!(refused.code == "pdf_failed" && refused.message.contains("derecha a izquierda"), "{}", refused.message);
 
     // A font that says it must not be put into documents is not.
     let mut forbidden = CHINESE.to_vec();

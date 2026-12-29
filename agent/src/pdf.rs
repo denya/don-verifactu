@@ -899,7 +899,11 @@ pub(crate) fn render(
     logo: Option<&Drawing>,
     extra: &Fonts,
 ) -> Result<Vec<u8>, Fail> {
-    paint(&of(document, qr_url, env), logo, extra)
+    let content = of(document, qr_url, env);
+    // Nothing comes out as empty boxes or backwards: an invoice made with «pdf»: false may hold what cannot be drawn here.
+    // As JSON the words stand as they are, among ASCII.
+    extra.require("pdf", &serde_json::to_string(&content)?)?;
+    paint(&content, logo, extra)
 }
 
 /// Makes the file hold these bytes: it appears whole or not at all. What it held before, if anything else, is kept in
