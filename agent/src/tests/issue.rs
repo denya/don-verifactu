@@ -2,7 +2,7 @@
 use super::*;
 use crate::files::pdf_file as document_file;
 use crate::issue::{Document, IssueRequest, issue as run, preview};
-use crate::{pdf, seal};
+use crate::{content, pdf, seal};
 
 const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
 const MARK: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 20\"><g fill=\"#006453\">\
@@ -1352,4 +1352,60 @@ fn a_picture_is_a_logo_too_and_a_check_writes_nothing() {
     let mut journal = Journal::open(&home.join("test")).unwrap();
     let error = run(&mut journal, &config, Some(ADDRESS), &serde_json::from_value(refused).unwrap(), NOW).unwrap_err();
     assert_eq!((error.code, journal.entries.len()), ("logo", 1));
+}
+
+#[test]
+fn a_pdf_is_compared_with_its_record() {
+    use crate::check::{Report, Verdict, check};
+    let t = Temp::new("check-pdf");
+    let dir = t.0.join("test");
+    let of = |entry: &Entry, document: &Document| content::of(document, entry.record.qr_url.as_deref().unwrap(), Env::Test);
+    let read = |content: &content::Content, file: &Path| -> Report { check(content, file).unwrap() };
+
+    let mut foreign = order("a");
+    foreign["irpfRateBps"] = 1500.into();
+    foreign["lines"] = json!([
+        { "description": "Diseño: una descripción larga que no cabe en un solo renglón y sigue en el siguiente, año tras año",
+          "quantity": "2.5", "unitPriceCents": 800_000, "discountCents": 1000, "rateBps": 2100 },
+        { "description": "Экспорт (пример)", "unitPriceCents": 10_000, "treatment": "E2" }
+    ]);
+    let many: Vec<Value> =
+        (1..32).map(|i| json!({ "description": format!("Lámina {i}"), "unitPriceCents": 100 + i, "rateBps": 1000 })).collect();
+    let mut long = order("c");
+    long["lines"] = many.into();
+    let requests = [foreign, simple("b"), long, credit("d", "F2026-0001", "R1")];
+    for request in &requests {
+        let (entry, document) = made(&dir, request);
+        let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+        let report = read(&of(&entry, &document), &file);
+        assert_eq!(report.verdict, Verdict::Ok, "{}: {}", entry.record.number, serde_json::to_string(&report).unwrap());
+    }
+
+    let (entry, document) = made(&dir, &requests[0]);
+    let right = of(&entry, &document);
+    let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    // The same file against a record that says something else.
+    let mut wrong = right.clone();
+    wrong.number = "F2026-000".to_owned();
+    wrong.total.cents += 1;
+    wrong.seller.lines[0] = "NIF 00000000T".to_owned();
+    wrong.qr.url.push('0');
+    let report = read(&wrong, &file);
+    let what: Vec<&str> = report.differences.iter().map(|d| d.what).collect();
+    assert_eq!((report.verdict, what), (Verdict::Differs, vec!["number", "seller", "total", "qr"]));
+
+    // What another program drew: here, this one with another amount and without the code.
+    let other = t.0.join("other.pdf");
+    let mut changed = document.clone();
+    changed.irpf_rate_bps = None;
+    fs::write(&other, pdf::render(&changed, "https://example.invalid/other", Env::Test, None).unwrap()).unwrap();
+    let report = read(&right, &other);
+    assert_eq!(report.verdict, Verdict::Differs);
+    assert!(report.differences.iter().any(|d| d.what == "qr" && d.found.as_deref() == Some("https://example.invalid/other")));
+    assert!(report.differences.iter().any(|d| d.what == "total"));
+
+    fs::write(&other, "not a PDF").unwrap();
+    let report = read(&right, &other);
+    assert_eq!((report.verdict, report.differences.len(), report.unreadable.len()), (Verdict::Unreadable, 0, 2));
+    assert_eq!(check(&right, &t.0.join("missing.pdf")).unwrap_err().code, "file");
 }

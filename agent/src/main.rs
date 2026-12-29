@@ -3,6 +3,7 @@
 //! Each command reads at most one JSON object from standard input and writes one to standard output.
 mod answer;
 mod cert;
+mod check;
 mod config;
 mod consent;
 mod content;
@@ -64,6 +65,8 @@ verifactu <comando>
                    (sustituye lo anterior; {} lo quita todo). Nada de esto entra en el registro VERI*FACTU
   invoices <test|production>         las facturas expedidas con «issue»
   show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
+  check-pdf <número> <fichero> [test|production]   compara con su registro un PDF hecho por otro programa: número,
+                   fechas, partes, líneas, totales, menciones y código QR («ok», «differs» o «unreadable»); necesita poppler
   rehearse         registra una factura ficticia de 1,21 euros en el entorno de pruebas y la remite
   seal [--check]   registra una factura (contracts/seal.example.json); con --check solo la comprueba; no usa la red
   cancel           registra la anulación de una factura expedida por error
@@ -411,6 +414,45 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
     Ok(told)
 }
 
+/// Compares a PDF that another program drew with the invoice of that number.
+fn check_pdf(home: &Path, number: &str, file: &str, only: Option<Env>) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let mut found = Vec::new();
+    for env in only.map_or_else(|| vec![Env::Test, Env::Production], |env| vec![env]) {
+        let journal = open(home, env)?;
+        if let Some(entry) = journal.entries.iter().find(|e| e.record.number == number && e.record.document.is_some())
+            && let Some(document) = Document::load(entry)?
+        {
+            let url = entry.record.qr_url.clone().unwrap_or_default();
+            found.push((env, content::of(&document, &url, env)));
+        }
+    }
+    let (env, content) = match found.len() {
+        0 => {
+            return Err(Fail::new(
+                Class::Conflict,
+                "unknown_invoice",
+                "no hay ninguna factura expedida con «issue» y ese número",
+            ));
+        }
+        1 => found.remove(0),
+        _ => {
+            return Err(Fail::new(
+                Class::InvalidInput,
+                "environment",
+                "ese número está en los dos entornos: diga «test» o «production»",
+            ));
+        }
+    };
+    let report = check::check(&content, Path::new(file))?;
+    let mut told = serde_json::to_value(report)?;
+    if let Value::Object(told) = &mut told {
+        told.insert("environment".to_owned(), json!(env));
+        told.insert("number".to_owned(), json!(number));
+    }
+    Ok(told)
+}
+
 /// What is doubtful in a record that its caller numbers: the invoice itself, and the series read from its number.
 fn said_of(journal: &Journal, request: &input::SealRequest) -> Vec<String> {
     let mut said: Vec<String> = issue::doubts(&request.invoice).into_iter().map(str::to_owned).collect();
@@ -699,6 +741,8 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["style"] => set_style(&home, &read_input()?),
         ["invoices", name] => invoices(&home, env(name)?),
         ["show", name, number] => show(&home, env(name)?, number),
+        ["check-pdf", number, file] => check_pdf(&home, number, file, None),
+        ["check-pdf", number, file, name] => check_pdf(&home, number, file, Some(env(name)?)),
         ["rehearse"] => rehearse(&home),
         ["seal", "--check"] => check_record(&home, read_input()?),
         ["seal"] => {

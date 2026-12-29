@@ -12,6 +12,7 @@ p12-keystore = "0.4"
 pdf-writer = "0.16.0"
 png = "0.18"
 pem-rfc7468 = { version = "1", features = ["alloc"] }
+quircs = "0.10"
 qrcodegen = "1.8"
 read-fonts = { version = "0.47.0", default-features = false }
 roxmltree = "0.21"
