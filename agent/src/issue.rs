@@ -57,6 +57,9 @@ pub(crate) struct IssueRequest {
     /// Printed at the foot: how to pay, a due date, anything else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
+    /// What «issue --check» answered in «approved» for what the person said yes to. A real invoice is not made without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -465,8 +468,36 @@ fn draft(
     Ok((record, document))
 }
 
+/// The request without the person's yes: the same invoice is asked for, approved or not.
 fn digest(request: &IssueRequest) -> Result<String, Fail> {
-    Ok(sha256(&serde_json::to_vec(request)?))
+    Ok(sha256(&serde_json::to_vec(&IssueRequest { approved: None, ..request.clone() })?))
+}
+
+/// What a person says yes to: the invoice as it would be made now, with its number, its date, the customer, the lines, the
+/// total and everything else that goes on the paper and into the record.
+pub(crate) fn approval(env: Env, document: &Document) -> Result<String, Fail> {
+    let shown = Document { warnings: Vec::new(), ..document.clone() };
+    Ok(sha256(&serde_json::to_vec(&(env, shown))?).chars().take(16).collect())
+}
+
+/// A real invoice is made only as the person approved it, its number included.
+fn as_approved(request: &IssueRequest, document: &Document) -> Result<(), Fail> {
+    let Some(said) = &request.approved else {
+        if request.environment == Env::Test {
+            return Ok(());
+        }
+        let message = "una factura real se expide como la aprobó la persona: ejecute «issue --check», enséñele el resultado y, \
+                       tras su sí, repita la petición con el «approved» que devolvió";
+        return Err(invalid("approved", message));
+    };
+    if *said == approval(request.environment, document)? {
+        return Ok(());
+    }
+    let message = format!(
+        "ya no es lo que se aprobó (ahora sería la {}, por un total de {} céntimos): repita «issue --check», enséñelo y pida un sí",
+        document.invoice.number, document.invoice.total_cents
+    );
+    Err(Fail::new(Class::Conflict, "not_approved", message))
 }
 
 /// The invoice of this request: the one already sealed, or a new one.
@@ -483,6 +514,7 @@ pub(crate) fn issue(
     }
     config.admits(request.environment)?;
     let (record, document) = draft(journal, config, address, request, now)?;
+    as_approved(request, &document)?;
     seal::issued(journal, config, record, digest, serde_json::to_value(document)?, now)
 }
 

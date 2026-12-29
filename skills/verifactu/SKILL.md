@@ -13,7 +13,7 @@ Every command reads at most one JSON object from standard input and writes one: 
 
 - **Never ask for the certificate's password, nor accept it in the chat.** `verifactu cert` asks the person. If they write it to you, tell them to change it.
 - **Never open, copy or move the certificate.** You only pass its path.
-- **Never issue or cancel in `production` without the person's yes to that invoice.** Run `issue --check`, show the number, customer and totals, and wait. A standing yes ("issue these every month") counts only for the invoices it names.
+- **Never issue or cancel in `production` without the person's yes to that invoice.** Run `issue --check`, show the number, date, customer, lines and total, wait for the yes, then send the same request with `"approved"` set to the `approved` of that answer. A standing yes ("issue these every month") counts only for the invoices it names.
 - **Never run `declare --accept` or `go-live --accept` without the person's clear yes** to that step, given in this conversation. You explain; they decide. The program then asks the person itself.
 - **Never write the person's data into a checkout of this program** (no `setup.json` or `signer.json` there): pipe it, as below, or use a private folder.
 - **Never give a customer a test invoice** (`"environment": "test"`, marked in red) as if it were real.
@@ -70,7 +70,7 @@ Every command reads at most one JSON object from standard input and writes one: 
 | `series`, `number` | By default `F2026-0001` (`S…` simplified, `R…` corrective, `RS…` corrective of a simplified one). Numbers run one after another within a series. `series` names it, and may end in a digit (`B2026`): then `series` + `number` (`B20260001`) starts it apart from `B2025…`. Without `series`, what precedes the last digits of `number` is the series. A `number` by hand may start an empty series; afterwards only the next one passes. If they already issued invoices this year elsewhere, ask: give `series` and the next `number` of it, or use a new `series` |
 | `notes`, `description` | Printed at the foot (payment, due date); what the record says the invoice is for |
 
-`verifactu issue --check` computes number and totals and records nothing: show them to the person before a real invoice. `--no-send` records and queues; `--wait` waits out the AEAT's pause.
+`verifactu issue --check` computes number and totals and records nothing: show them to the person before a real invoice. Its `approved` is a short digest of exactly what was shown. In `production`, `issue` needs it in the request and refuses (`not_approved`) if anything changed since, the number included: then check again, show again and ask for a new yes. Never copy `approved` into the request without that yes. `--no-send` records and queues; `--wait` waits out the AEAT's pause.
 
 `warnings`, in this answer and in that of `seal` and `seal --check`, are for the person: show them.
 
@@ -104,6 +104,7 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 | `setup` `no_terminal` | The person runs that command in their own terminal |
 | `setup` `clock` | The computer's clock is behind the last record. The person sets the date and time to automatic; never work around it |
 | `conflict` `number_used`, `not_next`, `series_mixed` | Nothing recorded. Leave `number` out, give the next one that `message` names, or name the right one in `series`; if a number that the person never issued here is taken, ask whether an old copy of the folder was restored |
+| `invalid_input` `approved`, `conflict` `not_approved` | Nothing recorded. `issue --check` again, show the result, and only after a new yes send the request with the new `approved` |
 | `conflict` `on_the_invoice` | See «Correct and cancel» |
 | `conflict` `request_changed` | That `requestId` already made something else. Look with `invoices`; a new invoice needs a new `requestId` |
 | `conflict` `not_settled` | `flush` first, then repeat |

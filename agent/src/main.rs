@@ -46,7 +46,8 @@ verifactu <comando>
   doctor           qué falta para el entorno de pruebas y para el real
   info             versión, emisor y si el entorno real está abierto; no usa la red ni el certificado
   issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
-                   (contracts/issue.example.json); con --check solo la comprueba y calcula
+                   (contracts/issue.example.json); con --check solo la comprueba y calcula, y da «approved», que una
+                   factura real tiene que llevar
   invoices <test|production>         las facturas expedidas con «issue»
   show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
   rehearse         registra una factura ficticia de 1,21 euros en el entorno de pruebas y la remite
@@ -341,6 +342,8 @@ fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Val
         let mut told = printed(&document);
         if let Value::Object(told) = &mut told {
             told.insert("valid".to_owned(), json!(true));
+            // What the person says yes to; a real «issue» asks for it back.
+            told.insert("approved".to_owned(), json!(issue::approval(env, &document)?));
         }
         return Ok(told);
     }

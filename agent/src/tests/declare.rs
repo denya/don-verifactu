@@ -2,7 +2,7 @@
 use super::*;
 use crate::declaration::Signer;
 use crate::declaration::{Source, current, draft, sign};
-use crate::issue::{IssueRequest, issue as run};
+use crate::issue::{IssueRequest, approval, issue as run, preview};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -124,6 +124,13 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
             request["lines"][0]["unitPriceCents"] = (-1000).into();
         }
         let config = Config::load(&t.0)?;
+        // For a real invoice: show it first, and send back what was shown.
+        if environment == "production" {
+            let env = Env::Production;
+            let document =
+                preview(&Journal::open(&dir(environment))?, &config, address, &serde_json::from_value(request.clone())?, NOW)?;
+            request["approved"] = approval(env, &document)?.into();
+        }
         let request: IssueRequest = serde_json::from_value(request)?;
         run(&mut Journal::open(&dir(environment))?, &config, address, &request, NOW)
     };
@@ -262,6 +269,46 @@ fn a_change_of_signer_or_declaration_ends_the_yes_for_good() {
     assert_eq!(real(&t.0, "F-3").unwrap_err().code, "not_live");
     fs::write(&file, signed).unwrap();
     assert_eq!(real(&t.0, "F-3").unwrap_err().code, "not_live");
+}
+
+/// Review round 3: the preview showed one number, somebody else took it, and the approved request issued the next one.
+#[test]
+fn a_real_invoice_is_issued_only_as_it_was_approved() {
+    let t = gone_live("approved");
+    let address = Some("Calle de la Prueba 1, 08001 Barcelona");
+    let request = |id: &str, cents: i64, approved: Option<&str>| -> IssueRequest {
+        let mut request = json!({
+            "requestId": id, "environment": "production", "simplified": true,
+            "lines": [{ "description": "Café", "unitPriceCents": cents, "rateBps": 1000 }],
+        });
+        if let Some(approved) = approved {
+            request["approved"] = approved.into();
+        }
+        serde_json::from_value(request).unwrap()
+    };
+    let check = |id: &str, cents: i64| {
+        let (journal, config) = crate::locked(&t.0, Env::Production).unwrap();
+        let document = preview(&journal, &config, address, &request(id, cents, None), NOW).unwrap();
+        approval(Env::Production, &document).unwrap()
+    };
+    let make = |id: &str, cents: i64, approved: Option<&str>| {
+        let (mut journal, config) = crate::locked(&t.0, Env::Production).unwrap();
+        run(&mut journal, &config, address, &request(id, cents, approved), NOW)
+    };
+    assert_eq!(make("a", 150, None).unwrap_err().code, "approved");
+    let first = check("a", 150);
+    assert_eq!(make("a", 160, Some(&first)).unwrap_err().code, "not_approved", "another price");
+    // Another invoice takes the number that was shown.
+    let other = check("b", 150);
+    make("b", 150, Some(&other)).unwrap();
+    let refused = make("a", 150, Some(&first)).unwrap_err();
+    assert!(refused.code == "not_approved" && refused.message.contains("0002"), "{}", refused.message);
+    let again = check("a", 150);
+    let number = make("a", 150, Some(&again)).unwrap().record.number;
+    // A repeat finds its invoice, with the yes or without it.
+    for approved in [Some(again.as_str()), None] {
+        assert_eq!(make("a", 150, approved).unwrap().record.number, number);
+    }
 }
 
 /// Review finding 6: a name that looks like a field of the template was filled with that field.
