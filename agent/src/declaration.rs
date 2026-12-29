@@ -3,7 +3,8 @@
 //! It comes from one of two places, in this order: the release, when `declarations/producer.json` is complete for this version,
 //! or else what a person signed on this computer with `verifactu declare`. The latter stays in the home folder, outside any
 //! repository, one file per version (art. 13.3 asks to keep them all).
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -127,23 +128,34 @@ impl Release {
         Some(Declaration { name, nif, digest: sha256(text.as_bytes()), text, source: Source::Release })
     }
 
-    /// The text with these data, or with the blanks of a draft.
+    /// The text with these data, or with the blanks of a draft. One pass over the template: what the signer wrote is never
+    /// read again, so a name with braces stays a name.
     fn fill(&self, signer: Option<&Signer>, signed_on: Option<&str>) -> String {
         let or = |value: Option<&str>| value.unwrap_or("[PENDIENTE]").to_owned();
-        [
-            ("{system}", self.system.clone()),
-            ("{id}", self.id.clone()),
-            ("{version}", VERSION.to_owned()),
-            ("{producer}", or(signer.map(|s| s.name.as_str()))),
-            ("{nif}", or(signer.map(|s| s.nif.as_str()))),
-            ("{address}", or(signer.map(|s| s.address.as_str()))),
-            ("{contact}", signer.and_then(|s| s.contact.clone()).unwrap_or_else(|| "Ninguna".to_owned())),
-            ("{signedOn}", or(signed_on)),
-            ("{place}", or(signer.map(|s| s.place.as_str()))),
-            ("{repository}", env!("CARGO_PKG_REPOSITORY").to_owned()),
-        ]
-        .into_iter()
-        .fold(TEMPLATE.to_owned(), |text, (key, value)| text.replace(key, &value))
+        let values = [
+            ("system", self.system.clone()),
+            ("id", self.id.clone()),
+            ("version", VERSION.to_owned()),
+            ("producer", or(signer.map(|s| s.name.as_str()))),
+            ("nif", or(signer.map(|s| s.nif.as_str()))),
+            ("address", or(signer.map(|s| s.address.as_str()))),
+            ("contact", signer.and_then(|s| s.contact.clone()).unwrap_or_else(|| "Ninguna".to_owned())),
+            ("signedOn", or(signed_on)),
+            ("place", or(signer.map(|s| s.place.as_str()))),
+            ("repository", env!("CARGO_PKG_REPOSITORY").to_owned()),
+        ];
+        let mut pieces = TEMPLATE.split('{');
+        let mut text = pieces.next().unwrap_or_default().to_owned();
+        for piece in pieces {
+            let field = piece
+                .split_once('}')
+                .and_then(|(key, after)| values.iter().find(|(name, _)| *name == key).map(|(_, value)| (value, after)));
+            match field {
+                Some((value, after)) => text.extend([value.as_str(), after]),
+                None => text.extend(["{", piece]),
+            }
+        }
+        text
     }
 
     /// The release's own, or else the one signed here.
@@ -196,6 +208,16 @@ impl Signer {
         Ok(())
     }
 
+    /// What the person is asked before the program keeps their signature.
+    pub(crate) fn question(&self) -> String {
+        format!(
+            "Firmar la declaración responsable\n\nFirma: {} (NIF {})\n{}\n{}\nVersión: {VERSION}\n\nQuien firma es \
+             productor de este sistema informático y responde de que cumple la ley (art. 201 bis LGT). El texto completo es \
+             el que muestra «verifactu declare».",
+            self.name, self.nif, self.address, self.place
+        )
+    }
+
     /// The declaration that this person would sign today.
     pub(crate) fn text(&self, now: i64) -> Result<String, Fail> {
         self.check()?;
@@ -218,16 +240,31 @@ pub(crate) fn sign(home: &Path, signer: Signer, now: i64) -> Result<PathBuf, Fai
     let text = signer.text(now)?;
     let digest = sha256(text.as_bytes());
     let stored = Stored { signer, signed_on: signing_day(now), signed_version: VERSION.to_owned(), text, digest };
-    let file = file_of(home);
+    let bytes = serde_json::to_vec_pretty(&stored)?;
     let dir = home.join("declarations");
-    fs::create_dir_all(&dir)?;
-    fs::File::open(home)?.sync_all()?;
-    // A declaration once signed may be asked for: signing anew keeps the earlier one beside it.
-    if file.try_exists()? {
-        fs::copy(&file, dir.join(format!("{VERSION}-replaced-{now}.json")))?;
+    fs::create_dir_all(dir.join("kept"))?;
+    File::open(home)?.sync_all()?;
+    File::open(&dir)?.sync_all()?;
+    keep(&dir.join("kept"), &bytes)?;
+    write(&dir, &format!("{VERSION}.json"), &bytes)?;
+    Ok(file_of(home))
+}
+
+/// A declaration once accepted may be asked for (art. 13.3 RD 1007/2023): each one gets a file of its own, never written over.
+fn keep(dir: &Path, bytes: &[u8]) -> Result<(), Fail> {
+    let mut n = 0_u32;
+    loop {
+        n = n.saturating_add(1);
+        match File::options().write(true).create_new(true).open(dir.join(format!("{VERSION}-{n:03}.json"))) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                return Ok(File::open(dir)?.sync_all()?);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < u32::MAX => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    write(&dir, &format!("{VERSION}.json"), &serde_json::to_vec_pretty(&stored)?)?;
-    Ok(file)
 }
 
 /// A release that its producer has signed for this version, made up for tests.

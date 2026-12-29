@@ -4,6 +4,7 @@
 mod answer;
 mod cert;
 mod config;
+mod consent;
 mod declaration;
 mod fail;
 mod input;
@@ -27,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use config::{Config, Issuer};
+use consent::Ask;
 use declaration::{Release, Signer};
 use fail::{Class, Fail};
 use input::Env;
@@ -53,8 +55,8 @@ verifactu <mandato>
   status <test|production>           estado de los registros
   verify <test|production>           recalcula la cadena completa
   declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"contact\"} del productor y muestra la declaración responsable;
-                   --accept la firma: solo tras el sí de la persona, nunca del asistente por su cuenta
-  go-live --accept                   abre el entorno real; compromete hasta el 31 de diciembre
+                   con --accept el programa pregunta a la persona en un diálogo (o en el terminal) si la firma
+  go-live --accept                   pregunta a la persona si abre el entorno real; compromete hasta el 31 de diciembre
   declaration      declaración responsable de esta versión
 ";
 
@@ -471,7 +473,7 @@ fn next_step(missing: &str) -> Value {
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
 }
 
-fn go_live(home: &Path, accepted: bool) -> Result<Value, Fail> {
+fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
     let mut config = Config::load(home)?;
     let blockers: Vec<_> = config.blockers().into_iter().filter(|b| !b.starts_with("go-live")).collect();
     if !blockers.is_empty() {
@@ -481,6 +483,17 @@ fn go_live(home: &Path, accepted: bool) -> Result<Value, Fail> {
         let text = "desde la primera factura real, el sistema se usa al menos hasta el 31 de diciembre (art. 16.5 RD 1007/2023 y art. 17.2 Orden HAC/1177/2024): repita con --accept";
         return Err(Fail::new(Class::Setup, "not_accepted", text));
     }
+    let declared = config.declared.as_ref().map(|d| format!("{} (NIF {})", d.name, d.nif)).unwrap_or_default();
+    let issuer = &config.issuer;
+    let question = format!(
+        "Abrir el entorno REAL de VERI*FACTU\n\nEmisor: {} (NIF {})\nProductor: {declared}\nVersión: {}\n\nDesde la primera \
+         factura real, todas se registran y se envían a la AEAT, y el sistema se usa al menos hasta el 31 de diciembre \
+         (art. 16.5 RD 1007/2023 y art. 17.2 Orden HAC/1177/2024).",
+        issuer.name,
+        issuer.nif,
+        env!("CARGO_PKG_VERSION")
+    );
+    ask(&question, "Abrir el entorno real")?;
     config.accept_real_service()?;
     Ok(json!({ "live": config.live }))
 }
@@ -493,13 +506,17 @@ fn declaration_of(home: &Path) -> Result<Value, Fail> {
     })
 }
 
-/// Shows the declaration that these data would make; keeps it only with the person's yes.
-fn declare(home: &Path, accepted: bool) -> Result<Value, Fail> {
+/// Shows the declaration that these data would make; keeps it only when the person says yes to the program itself.
+fn declare(home: &Path, signer: Signer, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
     Config::load(home)?;
-    let signer: Signer = read_input()?;
     let now = unix()?;
     let text = signer.text(now)?;
-    let file = accepted.then(|| declaration::sign(home, signer, now)).transpose()?;
+    let file = if accepted {
+        ask(&signer.question(), "Firmar")?;
+        Some(declaration::sign(home, signer, now)?)
+    } else {
+        None
+    };
     Ok(json!({ "accepted": accepted, "file": file, "warnings": declaration::WARNINGS, "text": text }))
 }
 
@@ -551,10 +568,10 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
             let problems = seal::verify(&journal);
             Ok(json!({ "records": journal.entries.len(), "valid": problems.is_empty(), "problems": problems }))
         }
-        ["go-live"] => go_live(&home, false),
-        ["go-live", "--accept"] => go_live(&home, true),
-        ["declare"] => declare(&home, false),
-        ["declare", "--accept"] => declare(&home, true),
+        ["go-live"] => go_live(&home, false, &consent::person),
+        ["go-live", "--accept"] => go_live(&home, true, &consent::person),
+        ["declare"] => declare(&home, read_input()?, false, &consent::person),
+        ["declare", "--accept"] => declare(&home, read_input()?, true, &consent::person),
         ["declaration"] => declaration_of(&home),
         _ => Err(Fail::new(Class::InvalidInput, "command", HELP)),
     }

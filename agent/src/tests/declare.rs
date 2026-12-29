@@ -6,6 +6,9 @@ use crate::issue::{IssueRequest, issue as run};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The person says yes.
+const YES: fn(&str, &str) -> Result<(), Fail> = |_, _| Ok(());
+
 fn signer(value: Value) -> Signer {
     serde_json::from_value(value).unwrap()
 }
@@ -60,18 +63,6 @@ fn a_new_version_needs_a_new_signature() {
     fs::write(&file, old).unwrap();
     assert!(current(&t.0).unwrap().is_none());
     assert!(!Config::load(&t.0).unwrap().is_live());
-}
-
-#[test]
-fn signing_anew_keeps_what_was_signed_before() {
-    let t = installation("again");
-    sign(&t.0, signer(person()), NOW).unwrap();
-    let mut moved = person();
-    moved["address"] = "Calle Inventada 2, 08002 Barcelona".into();
-    sign(&t.0, signer(moved), NOW + 100).unwrap();
-    let kept = fs::read_to_string(t.0.join(format!("declarations/{VERSION}-replaced-{}.json", NOW + 100))).unwrap();
-    assert!(kept.contains("Calle Inventada 1"));
-    assert!(current(&t.0).unwrap().unwrap().text.contains("Calle Inventada 2"));
 }
 
 #[test]
@@ -136,7 +127,7 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
         let request: IssueRequest = serde_json::from_value(request)?;
         run(&mut Journal::open(&dir(environment))?, &config, address, &request, NOW)
     };
-    let why = |accepted| crate::go_live(&t.0, accepted).unwrap_err();
+    let why = |accepted| crate::go_live(&t.0, accepted, &YES).unwrap_err();
 
     assert_eq!(make("production", "a", None).unwrap_err().code, "not_live");
     assert!(why(true).message.contains("declaration:") && why(true).message.contains("test:"));
@@ -144,7 +135,7 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
     make("test", "rehearsal", None).unwrap();
     send(&dir("test"), &Pretend::says(OK), NOW).unwrap();
     assert_eq!(why(false).code, "not_accepted");
-    crate::go_live(&t.0, true).unwrap();
+    crate::go_live(&t.0, true, &YES).unwrap();
 
     let number = make("production", "a", None).unwrap().record.number;
     assert_eq!(number, "F2026-0001");
@@ -177,7 +168,7 @@ fn gone_live(name: &str) -> Temp {
     sign(&t.0, signer(person()), NOW).unwrap();
     issue(&t.0.join("test"), "F-1");
     send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
-    crate::go_live(&t.0, true).unwrap();
+    crate::go_live(&t.0, true, &YES).unwrap();
     t
 }
 
@@ -223,6 +214,62 @@ fn another_signer_has_to_accept_the_real_service_anew() {
     other["name"] = "OTRA PERSONA DE PRUEBA".into();
     sign(&t.0, signer(other), NOW + 1).unwrap();
     assert!(!open_for_real(&t.0));
-    crate::go_live(&t.0, true).unwrap();
+    crate::go_live(&t.0, true, &YES).unwrap();
     assert!(open_for_real(&t.0));
+}
+
+/// Review finding 6: a name that looks like a field of the template was filled with that field.
+#[test]
+fn what_the_signer_writes_stays_as_written() {
+    let mut odd = person();
+    odd["name"] = "{address} {nif}".into();
+    let text = signer(odd).text(NOW).unwrap();
+    assert!(text.contains("{address} {nif}"), "{text}");
+}
+
+/// Review finding 6: three signatures within one second kept two.
+#[test]
+fn every_accepted_declaration_is_kept() {
+    let t = installation("every");
+    for street in ["Calle Uno 1", "Calle Dos 2", "Calle Tres 3"] {
+        let mut moved = person();
+        moved["address"] = format!("{street}, 08001 Barcelona").into();
+        sign(&t.0, signer(moved), NOW).unwrap();
+    }
+    let kept: String = fs::read_dir(t.0.join("declarations/kept"))
+        .into_iter()
+        .flatten()
+        .chain(fs::read_dir(t.0.join("declarations")).unwrap())
+        .filter_map(|file| fs::read_to_string(file.unwrap().path()).ok())
+        .collect();
+    assert!(["Calle Uno 1", "Calle Dos 2", "Calle Tres 3"].iter().all(|street| kept.contains(street)), "{kept}");
+}
+
+/// Review finding 6: a flag was enough to sign and to open the real service.
+#[test]
+fn only_the_person_signs_and_opens() {
+    let t = Temp::new("consent");
+    config().save(&t.0).unwrap();
+    let asked = RefCell::new(Vec::new());
+    let no = |question: &str, _: &str| -> Result<(), Fail> {
+        asked.borrow_mut().push(question.to_owned());
+        Err(crate::consent::refused())
+    };
+    // Showing the text asks nothing.
+    crate::declare(&t.0, signer(person()), false, &no).unwrap();
+    assert!(asked.borrow().is_empty() && current(&t.0).unwrap().is_none());
+    assert_eq!(crate::declare(&t.0, signer(person()), true, &no).unwrap_err().code, "not_confirmed");
+    assert!(current(&t.0).unwrap().is_none() && !t.0.join("declarations").exists());
+    // What the program asks in a test is refused: no dialog ever opens.
+    assert_eq!(crate::declare(&t.0, signer(person()), true, &crate::consent::person).unwrap_err().code, "not_confirmed");
+
+    crate::declare(&t.0, signer(person()), true, &YES).unwrap();
+    issue(&t.0.join("test"), "F-1");
+    send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
+    assert_eq!(crate::go_live(&t.0, true, &no).unwrap_err().code, "not_confirmed");
+    assert!(!open_for_real(&t.0));
+    let asked = asked.borrow();
+    let named = ["PERSONA DE PRUEBA", "00000000T", VERSION];
+    assert!(asked.iter().all(|q| named.iter().all(|n| q.contains(n))), "{asked:?}");
+    assert!(asked[0].contains("201 bis") && asked[1].contains("31 de diciembre"));
 }
