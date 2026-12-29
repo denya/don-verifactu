@@ -230,10 +230,10 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
         return Ok(Turn::Wait(left));
     }
     let incident = sent.iter().any(|e| e.status == Status::Unknown || now.saturating_sub(e.record.sealed_at) > LATE);
-    let end = leave::field(dir, now)?;
-    let body = message(issuer, end.as_deref(), incident, &sent)?;
+    let leaving = leave::carried(&journal, now);
+    let body = message(issuer, leaving.map(leave::end_date).as_deref(), incident, &sent)?;
     let records: Vec<usize> = sent.iter().map(|e| e.record.seq).collect();
-    journal.append(Event::Sending { at: now, records: records.clone(), incident })?;
+    journal.append(Event::Sending { at: now, records: records.clone(), incident, leaving })?;
     drop(journal);
 
     let answer = transport.post(&body).and_then(|xml| Ok((keep(dir, &xml)?, xml)));
@@ -251,9 +251,6 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
             // Records that the answer leaves out go again, but never at once.
             let wait_seconds = if a.results.len() < records.len() { a.wait_seconds.max(60) } else { a.wait_seconds };
             journal.append(Event::Answered { at: now, wait_seconds, csv: a.csv, answer_sha256, results: a.results })?;
-            if end.is_some() {
-                leave::sent(dir, now)?;
-            }
             return Ok(Turn::Answered);
         }
         Err(fail) => fail,

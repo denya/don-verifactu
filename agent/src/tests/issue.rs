@@ -1,7 +1,7 @@
 //! An invoice from end to end: numbers, sums, interruptions and the paper itself.
 use super::*;
 use crate::issue::{Document, IssueRequest, issue as run, preview};
-use crate::{document_file, pdf};
+use crate::{document_file, pdf, seal};
 
 const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
 
@@ -910,4 +910,189 @@ fn a_slow_clock_is_refused_as_this_program_s_own_safeguard() {
     assert_eq!(refused.code, "clock");
     assert!(refused.message.contains("salvaguarda de este programa"), "{}", refused.message);
     assert!(!refused.message.contains("7."), "{}", refused.message);
+}
+
+/// The number that an invoice of this series would take now.
+fn upcoming(dir: &Path, series: &str, id: &str, now: i64) -> String {
+    let request: IssueRequest = serde_json::from_value(ordered(id, Some(series), None)).unwrap();
+    preview(&Journal::open(dir).unwrap(), &config(), Some(ADDRESS), &request, now).unwrap().invoice.number
+}
+
+fn cancel_at(dir: &Path, number: &str, id: &str, now: i64) -> Result<Entry, Fail> {
+    let request = json!({ "requestId": id, "environment": "test", "number": number, "issueDate": "2026-12-29" });
+    seal::cancel(&mut Journal::open(dir)?, &config(), serde_json::from_value(request)?, now)
+}
+
+/// Closing review: a rejected cancellation of «B20260017» moved the series «B» to «B20260018».
+#[test]
+fn a_cancellation_or_a_correction_moves_no_counter() {
+    let t = Temp::new("counters");
+    made(&t.0, &ordered("a", Some("B"), None));
+    made(&t.0, &ordered("b", Some("B2026"), Some("B20260017")));
+    assert_eq!(upcoming(&t.0, "B", "p1", NOW), "B0002");
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    cancel_at(&t.0, "B20260017", "c", NOW + 100).unwrap();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(upcoming(&t.0, "B", "p2", NOW + 200), "B0002");
+    assert_eq!(upcoming(&t.0, "B2026", "p3", NOW + 200), "B20260018");
+}
+
+/// Issues, seals, sends, rejects, cancels and corrects at random in series whose numbers read into one another. The model is
+/// one counter for each series, and nothing but a new invoice moves it.
+#[test]
+fn numbers_follow_a_simple_model_whatever_happens_to_invoices() {
+    const SERIES: [&str; 3] = ["B", "B2026", "B2026-"];
+    for seed in [1_u64, 7, 2026, 99_991] {
+        let t = Temp::new(&format!("model-{seed}"));
+        let mut state = seed;
+        let mut roll = |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(sides).unwrap()).unwrap()
+        };
+        let mut next = [1_u32; 3];
+        // Every invoice made here, as the record of it was written.
+        let mut invoices: Vec<Value> = Vec::new();
+        let mut clock = NOW;
+        for step in 0..70 {
+            clock += 100;
+            let entries = Journal::open(&t.0).unwrap().entries;
+            match roll(7) {
+                0 | 1 => {
+                    let i = roll(3);
+                    let entry = try_issue(&t.0, &ordered(&format!("i{step}"), Some(SERIES[i]), None), clock).unwrap();
+                    assert_eq!(entry.record.number, format!("{}{:04}", SERIES[i], next[i]), "seed {seed}, step {step}");
+                    invoices.push(serde_json::to_value(Document::load(&entry).unwrap().unwrap().invoice).unwrap());
+                    next[i] += 1;
+                }
+                // The caller keeps the count itself and only seals.
+                2 => {
+                    let i = roll(3);
+                    let number = format!("{}{:04}", SERIES[i], next[i]);
+                    let mut request = invoice(&number);
+                    request["requestId"] = format!("s{step}").into();
+                    request["series"] = SERIES[i].into();
+                    seal_at(&t.0, request.clone(), clock).unwrap();
+                    invoices.push(request["invoice"].clone());
+                    next[i] += 1;
+                }
+                3 | 4 => {
+                    send(&t.0, &Pretend::says([OK, REJECTED][roll(2)]), clock).unwrap();
+                }
+                5 if !entries.is_empty() => {
+                    let number = entries[roll(entries.len())].record.number.clone();
+                    let done = cancel_at(&t.0, &number, &format!("c{step}"), clock);
+                    assert!(done.map_or_else(|e| ["not_settled", "cancelled"].contains(&e.code), |_| true));
+                }
+                6 if !invoices.is_empty() => {
+                    let invoice = &invoices[roll(invoices.len())];
+                    let request = json!({
+                        "requestId": format!("r{step}"), "environment": "test", "correctsRecord": true, "invoice": invoice,
+                    });
+                    let done = seal_at(&t.0, request, clock);
+                    assert!(done.map_or_else(|e| ["not_settled", "cancelled"].contains(&e.code), |_| true));
+                }
+                _ => {}
+            }
+            for (i, series) in SERIES.iter().enumerate() {
+                let said = upcoming(&t.0, series, &format!("p{step}-{i}"), clock);
+                assert_eq!(said, format!("{series}{:04}", next[i]), "seed {seed}, step {step}");
+            }
+        }
+        // Each record keeps the series of its invoice, whatever kind of record it is.
+        for entry in Journal::open(&t.0).unwrap().entries {
+            let series = SERIES.iter().rev().find(|s| entry.record.number.starts_with(*s)).unwrap();
+            let kept = serde_json::to_value(&entry.record).unwrap();
+            assert_eq!(kept["series"].as_str(), Some(*series), "{}", entry.record.number);
+        }
+    }
+}
+
+/// A number given without its series, whose digits start with the year, can be read in two ways: that is said.
+#[test]
+fn a_series_read_from_the_number_is_said_to_be_a_guess() {
+    let t = Temp::new("guess");
+    let warnings = made(&t.0, &ordered("a", None, Some("B20260017"))).1.warnings;
+    assert!(said(&warnings, "«B2026»"), "{warnings:?}");
+    // Another series reads the same numbers: before starting it, that is said too.
+    let warnings = made(&t.0, &ordered("b", Some("B2026"), None)).1.warnings;
+    assert!(said(&warnings, "B20260017"), "{warnings:?}");
+    let warnings = made(&t.0, &ordered("c", None, Some("F-0001"))).1.warnings;
+    assert!(!said(&warnings, "se ha leído"), "{warnings:?}");
+}
+
+/// Closing review: «unregistered» took anything as the tax id (errors 1131 and 1290).
+#[test]
+fn identification_07_is_the_tax_id_of_a_person() {
+    let t = Temp::new("census-person");
+    for bad in ["NOT-A-NIF", "A00000018", "Q2826000H", "00000000A"] {
+        let mut request = order("a");
+        request["customer"].as_object_mut().unwrap().remove("nif");
+        request["customer"]["foreign"] = json!({ "country": "ES", "kind": "unregistered", "id": bad });
+        let refused = try_issue(&t.0, &request, NOW).unwrap_err();
+        assert!(refused.message.contains("1131"), "{bad}: {}", refused.message);
+    }
+    assert_eq!(count(&t.0), 0);
+}
+
+/// Errors 1122, 1222 and 1255: a VAT number has the shape of a member state's, and goes with its country.
+#[test]
+fn a_vat_number_has_the_shape_that_the_aeat_asks_for() {
+    let t = Temp::new("vat-shape");
+    let with = |id: &str, country: &str, number: &str| {
+        let mut request = order(id);
+        request["customer"].as_object_mut().unwrap().remove("nif");
+        request["customer"]["foreign"] = json!({ "country": country, "kind": "vat", "id": number });
+        try_issue(&t.0, &request, NOW)
+    };
+    for (country, number) in
+        [("DE", "FR00000000000"), ("DE", "DE1234"), ("DE", "de000000000"), ("GB", "GB000000000"), ("CH", "CHE000000000")]
+    {
+        let refused = with("a", country, number).unwrap_err();
+        assert!(refused.message.contains("NIF-IVA"), "{number}: {}", refused.message);
+    }
+    assert_eq!(count(&t.0), 0);
+    // Greece and Northern Ireland write another code than their country: the record leaves the country out (error 1122).
+    for (id, country, number) in [("b", "GR", "EL000000000"), ("c", "GB", "XI000000000")] {
+        let xml = with(id, country, number).unwrap().record.xml;
+        assert!(xml.contains("<sf:IDOtro><sf:IDType>02</sf:IDType>"), "{xml}");
+    }
+    assert!(with("d", "FR", "FRXX000000000").unwrap().record.xml.contains("<sf:CodigoPais>FR</sf:CodigoPais>"));
+}
+
+/// Errors 1112, 1133 and 1134: no date in the future, none more than twenty years back.
+#[test]
+fn dates_stay_between_twenty_years_ago_and_today() {
+    let t = Temp::new("dates");
+    let dated = |field: &str, date: &str| {
+        let mut request = order("a");
+        request[field] = date.into();
+        try_issue(&t.0, &request, NOW).map(drop)
+    };
+    assert_eq!(dated("issueDate", "2026-12-30").unwrap_err().code, "issueDate");
+    assert!(dated("operationDate", "2006-12-28").unwrap_err().message.contains("1134"));
+    assert!(dated("operationDate", "2006-12-29").is_ok());
+}
+
+/// Closing review: after an accepted change of identification from NIF to 07 the paper was said to disagree.
+#[test]
+fn a_change_of_identification_that_prints_the_same_is_no_mismatch() {
+    let t = Temp::new("same-print");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let (entry, document) = made(&dir, &order("a"));
+    send(&dir, &Pretend::says(REJECTED), NOW).unwrap();
+    record_again(&dir, &document, "a-2", &|invoice| {
+        let recipient = &mut invoice["recipient"];
+        recipient["nif"] = Value::Null;
+        recipient["foreign"] = json!({ "country": "ES", "kind": "unregistered", "id": "89890002E" });
+    })
+    .unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert!(told.get("mismatch").is_none(), "{told}");
+    // What would be recorded again is what the AEAT holds, not the identification that it refused.
+    let recipient = &told["sealRequest"]["invoice"]["recipient"];
+    assert_eq!((recipient["nif"].as_str(), recipient["foreign"]["kind"].as_str()), (None, Some("unregistered")), "{recipient}");
 }

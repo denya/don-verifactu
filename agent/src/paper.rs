@@ -3,7 +3,7 @@ use roxmltree::{Document as Xml, Node};
 use serde::Deserialize as _;
 
 use crate::fail::{Class, Fail};
-use crate::input::{Env, Invoice};
+use crate::input::{Env, Foreign, ForeignKind, Invoice};
 use crate::issue::Document;
 use crate::journal::{Entry, Journal, Operation, Status};
 use crate::pdf;
@@ -51,6 +51,16 @@ fn name<'a>(node: Node<'a, '_>) -> &'a str {
     node.tag_name().name()
 }
 
+/// The customer of a record under the name that the paper gives their number: «NIF», whether it is stated as the tax id in
+/// force or as one that the census does not have (identification 07).
+fn customer(part: Node<'_, '_>) -> String {
+    let said = |wanted: &str| part.descendants().find(|n| name(*n) == wanted).and_then(|n| n.text());
+    if said("IDType") != Some("07") {
+        return fields(part);
+    }
+    ["NombreRazon", "=", said("NombreRazon").unwrap_or_default(), ";NIF=", said("ID").unwrap_or_default(), ";"].concat()
+}
+
 /// The fields under a part of a record, as text that can be compared.
 fn fields(part: Node<'_, '_>) -> String {
     let leaf = |n: &Node<'_, '_>| n.is_element() && n.first_element_child().is_none() && !NOT_PRINTED.contains(&name(*n));
@@ -73,6 +83,8 @@ fn on_record(record_xml: &str) -> Option<Vec<String>> {
             let mut lines: Vec<String> = part.children().filter(Node::is_element).map(fields).collect();
             lines.sort();
             said.append(&mut lines);
+        } else if name(part) == "Destinatarios" {
+            said.push(customer(part));
         } else {
             said.push(fields(part));
         }
@@ -112,6 +124,20 @@ pub(crate) fn in_force(journal: &Journal, mut invoice: Invoice) -> Invoice {
     let named = |wanted: &'static str| xml.descendants().filter(move |n| name(*n) == wanted);
     if let Some(description) = named("DescripcionOperacion").find_map(|n| n.text()) {
         description.clone_into(&mut invoice.description);
+    }
+    // How the customer is identified may have changed behind the same print: as the tax id, or as one not in the census.
+    if let Some(party) = named("IDDestinatario").next()
+        && let Some(recipient) = invoice.recipient.as_mut()
+    {
+        let said = |wanted: &str| party.descendants().find(|n| name(*n) == wanted).and_then(|n| n.text()).map(str::to_owned);
+        if let Some(nif) = said("NIF") {
+            (recipient.nif, recipient.foreign) = (Some(nif), None);
+        } else if said("IDType").as_deref() == Some("07")
+            && let Some(id) = said("ID")
+        {
+            let foreign = Foreign { country: "ES".to_owned(), kind: ForeignKind::Unregistered, id };
+            (recipient.nif, recipient.foreign) = (None, Some(foreign));
+        }
     }
     for (line, detail) in invoice.lines.iter_mut().zip(named("DetalleDesglose")) {
         line.export = detail.children().any(|n| name(n) == "ClaveRegimen" && n.text() == Some("02"));

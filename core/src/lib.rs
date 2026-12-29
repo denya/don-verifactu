@@ -11,6 +11,7 @@ mod qr;
 mod record;
 mod text;
 mod time;
+mod vat;
 mod xml;
 
 pub use chain::{AltaFields, CancelFields, Hash, Link};

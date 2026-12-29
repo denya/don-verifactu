@@ -1,13 +1,13 @@
 //! Decides what a request means for the chain, and seals it. No network.
 use serde::Serialize;
-use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
+use verifactu_core::{Correction, Date, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
 
 use crate::answer::{DUPLICATE, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
 use crate::input::{CancelRequest, Env, SealRequest, StatedRecord, invoice_id};
 use crate::journal::{Entry, Event, Journal, Operation, Record, RecordResult, Status, sha256};
-use crate::{leave, paper};
+use crate::{leave, paper, series};
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Conflict, code, message)
@@ -68,6 +68,7 @@ struct New {
     digest: String,
     operation: Operation,
     qr_url: Option<String>,
+    series: Option<String>,
     stamp: Stamp,
     sealed: Sealed,
     document: Option<serde_json::Value>,
@@ -82,6 +83,7 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
         issuer: new.sealed.link.issuer.to_string(),
         number: new.sealed.link.number.to_string(),
         issue_date: new.sealed.link.date.iso(),
+        series: new.series,
         sealed_at: new.stamp.unix(),
         hash: new.sealed.link.hash.to_string(),
         qr_url: new.qr_url,
@@ -122,11 +124,22 @@ fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
     Ok(Text::new("reference", &journal.entries.len().to_string())?)
 }
 
+/// No date of an invoice is more than twenty years before today (errors 1133 and 1134 of the AEAT).
+fn old_enough(today: Date, dates: [Option<Date>; 2]) -> Result<(), Fail> {
+    let oldest = format!("{:04}{}", today.year().saturating_sub(20), today.iso().get(4..).unwrap_or_default());
+    match dates.into_iter().zip(["issueDate", "operationDate"]).find(|(d, _)| d.is_some_and(|d| d.iso() < oldest)) {
+        Some((_, field)) => {
+            Err(Fail::new(Class::InvalidInput, field, "de hace más de veinte años (errores 1133 y 1134 de la AEAT)"))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Nothing new for real after the last day of which the AEAT was told.
-fn still_here(config: &Config, env: Env, now: i64) -> Result<(), Fail> {
+fn still_here(journal: &Journal, env: Env, now: i64) -> Result<(), Fail> {
     match env {
         Env::Test => Ok(()),
-        Env::Production => leave::admits(&config.home.join("production"), now),
+        Env::Production => leave::admits(journal, now),
     }
 }
 
@@ -174,9 +187,11 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
         return Ok(Prepared::Done(Box::new(done.clone())));
     }
     config.admits(request.environment)?;
-    still_here(config, request.environment, now)?;
+    still_here(journal, request.environment, now)?;
     let alta = request.invoice.check(&config.issuer)?;
     let stamp = stamp(journal, now)?;
+    let operation = request.invoice.operation_date.as_deref().map(|d| Date::parse("operationDate", d)).transpose()?;
+    old_enough(stamp.date(), [Some(alta.id().date), operation])?;
     if alta.id().date > stamp.date() {
         return Err(Fail::new(Class::InvalidInput, "issueDate", "la fecha de expedición es posterior a hoy"));
     }
@@ -184,6 +199,19 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
         paper::keeps(journal, &request.invoice, request.environment)?;
     }
     let history = history(journal, alta.id())?;
+    // Decided once, with the first record of the invoice: every later one carries it.
+    let number = alta.id().number.as_str();
+    let series = if history.last.is_none() {
+        let read = series::of_number(journal, request.series.as_deref(), number, alta.id().date.year(), &mut Vec::new())?;
+        // A number that does not end in digits has no series to read off it: it is left unsaid.
+        Some(read).filter(|series| series != number)
+    } else {
+        let own = series::of_invoice(journal, number);
+        if request.series.as_ref().is_some_and(|stated| own.as_ref() != Some(stated)) {
+            return Err(Fail::new(Class::InvalidInput, "series", "una corrección no cambia la serie de la factura"));
+        }
+        own
+    };
     let correction = match (request.corrects_record, history.last) {
         (false, None) => Correction::None,
         (false, Some(_)) => return Err(conflict("number_used", format!("{} ya tiene registro", alta.id().number))),
@@ -199,7 +227,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
     let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
     let request_id = request.request_id;
     let operation = Operation::Alta;
-    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, stamp, sealed, document: None })))
+    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, series, stamp, sealed, document: None })))
 }
 
 /// Seals the cancellation of an invoice that should not have been issued.
@@ -209,7 +237,7 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
         return Ok(done.clone());
     }
     config.admits(request.environment)?;
-    still_here(config, request.environment, now)?;
+    still_here(journal, request.environment, now)?;
     let id = invoice_id(&config.issuer, &request.number, &request.issue_date)?;
     let history = history(journal, &id)?;
     let last = history.settled()?;
@@ -221,7 +249,8 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
     let request_id = request.request_id;
     let operation = Operation::Cancel;
-    store(journal, New { request_id, digest, operation, qr_url: None, stamp, sealed, document: None })
+    let series = series::of_invoice(journal, &request.number);
+    store(journal, New { request_id, digest, operation, qr_url: None, series, stamp, sealed, document: None })
 }
 
 /// Settles a record that the program cannot settle, with what a person has seen at the AEAT.

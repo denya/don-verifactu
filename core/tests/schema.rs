@@ -43,6 +43,11 @@ fn abroad(kind: IdKind) -> Party {
     Party { name: Text::new("n", "GmbH").unwrap(), id: PartyId::Foreign { country, kind, id } }
 }
 
+fn greek() -> Party {
+    let (country, id) = (Country::new("GR").unwrap(), Text::new("id", "EL123456789").unwrap());
+    Party { name: Text::new("n", "EPE").unwrap(), id: PartyId::Foreign { country, kind: IdKind::Vat, id } }
+}
+
 fn parts(kind: Kind, recipient: impl Into<Option<Party>>, lines: Vec<Line>) -> AltaParts {
     AltaParts {
         id: id("F-2026-001"),
@@ -82,6 +87,8 @@ fn every_kind_of_record_satisfies_the_schema() {
         parts(Kind::Complete, abroad(IdKind::Vat), vec![place, line(Regime::General, Tax::NotSubject(NoSubject::Law))]),
         parts(Kind::Complete, abroad(IdKind::Vat), vec![exempt(Regime::General, Exemption::Art25)]),
         parts(Kind::Complete, abroad(IdKind::Other), vec![exempt(Regime::Export, Exemption::Art21)]),
+        // Greece writes «EL»: the record leaves the country out, which the schema allows for any identification.
+        parts(Kind::Complete, greek(), vec![exempt(Regime::General, Exemption::Art25)]),
         parts(Kind::Simplified, None, vec![vat21()]),
         parts(corrective(RectifyCode::R1, Rectified::ByDifference), local(), vec![minus]),
         parts(corrective(RectifyCode::R4, substitution), local(), vec![vat21()]),
@@ -142,6 +149,11 @@ fn rules_between_fields() {
     old.id.date = Date::parse("d", "2024-10-27").unwrap();
     old.operation_date = None;
     refused(old, "issueDate");
+    // Error 1126: with country ES, only a passport or «not in the census».
+    let mut at_home = abroad(IdKind::National);
+    at_home.id =
+        PartyId::Foreign { country: Country::new("ES").unwrap(), kind: IdKind::National, id: Text::new("id", "1").unwrap() };
+    refused(parts(Kind::Complete, at_home, vec![vat21()]), "recipient");
     let good = Alta::new(parts(Kind::Complete, local(), vec![vat21(), vat21()])).unwrap();
     assert_eq!((good.tax().get(), good.total().get()), (4200, 24_200));
 }
@@ -169,4 +181,21 @@ fn amounts_scale_to_the_nearest_cent_halves_away_from_zero() {
     // A quantity of 2.5 units at 0.01 and a whole one.
     assert_eq!([scaled(1, 2_500, 1_000), scaled(1_999, 3_000, 1_000)], [3, 5_997]);
     assert!(verifactu_core::Cents::new(verifactu_core::Cents::MAX).unwrap().scaled(2, 1).is_err());
+}
+
+/// Errors 1198, 1237 and 1238: only a charged or reversed line states a rate and a quota, and a reversed one states zero.
+#[test]
+fn a_line_states_a_rate_only_where_the_aeat_takes_one() {
+    let written = |tax| {
+        let alta = Alta::new(parts(Kind::Complete, local(), vec![line(Regime::General, tax)])).unwrap();
+        let reference = Text::new("r", "1").unwrap();
+        seal(&alta, Correction::None, &software(), None, &reference, Stamp::new(1_798_542_000)).xml
+    };
+    for untaxed in [Tax::NotSubject(NoSubject::Law), Tax::NotSubject(NoSubject::Place), Tax::Exempt(Exemption::Art20)] {
+        let xml = written(untaxed);
+        assert!(!xml.contains("TipoImpositivo") && !xml.contains("CuotaRepercutida"), "{xml}");
+    }
+    let reversed = written(Tax::Reverse);
+    assert!(reversed.contains("<sf:TipoImpositivo>0.00</sf:TipoImpositivo>"), "{reversed}");
+    assert!(reversed.contains("<sf:CuotaRepercutida>0.00</sf:CuotaRepercutida>"), "{reversed}");
 }
