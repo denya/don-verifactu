@@ -51,7 +51,8 @@ pub(crate) fn shell(command: &str) -> std::io::Result<Output> {
     let mut shell = {
         use std::os::windows::process::CommandExt as _;
         let mut shell = Command::new("cmd.exe");
-        shell.raw_arg("/D /S /C \"").raw_arg(command).raw_arg("\"");
+        // One piece: a space before the closing quote would end up in what «echo» prints.
+        shell.raw_arg(format!("/D /S /C \"{command}\""));
         shell
     };
     #[cfg(not(windows))]
@@ -103,5 +104,11 @@ mod tests {
         assert_eq!(file_name("A/2026/1"), "A~2026~1");
         assert_eq!(file_name("F2026-0001"), "F2026-0001");
         assert_eq!(file_name("COM1"), if cfg!(windows) { "~COM1" } else { "COM1" });
+    }
+
+    #[test]
+    fn a_password_command_gives_exactly_what_it_prints() {
+        let out = shell("echo clave 1").unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end_matches(['\r', '\n']), "clave 1");
     }
 }
