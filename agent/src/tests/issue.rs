@@ -841,7 +841,7 @@ fn a_record_of_a_doubtful_simplified_invoice_carries_warnings() {
     assert_eq!(check("S1", 400), "[]");
 }
 
-fn ordered(id: &str, series: Option<&str>, number: Option<&str>) -> Value {
+pub(super) fn ordered(id: &str, series: Option<&str>, number: Option<&str>) -> Value {
     let mut request = order(id);
     for (field, value) in [("series", series), ("number", number)] {
         if let Some(value) = value {
@@ -913,7 +913,7 @@ fn a_slow_clock_is_refused_as_this_program_s_own_safeguard() {
 }
 
 /// The number that an invoice of this series would take now.
-fn upcoming(dir: &Path, series: &str, id: &str, now: i64) -> String {
+pub(super) fn upcoming(dir: &Path, series: &str, id: &str, now: i64) -> String {
     let request: IssueRequest = serde_json::from_value(ordered(id, Some(series), None)).unwrap();
     preview(&Journal::open(dir).unwrap(), &config(), Some(ADDRESS), &request, now).unwrap().invoice.number
 }
@@ -1115,4 +1115,66 @@ fn nothing_is_set_larger_than_the_words_by_the_code() {
             assert!(height(at) <= code.saturating_add(10), "{env:?}: «{text}» is larger than the words by the code");
         }
     }
+}
+
+/// The journal as a version before series were kept in every record would have left it.
+fn as_before(dir: &Path) {
+    rewrite(dir, &|_, stored| {
+        if let Some(record) = stored["event"]["record"].as_object_mut() {
+            record.remove("series");
+        }
+    });
+}
+
+/// Second review: a rejected correction of «B20260017», from before records kept their series, moved «B» to «B20260018».
+#[test]
+fn an_old_correction_takes_the_series_of_its_invoice() {
+    let t = Temp::new("old-correction");
+    made(&t.0, &ordered("a", Some("B"), None));
+    let (_, document) = made(&t.0, &ordered("b", Some("B2026"), Some("B20260017")));
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    record_again(&t.0, &document, "fix", &|i| i["description"] = "Consultoría corregida".into()).unwrap();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    as_before(&t.0);
+    assert_eq!(upcoming(&t.0, "B", "p1", NOW + 200), "B0002");
+    assert_eq!(upcoming(&t.0, "B2026", "p2", NOW + 200), "B20260018");
+}
+
+/// Second review: the next number was given first and the doubt said afterwards; other years and series went unnoticed.
+#[test]
+fn an_old_invoice_that_reads_two_ways_is_asked_about_before_a_number_is_given() {
+    for (old, longer) in [("B20260017", "B2026"), ("B20250017", "B2025"), ("B1230017", "B123")] {
+        let t = Temp::new(&format!("two-ways-{old}"));
+        made(&t.0, &ordered("a", Some("B"), None));
+        issue(&t.0, old);
+        as_before(&t.0);
+        for series in ["B", longer] {
+            let refused = try_issue(&t.0, &ordered("p", Some(series), None), NOW).unwrap_err();
+            assert_eq!(refused.code, "ambiguous_series", "{series}: {}", refused.message);
+            let said = [old, "«B»", &format!("«{longer}»"), "«number»"];
+            assert!(said.iter().all(|s| refused.message.contains(s)), "{}", refused.message);
+        }
+        assert_eq!(count(&t.0), 2);
+        // Said once, it is settled: the next number of «B» is the second, so the old one was of the other series.
+        assert_eq!(number(&t.0, &ordered("b", Some("B"), Some("B0002"))), "B0002");
+        assert_eq!(upcoming(&t.0, "B", "p1", NOW), "B0003");
+        assert_eq!(upcoming(&t.0, longer, "p2", NOW), format!("{longer}0018"));
+    }
+}
+
+#[test]
+fn the_other_reading_of_an_old_number_can_be_chosen_too() {
+    let t = Temp::new("other-way");
+    made(&t.0, &ordered("a", Some("B"), None));
+    issue(&t.0, "B20260017");
+    as_before(&t.0);
+    let refused = try_issue(&t.0, &ordered("p", Some("B"), Some("B0005")), NOW).unwrap_err();
+    assert_eq!(refused.code, "not_next");
+    assert!(refused.message.contains("B0002") && refused.message.contains("B20260018"), "{}", refused.message);
+    assert_eq!(number(&t.0, &ordered("b", Some("B"), Some("B20260018"))), "B20260018");
+    assert_eq!(upcoming(&t.0, "B", "p1", NOW), "B20260019");
+    // An old number with one reading only is followed as before.
+    issue(&t.0, "Y-1017");
+    as_before(&t.0);
+    assert_eq!(upcoming(&t.0, "Y-", "p2", NOW), "Y-1018");
 }

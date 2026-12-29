@@ -180,7 +180,7 @@ pub struct Alta {
 const FIRST_DATE: Date = Date::from_days(20_024); // 2024-10-28
 
 /// The customer is identified as the AEAT takes it, and is not the issuer.
-fn identifies(party: &Party, issuer: &Nif) -> Result<(), Invalid> {
+fn identifies(party: &Party, issuer: &Nif, on: Date) -> Result<(), Invalid> {
     let fail = |field, reason: &str| Err(Invalid::new(field, reason));
     if let PartyId::Foreign { country, kind, .. } = &party.id
         && country.as_str() == "ES"
@@ -199,11 +199,12 @@ fn identifies(party: &Party, issuer: &Nif) -> Result<(), Invalid> {
         return fail("recipient", "«no censado» lleva el NIF de una persona física (errores 1131 y 1290 de la AEAT)");
     }
     if let PartyId::Foreign { country, kind: IdKind::Vat, id } = &party.id
-        && !vat::fits(country.as_str(), id.as_str())
+        && !vat::fits(country.as_str(), id.as_str(), on)
     {
-        let reason = "el NIF-IVA es el código de un Estado miembro (EL para Grecia, XI para Irlanda del Norte) y las \
-                      cifras o letras mayúsculas que ese país usa, y va con su país (errores 1122, 1222 y 1255 de la \
-                      AEAT). Otro identificador es «national» u «other»";
+        let reason = "el NIF-IVA es el código de un Estado miembro (EL para Grecia; para el Reino Unido, GB si la \
+                      operación es anterior a 2021 y XI, de Irlanda del Norte, desde febrero de 2021) y las cifras o letras \
+                      mayúsculas que ese país usa, y va con su país (errores 1122, 1222, 1254 y 1255 de la AEAT). Otro \
+                      identificador es «national» u «other»";
         return fail("recipient", reason);
     }
     if matches!(&party.id, PartyId::Nif(nif) if nif == issuer) {
@@ -229,7 +230,7 @@ impl Alta {
             _ => {}
         }
         if let Some(party) = &parts.recipient {
-            identifies(party, &parts.id.issuer)?;
+            identifies(party, &parts.id.issuer, parts.operation_date.unwrap_or(parts.id.date))?;
         }
         if let Kind::Corrective { code, of, .. } = &parts.kind {
             let foreign = match &parts.recipient {
