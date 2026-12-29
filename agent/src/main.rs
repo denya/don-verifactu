@@ -7,6 +7,8 @@ mod config;
 mod fail;
 mod input;
 mod journal;
+#[cfg(test)]
+mod oracle_diff;
 mod seal;
 mod send;
 #[cfg(test)]
