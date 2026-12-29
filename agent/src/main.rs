@@ -3,22 +3,28 @@
 //! Each command reads at most one JSON object from standard input and writes one to standard output.
 mod answer;
 mod cert;
+mod check;
 mod config;
 mod connect;
 mod consent;
+mod content;
 mod declaration;
 mod fail;
+mod files;
+mod fonts;
 mod input;
 mod issue;
 mod journal;
 mod keystore;
 mod leave;
+mod logo;
 mod mcp;
 mod paper;
 mod pdf;
 mod seal;
 mod send;
 mod series;
+mod style;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -62,8 +68,12 @@ verifactu <comando>
   issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
                    (contracts/issue.example.json); con --check solo la comprueba y calcula, y da «approved», que una
                    factura real tiene que llevar
+  style            lee {\"logo\",\"accent\",\"iban\",\"email\",\"phone\",\"fonts\"} y con ello viste las facturas que se expidan desde ahora
+                   (sustituye lo anterior; {} lo quita todo). Nada de esto entra en el registro VERI*FACTU
   invoices <test|production>         las facturas expedidas con «issue»
   show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
+  check-pdf <número> <fichero> [test|production]   compara con su registro un PDF hecho por otro programa: número,
+                   fechas, partes, líneas, totales, menciones y código QR («ok», «differs» o «unreadable»); necesita poppler
   rehearse         registra una factura ficticia de 1,21 euros en el entorno de pruebas y la remite
   seal [--check]   registra una factura (contracts/seal.example.json); con --check solo la comprueba; no usa la red
   cancel           registra la anulación de una factura expedida por error
@@ -133,6 +143,12 @@ fn locked(home: &Path, env: Env) -> Result<(Journal, Config), Fail> {
     Ok((journal, config))
 }
 
+fn set_style(home: &Path, said: &style::Style) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let chosen = style::set(home, said)?;
+    Ok(json!({ "style": chosen.style, "warnings": chosen.warnings }))
+}
+
 /// The code as one SVG path in units of one module, so that any PDF library can draw it.
 fn qr(url: &str) -> Result<Value, Fail> {
     let code = QrCode::encode_text(url, QrCodeEcc::Medium).map_err(|e| Fail::new(Class::InvalidInput, "qr", e.to_string()))?;
@@ -182,9 +198,7 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     verifactu_core::Text::<120>::new("name", &name)?;
     if let Some(address) = &address {
         verifactu_core::Text::<250>::new("address", address)?;
-        if !address.chars().all(pdf::printable) {
-            return Err(Fail::new(Class::InvalidInput, "address", "tiene caracteres que la fuente de la factura no tiene"));
-        }
+        style::fonts(home)?.require("address", address)?;
     }
     match Config::load(home) {
         Ok(old) if old.issuer.nif == nif && old.issuer.name == name && address.is_some() => {
@@ -316,26 +330,6 @@ fn problems(journal: &Journal) -> Vec<Value> {
     journal.entries.iter().filter(bad).filter(|e| !superseded(e)).map(describe).collect()
 }
 
-/// Where the document of an invoice is.
-fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
-    dir(home, env).join("invoices").join(format!("{}.pdf", system::file_name(number)))
-}
-
-/// The PDF of an invoice, as the journal says it is. A file of that name that says anything else is put aside.
-fn document_file(home: &Path, env: Env, entry: &Entry, document: &Document) -> Result<PathBuf, Fail> {
-    let path = file_of(home, env, &entry.record.number);
-    let url = entry.record.qr_url.as_deref().unwrap_or_default();
-    let written = pdf::render(document, url, env).and_then(|bytes| pdf::put(&path, &bytes));
-    written.map_err(|e| {
-        let message = format!(
-            "la factura {} está registrada; repita la misma petición para escribir su PDF: {}",
-            entry.record.number, e.message
-        );
-        Fail::new(Class::Store, "pdf_failed", message)
-    })?;
-    Ok(path)
-}
-
 /// The last record about a number, and how far a cancellation of it got: done once the AEAT has taken it.
 fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool, bool) {
     let records = || journal.entries.iter().filter(|e| e.record.number == number);
@@ -356,7 +350,7 @@ fn printed(document: &Document) -> Value {
 }
 
 /// What `issue`, `invoices` and `show` tell of one invoice.
-fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file: &Path) -> Value {
+fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file: Option<&Path>) -> Value {
     let (last, cancelled, cancelling) = state_of(journal, &entry.record.number);
     let mut told = printed(document);
     if let Value::Object(told) = &mut told {
@@ -396,6 +390,8 @@ fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Val
         let mut told = printed(&document);
         if let Value::Object(told) = &mut told {
             told.insert("valid".to_owned(), json!(true));
+            // Where the money is asked to go is part of what a person says yes to.
+            told.insert("payment".to_owned(), json!(content::of(&document, "", env).payment));
             // What the person says yes to; a real «issue» asks for it back.
             told.insert("approved".to_owned(), json!(issue::approval(env, &document)?));
         }
@@ -405,15 +401,17 @@ fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Val
     drop(journal);
     let other = || Fail::new(Class::Conflict, "request_changed", "esa petición se registró con «seal», no con «issue»");
     let document = Document::load(&entry)?.ok_or_else(other)?;
-    let file = document_file(home, env, &entry, &document)?;
+    let file = (request.pdf != Some(false)).then(|| files::pdf_file(home, env, &entry, &document)).transpose()?;
+    let handed = files::handed(home, env, &entry, &document)?;
     let sending = if send {
         // The invoice exists whatever happens now: trouble in sending is told beside it.
         flush(home, env, wait).unwrap_or_else(|e| json!({ "error": e }))
     } else {
         json!({ "skipped": true })
     };
-    let mut told = summary(&open(home, env)?, env, &entry, &document, &file);
+    let mut told = summary(&open(home, env)?, env, &entry, &document, file.as_deref());
     if let Value::Object(told) = &mut told {
+        told.insert("document".to_owned(), handed);
         told.insert("sending".to_owned(), sending);
     }
     Ok(told)
@@ -425,7 +423,8 @@ fn invoices(home: &Path, env: Env) -> Result<Value, Fail> {
     let mut told = Vec::new();
     for entry in &journal.entries {
         if let Some(document) = Document::load(entry)? {
-            told.push(summary(&journal, env, entry, &document, &file_of(home, env, &entry.record.number)));
+            let file = Some(files::file_of(home, env, &entry.record.number)).filter(|f| !document.without_pdf || f.exists());
+            told.push(summary(&journal, env, entry, &document, file.as_deref()));
         }
     }
     Ok(json!({ "invoices": told }))
@@ -438,11 +437,12 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
     let records: Vec<&Entry> = journal.entries.iter().filter(|e| e.record.number == number).collect();
     let entry = records.iter().find(|e| e.record.document.is_some()).ok_or_else(unknown)?;
     let document = Document::load(entry)?.ok_or_else(unknown)?;
-    let file = document_file(home, env, entry, &document)?;
-    let mut told = summary(&journal, env, entry, &document, &file);
+    let wanted = !document.without_pdf || files::file_of(home, env, number).exists();
+    let file = wanted.then(|| files::pdf_file(home, env, entry, &document)).transpose()?;
+    let mut told = summary(&journal, env, entry, &document, file.as_deref());
     if let Value::Object(told) = &mut told {
         told.insert("records".to_owned(), records.iter().map(|e| describe(e)).collect());
-        told.insert("document".to_owned(), serde_json::to_value(&document)?);
+        told.insert("document".to_owned(), files::handed(home, env, entry, &document)?);
         // For a record that the AEAT refused: give it a new requestId, correct it and pass it to «seal».
         // With a mismatch, what to record again is what the paper says.
         let invoice = match paper::mismatch(&journal, number) {
@@ -458,13 +458,54 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
     Ok(told)
 }
 
+/// Compares a PDF that another program drew with the invoice of that number.
+fn check_pdf(home: &Path, number: &str, file: &str, only: Option<Env>) -> Result<Value, Fail> {
+    Config::load(home)?;
+    let mut found = Vec::new();
+    for env in only.map_or_else(|| vec![Env::Test, Env::Production], |env| vec![env]) {
+        let journal = open(home, env)?;
+        if let Some(entry) = journal.entries.iter().find(|e| e.record.number == number && e.record.document.is_some())
+            && let Some(document) = Document::load(entry)?
+        {
+            let url = entry.record.qr_url.clone().unwrap_or_default();
+            found.push((env, content::of(&document, &url, env)));
+        }
+    }
+    let (env, content) = match found.len() {
+        0 => {
+            return Err(Fail::new(
+                Class::Conflict,
+                "unknown_invoice",
+                "no hay ninguna factura expedida con «issue» y ese número",
+            ));
+        }
+        1 => found.remove(0),
+        _ => {
+            return Err(Fail::new(
+                Class::InvalidInput,
+                "environment",
+                "ese número está en los dos entornos: diga «test» o «production»",
+            ));
+        }
+    };
+    let report = check::check(&content, Path::new(file))?;
+    let mut told = serde_json::to_value(report)?;
+    if let Value::Object(told) = &mut told {
+        told.insert("environment".to_owned(), json!(env));
+        told.insert("number".to_owned(), json!(number));
+    }
+    Ok(told)
+}
+
 /// What is doubtful in a record that its caller numbers: the invoice itself, and the series read from its number.
 fn said_of(journal: &Journal, request: &input::SealRequest) -> Vec<String> {
     let mut said: Vec<String> = issue::doubts(&request.invoice).into_iter().map(str::to_owned).collect();
     let number = &request.invoice.number;
-    if !journal.entries.iter().any(|e| &e.record.number == number) {
+    if let Ok(date) = verifactu_core::Date::parse("issueDate", &request.invoice.issue_date)
+        && !journal.entries.iter().any(|e| &e.record.number == number)
+    {
         // A series that does not fit is refused by the sealing itself.
-        series::of_number(journal, request.series.as_deref(), number, &mut said).map(drop).unwrap_or_default();
+        series::of_number(journal, request.series.as_deref(), number, date.year(), &mut said).map(drop).unwrap_or_default();
     }
     said
 }
@@ -749,8 +790,11 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait")) => {
             issue_invoice(&home, flags.contains(&"--check"), !flags.contains(&"--no-send"), flags.contains(&"--wait"))
         }
+        ["style"] => set_style(&home, &read_input()?),
         ["invoices", name] => invoices(&home, env(name)?),
         ["show", name, number] => show(&home, env(name)?, number),
+        ["check-pdf", number, file] => check_pdf(&home, number, file, None),
+        ["check-pdf", number, file, name] => check_pdf(&home, number, file, Some(env(name)?)),
         ["rehearse"] => rehearse(&home),
         ["seal", "--check"] => check_record(&home, read_input()?),
         ["seal"] => {

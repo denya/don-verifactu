@@ -86,6 +86,7 @@ cargo install --locked --path agent   # or build it (Rust 1.89 or later); needed
 
 echo '{"nif":"…","name":"…","address":"…"}' | verifactu setup
 verifactu issue < contracts/issue.example.json   # a test invoice: number, sums and PDF with QR; no certificate yet
+echo '{"logo":"logo.svg","iban":"…"}' | verifactu style   # optional: what the invoices from now on also carry
 
 verifactu cert                                   # the person picks the file and types its password
 signer='{"name":"…","nif":"…","address":"…","place":"…","role":"…"}'   # contracts/declare.example.json
@@ -100,7 +101,11 @@ verifactu flush production --wait                # sends what is pending
 
 `verifactu doctor` says what is missing, who has to do it and with which command. `verifactu help` lists the rest. The program runs on macOS, Linux and Windows; its windows use `osascript`, PowerShell, or `zenity` / `kdialog`, and a terminal serves where there is none. [How to get the certificate file](docs/certificate.md).
 
-`issue` numbers the invoice, computes it, records it, writes the PDF and sends it. The invoice is in Spanish and in euros. A program that numbers and prints its own invoices uses `seal` and `cancel` instead, prints the returned QR code, and calls `flush` after each invoice and at least every hour while something is pending.
+`issue` numbers the invoice, computes it, records it, writes the PDF and sends it. The invoice is in Spanish and in euros.
+
+**The PDF.** `verifactu style`, or `print` in one request, adds a logo, an accent colour, an IBAN with due date and reference, an e-mail and a phone; none of it enters the record. The built-in font has Latin, Greek and Cyrillic; for Chinese, Japanese, Korean and other scripts that need no shaping, name a font file in `fonts`. Arabic, Hebrew, Indic scripts and Thai are not drawn. **To draw the invoice yourself**, or have ChatGPT do it, issue with `"pdf": false`: the answer's [`document`](contracts/document.example.json) has every text, sum and the QR code, and `verifactu check-pdf <number> <file>` compares what came out with the record (it needs poppler: `pdftotext`, `pdftoppm`).
+
+ A program that numbers and prints its own invoices uses `seal` and `cancel` instead, prints the returned QR code, and calls `flush` after each invoice and at least every hour while something is pending.
 
 `issue` and `seal` are idempotent by `requestId`: after an error of class `network`, `store` or no answer at all, repeat the same request. After `invalid_input`, `conflict` or `setup` nothing was recorded.
 

@@ -83,14 +83,11 @@ pub(crate) enum Event {
     Resumed {
         at: i64,
     },
-    /// The notice that an earlier version of this program kept in «leave.json», taken in once, with what the events before
-    /// this one tell about it.
+    /// The notice that an earlier version of this program kept in «leave.json», taken in once. What the AEAT made of it is
+    /// not known.
     LeaveFile {
         year: i64,
         accepted_at: i64,
-        /// Whether a message gave it, and whether the AEAT accepted a record of one.
-        carried: bool,
-        confirmed: bool,
     },
     Failed {
         at: i64,
@@ -198,8 +195,6 @@ pub(crate) struct Journal {
     pub(crate) notices: BTreeMap<i64, Notice>,
     /// The year that the last message gave: its answer counts for that one only.
     carrying: Option<i64>,
-    /// When each message left, and whether the AEAT accepted a record of it.
-    pub(crate) messages: Vec<(i64, bool)>,
     /// The notice of an earlier version has been taken in: its file says nothing more.
     pub(crate) notice_taken_in: bool,
     /// A notice of an earlier version that cannot be understood.
@@ -248,7 +243,6 @@ impl Journal {
             refused: None,
             notices: BTreeMap::new(),
             carrying: None,
-            messages: Vec::new(),
             notice_taken_in: false,
             unreadable_notice: None,
         };
@@ -292,7 +286,6 @@ impl Journal {
             }
             Event::Sending { at, records, leaving, .. } => {
                 self.last_sent = Some(at);
-                self.messages.push((at, false));
                 self.carrying = leaving;
                 if let Some(year) = leaving {
                     self.notice(year, at).carried = true;
@@ -328,10 +321,8 @@ impl Journal {
             Event::Leaving { at, year } => {
                 self.notice(year, at);
             }
-            Event::LeaveFile { year, accepted_at, carried, confirmed } => {
-                let notice = self.notice(year, accepted_at);
-                notice.carried |= carried;
-                notice.confirmed |= confirmed;
+            Event::LeaveFile { year, accepted_at } => {
+                self.notice(year, accepted_at).carried = true;
                 self.notice_taken_in = true;
             }
             Event::Resumed { at } => {
@@ -349,14 +340,11 @@ impl Journal {
                 self.set_aside = 0;
                 self.refused = None;
                 let accepted = |r: &RecordResult| matches!(r.status, Status::Accepted | Status::AcceptedWithErrors);
-                if results.iter().any(accepted) {
-                    if let Some(message) = self.messages.last_mut() {
-                        message.1 = true;
-                    }
-                    // A notice that a new go-live has done with stays done with, however late its answer is taken in.
-                    if let Some(notice) = self.carrying.and_then(|year| self.notices.get_mut(&year)) {
-                        notice.confirmed = true;
-                    }
+                // A notice that a new go-live has done with stays done with, however late its answer is taken in.
+                if results.iter().any(accepted)
+                    && let Some(notice) = self.carrying.and_then(|year| self.notices.get_mut(&year))
+                {
+                    notice.confirmed = true;
                 }
                 for result in results {
                     // The receipt of a message is that of the records that it brought in.

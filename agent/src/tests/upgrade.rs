@@ -65,14 +65,22 @@ fn every_earlier_journal_opens_and_goes_on() {
         assert!(Config::load(&t.0).unwrap().is_live(), "{version}");
         assert_eq!(upcoming(&test, "B2026-", "p1", NOW + 1000), "B2026-0029");
         assert_eq!(upcoming(&test, "F2026-", "p2", NOW + 1000), "F2026-0002");
-        // What the oldest version did not keep is asked; what the later one decided stands.
-        if version == "ca52f48" {
-            let request = serde_json::from_value(ordered("p3", Some("B"), None)).unwrap();
-            let journal = Journal::open(&test).unwrap();
-            let refused = crate::issue::preview(&journal, &config(), Some("Calle 1"), &request, NOW + 1000).err().unwrap();
+        // «B10017», «F-11999» and «F-20240» are there too. The later version kept the series that it read for each, and
+        // that stands. The oldest kept none: the person is asked, and is told the latest such number.
+        for (series, latest, next) in [("B", "B10017", "B20260018"), ("F-", "F-20240", "F-20241")] {
+            if version == "44e704a" {
+                assert_eq!(upcoming(&test, series, "p3", NOW + 1000), next);
+                continue;
+            }
+            let ask = |request: Value| {
+                let request = serde_json::from_value(request).unwrap();
+                let journal = Journal::open(&test).unwrap();
+                crate::issue::preview(&journal, &config(), Some("Calle 1"), &request, NOW + 1000)
+            };
+            let refused = ask(ordered("p3", Some(series), None)).err().unwrap();
             assert_eq!(refused.code, "ambiguous_series", "{}", refused.message);
-        } else {
-            assert_eq!(upcoming(&test, "B", "p3", NOW + 1000), "B20260018");
+            assert!(refused.message.contains(latest), "{}", refused.message);
+            assert_eq!(ask(ordered("p4", Some(series), Some(next))).unwrap().invoice.number, next);
         }
         issue(&test, "F-10");
         send(&test, &Pretend::says(OK), NOW + 1000).unwrap();
@@ -83,17 +91,39 @@ fn every_earlier_journal_opens_and_goes_on() {
 /// Second review: a notice kept in «leave.json» was passed over, and the real service recorded again the next year.
 #[test]
 fn a_notice_of_an_earlier_version_holds() {
-    for version in VERSIONS {
-        let t = left_by(version, false, "holds");
-        assert_eq!(standing(&t.0, NOW + 1000), ("sent".to_owned(), None), "{version}");
-        assert_eq!(standing(&t.0, NEXT_YEAR), ("effective".to_owned(), Some("left")), "{version}");
-        assert_eq!(imports(&t.0), usize::from(version == "ca52f48"), "taken in once");
+    // The file of the oldest version does not tell whether the AEAT took the notice, sent or not: it is not known.
+    for waiting in [false, true] {
+        let t = left_by("ca52f48", waiting, "holds");
+        assert_eq!(standing(&t.0, NOW + 1000), ("unknown".to_owned(), None), "{waiting}");
+        assert_eq!(standing(&t.0, NEXT_YEAR), ("unknown".to_owned(), Some("left")), "{waiting}");
+        assert_eq!(imports(&t.0), 1, "taken in once");
         assert_eq!(crate::seal::verify(&real(&t.0)), []);
-
-        let t = left_by(version, true, "holds");
-        assert_eq!(standing(&t.0, NOW + 100), ("waiting".to_owned(), None), "{version}");
-        assert_eq!(standing(&t.0, NEXT_YEAR), ("not_sent_in_time".to_owned(), None), "{version}");
     }
+    for (waiting, now, then, refused) in [(false, "sent", "effective", Some("left")), (true, "waiting", "not_sent_in_time", None)]
+    {
+        let t = left_by("44e704a", waiting, "holds");
+        assert_eq!(standing(&t.0, NOW + 1000), (now.to_owned(), None), "{waiting}");
+        assert_eq!(standing(&t.0, NEXT_YEAR), (then.to_owned(), refused), "{waiting}");
+        assert_eq!(imports(&t.0), 0);
+    }
+}
+
+/// Third review: a notice given in the same second as an earlier message was taken for one that the AEAT had accepted.
+#[test]
+fn an_imported_notice_is_confirmed_only_by_an_answer_after_it() {
+    let t = left_by("ca52f48", true, "same-second");
+    let text = format!("{{\"year\":2026,\"acceptedAt\":{NOW},\"sentAt\":null}}");
+    fs::write(t.0.join("production/leave.json"), text).unwrap();
+    assert_eq!(standing(&t.0, NOW), ("unknown".to_owned(), None));
+    // The next message gives the date, and what the AEAT accepts of it is evidence.
+    let mut journal = real(&t.0);
+    let seq = journal.entries.len() - 1;
+    journal.append(Event::Sending { at: NOW + 200, records: vec![seq], incident: false, leaving: Some(2026) }).unwrap();
+    let results = vec![RecordResult { seq, status: Status::Accepted, code: None, message: None }];
+    let answer = Event::Answered { at: NOW + 200, wait_seconds: 60, csv: None, answer_sha256: "0".repeat(64), results };
+    journal.append(answer).unwrap();
+    drop(journal);
+    assert_eq!(standing(&t.0, NOW + 300), ("sent".to_owned(), None));
 }
 
 #[test]
@@ -103,24 +133,8 @@ fn the_notice_is_taken_in_again_if_it_was_cut_short() {
     real(&t.0);
     let whole = fs::read(&path).unwrap();
     fs::write(&path, &whole[..whole.len() - 7]).unwrap();
-    assert_eq!(standing(&t.0, NEXT_YEAR), ("effective".to_owned(), Some("left")));
+    assert_eq!(standing(&t.0, NEXT_YEAR), ("unknown".to_owned(), Some("left")));
     assert_eq!(imports(&t.0), 1);
-}
-
-#[test]
-fn a_notice_without_a_known_outcome_is_not_taken_as_accepted() {
-    // A message left after the person's yes and the journal holds no answer to it; the file may say that one came.
-    for sent_at in ["null", "1798542999"] {
-        let t = left_by("ca52f48", false, &format!("unknown-{sent_at}"));
-        let path = t.0.join("production/journal.jsonl");
-        let journal = fs::read_to_string(&path).unwrap();
-        let (unanswered, answer) = journal.trim_end().rsplit_once('\n').unwrap();
-        assert!(answer.contains("\"type\":\"answered\""));
-        fs::write(&path, format!("{unanswered}\n")).unwrap();
-        let text = format!("{{\"year\":2026,\"acceptedAt\":1798542100,\"sentAt\":{sent_at}}}");
-        fs::write(t.0.join("production/leave.json"), text).unwrap();
-        assert_eq!(standing(&t.0, NEXT_YEAR), ("unknown".to_owned(), Some("left")), "{sent_at}");
-    }
 }
 
 #[test]

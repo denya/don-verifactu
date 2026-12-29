@@ -12,6 +12,8 @@
 | Changes to old records | Each journal line carries its own digest and that of the line before, and `verify` recomputes the chain from the XML |
 | Two programs at once | A lock on the journal, and another so that only one sends |
 | Hostile text in an invoice | Lengths, characters, countries and tax ids are checked first; XML is escaped; unknown JSON fields are refused. The PDF is drawn glyph by glyph from checked text: nothing in it is run or interpreted. A record that the AEAT still cannot read is set apart, and the rest go on (README, «needs_review») |
+| A file from elsewhere | A logo (PNG, or SVG of filled paths) and a font are size-limited and read by Rust libraries; only a copy is used afterwards. `check-pdf` hands the PDF to poppler's `pdftotext` and `pdftoppm`: keep poppler up to date |
+| A changed account to pay into | The IBAN is printed, not recorded. The preview (`issue --check`) shows it, and the window of `verifactu mcp` before a real invoice does too |
 
 ## What is not
 
