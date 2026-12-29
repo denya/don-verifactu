@@ -217,13 +217,11 @@ fn from_nothing_to_a_test_invoice_and_its_pdf() {
     assert!(Base64::decode_vec(blob).unwrap().starts_with(b"%PDF"));
 }
 
-/// Writes in the test journal that the AEAT accepted its first record, as no test can ask the AEAT.
-fn accepted_by_the_aeat(home: &Home) {
-    let file = home.0.join("home/test/journal.jsonl");
+/// Writes an event into a journal, as if the message had left or the AEAT had answered: no test can ask the AEAT.
+fn happened(home: &Home, environment: &str, event: &Value) {
+    let file = home.0.join(format!("home/{environment}/journal.jsonl"));
     let journal = fs::read_to_string(&file).unwrap();
     let last = journal.lines().last().unwrap().split_once(' ').unwrap().0.to_owned();
-    let event = json!({ "type": "answered", "at": 1, "waitSeconds": 0, "csv": "A-TEST", "answerSha256": "0",
-                        "results": [{ "seq": 0, "status": "accepted", "code": null, "message": null }] });
     let line = format!("{{\"prev\":\"{last}\",\"event\":{event}}}");
     fs::write(&file, format!("{journal}{:x} {line}\n", Sha256::digest(line.as_bytes()))).unwrap();
 }
@@ -233,7 +231,9 @@ fn live(name: &str) -> Home {
     let home = Home::new(name);
     home.run(&["setup"], &issuer(), "no");
     home.run(&["issue", "--no-send"], &order("t", "test"), "no");
-    accepted_by_the_aeat(&home);
+    let accepted = json!({ "type": "answered", "at": 1, "waitSeconds": 0, "csv": "A-TEST", "answerSha256": "0",
+                           "results": [{ "seq": 0, "status": "accepted", "code": null, "message": null }] });
+    happened(&home, "test", &accepted);
     let signer = json!({ "name": "PRODUCTOR DE PRUEBA", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona",
                          "place": "Barcelona, España", "role": "author" });
     assert_eq!(home.run(&["declare", "--accept"], &signer, "yes")["ok"], true);
@@ -274,6 +274,27 @@ fn a_real_invoice_takes_the_persons_yes_in_the_window() {
     assert_eq!(records(&home), 1);
     // Nor do go-live and leave go on a flag.
     assert_eq!(code(&home.tools("no", &[("leave", json!({ "accept": true }))])[0]), "not_confirmed");
+}
+
+#[test]
+fn a_doubtful_number_and_an_unanswered_notice_are_passed_on() {
+    let home = live("notice");
+    let mut order = order("n1", "production");
+    order["number"] = "B20260017".into();
+    let previewed = &home.tools("no", &[("preview_invoice", order.clone())])[0]["result"];
+    let warnings = previewed["warnings"].to_string();
+    assert!(warnings.contains("B2026"), "{previewed}");
+    order["approved"] = previewed["approved"].clone();
+    order["send"] = false.into();
+    let issued = &home.tools("yes", &[("issue_invoice", order)])[0];
+    assert_eq!(issued["ok"], true, "{issued}");
+
+    let given = &home.tools("yes", &[("leave", json!({ "accept": true }))])[0]["result"]["leave"];
+    assert_eq!(given["state"], "waiting", "{given}");
+    let year: i64 = given["endDate"].as_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
+    happened(&home, "production", &json!({ "type": "sending", "at": 2, "records": [0], "incident": false, "leaving": year }));
+    let status = &home.tools("no", &[("status", json!({ "environment": "production" }))])[0]["result"]["leave"];
+    assert_eq!((&status["state"], &status["sent"]), (&json!("unknown"), &Value::Null), "{status}");
 }
 
 /// A throwaway certificate, as `openssl` makes it. `legacy` is how the macOS Keychain and older systems write them.

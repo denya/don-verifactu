@@ -196,7 +196,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "leave",
-            "Only when the user asks to stop using VERI*FACTU: 31 December becomes the last day. With accept=true they confirm in a window.",
+            "Only when the user asks to stop using VERI*FACTU: 31 December becomes the last day. With accept=true they confirm in a window. The answer's `state`: waiting (goes with the next record sent), sent, unknown (it left, but no record of its message was accepted: say exactly that, neither sent nor failed), effective.",
             json!({ "accept": flag("Ask the user in a window") }),
             &[],
             false,
@@ -253,7 +253,7 @@ fn invoicing() -> Vec<Tool> {
         ),
         tool(
             "status",
-            "Every record and how far it got: pending, problems.",
+            "Every record and how far it got: pending, problems; in production also the notice to leave (`leave.state`).",
             json!({ "environment": environment() }),
             &["environment"],
             true,
@@ -340,6 +340,28 @@ fn real(arguments: &Value) -> bool {
     field(arguments, "/environment") == "production"
 }
 
+/// What the person reads before a real invoice: what `issue --check` computed, its warnings included.
+fn to_issue(check: &Value, arguments: &Value, send: bool) -> String {
+    let customer = check.pointer("/result/customer").and_then(Value::as_str).unwrap_or("sin cliente (simplificada)");
+    let corrects = arguments.pointer("/corrects/number").and_then(Value::as_str);
+    let corrects = corrects.map(|n| format!("\nRectifica: {n}")).unwrap_or_default();
+    let mut question = format!(
+        "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}\nCliente: {customer}{corrects}\nTotal: {}\nA pagar: {}\n\nQueda \
+         registrada en VERI*FACTU{}.",
+        field(check, "/result/number"),
+        field(check, "/result/issueDate"),
+        euros(check, "/result/totals/totalCents"),
+        euros(check, "/result/totals/payableCents"),
+        if send { " y se envía a la AEAT" } else { ", pendiente de envío" },
+    );
+    let warnings = check.pointer("/result/warnings").and_then(Value::as_array).into_iter().flatten();
+    for warning in warnings.filter_map(Value::as_str) {
+        question.push_str("\n\nAtención: ");
+        question.push_str(warning);
+    }
+    question
+}
+
 /// `issue`, and before a real invoice the question with what `issue --check` computes now.
 fn issue(mut arguments: Map<String, Value>) -> Value {
     let flags = |name: &str, arguments: &mut Map<String, Value>, default: bool| {
@@ -364,18 +386,7 @@ fn issue(mut arguments: Map<String, Value>) -> Value {
             }
             return command(&args, Some(&arguments));
         }
-        let customer = check.pointer("/result/customer").and_then(Value::as_str).unwrap_or("sin cliente (simplificada)");
-        let corrects = arguments.pointer("/corrects/number").and_then(Value::as_str);
-        let corrects = corrects.map(|n| format!("\nRectifica: {n}")).unwrap_or_default();
-        let question = format!(
-            "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}\nCliente: {customer}{corrects}\nTotal: {}\nA pagar: {}\n\nQueda \
-             registrada en VERI*FACTU{}.",
-            field(&check, "/result/number"),
-            field(&check, "/result/issueDate"),
-            euros(&check, "/result/totals/totalCents"),
-            euros(&check, "/result/totals/payableCents"),
-            if send { " y se envía a la AEAT" } else { ", pendiente de envío" },
-        );
+        let question = to_issue(&check, &arguments, send);
         if let Err(no) = asked(&question, "Expedir") {
             return no;
         }
@@ -684,4 +695,18 @@ pub(crate) fn serve() -> ExitCode {
     }
     drop(jobs);
     if worker.join().is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_shows_the_warnings_of_the_check() {
+        let check = json!({ "result": { "number": "B20260017", "issueDate": "2026-12-29", "warnings": ["se lee de dos maneras"],
+                                        "totals": { "totalCents": 12100, "payableCents": 12100 } } });
+        let question = to_issue(&check, &json!({}), true);
+        assert!(question.contains("B20260017") && question.contains("sin cliente"), "{question}");
+        assert!(question.ends_with("Atención: se lee de dos maneras"), "{question}");
+    }
 }

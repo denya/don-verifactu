@@ -90,7 +90,10 @@ impl<'de> serde::Deserialize<'de> for Members {
 
 impl Members {
     fn read(text: &str, what: &str) -> Result<Self, Fail> {
-        serde_json::from_str(text).map_err(|e| invalid(format!("{what} no es un objeto JSON ({e}): no se ha cambiado nada")))
+        // Only the place: the text of the file, which may hold other programs' keys, never goes into an answer.
+        serde_json::from_str(text).map_err(|e| {
+            invalid(format!("{what} no es un objeto JSON (línea {}, columna {}): no se ha cambiado nada", e.line(), e.column()))
+        })
     }
 
     fn get(&self, key: &str) -> Option<&str> {
@@ -159,7 +162,11 @@ fn edit_json(old: &str, entry: Option<&Value>) -> Result<Change, Fail> {
 
 /// The `[mcp_servers.verifactu]` table of Codex and of the `ChatGPT` app, added or taken out. Comments and the rest stay.
 fn edit_toml(old: &str, entry: Option<Table>) -> Result<Change, Fail> {
-    let broken = |e: toml_edit::TomlError| invalid(format!("el fichero no es TOML válido ({e}): no se ha cambiado nada"));
+    // The parser quotes the line it stumbles on, which may hold a key of another server: only its number is passed on.
+    let broken = |e: toml_edit::TomlError| {
+        let line = e.span().and_then(|at| old.get(..at.start)).map_or(1, |before| before.split('\n').count());
+        invalid(format!("el fichero no es TOML válido (línea {line}): no se ha cambiado nada"))
+    };
     let mut doc: DocumentMut = old.parse().map_err(broken)?;
     let before = doc.get("mcp_servers").and_then(|servers| servers.get(NAME)).map(ToString::to_string);
     if entry.is_none() && before.is_none() {
@@ -413,5 +420,14 @@ mod tests {
         }
         assert!(edit_toml("mcp_servers = 1\n", Some(toml_entry("/v"))).is_err());
         assert!(edit_toml("a = [", Some(toml_entry("/v"))).is_err());
+    }
+
+    #[test]
+    fn a_broken_file_is_not_quoted_back() {
+        let secret = "sk-not-a-real-key";
+        let toml = edit_toml(&format!("a = 1\nkey = \"{secret}\" oops\n"), None).err().unwrap();
+        assert!(toml.message.contains("línea 2") && !toml.message.contains(secret), "{}", toml.message);
+        let json = Members::read(&format!("\"{secret}\""), "el fichero").err().unwrap();
+        assert!(!json.message.contains(secret), "{}", json.message);
     }
 }
