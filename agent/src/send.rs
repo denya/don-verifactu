@@ -11,10 +11,10 @@ use crate::answer;
 use crate::config::Issuer;
 use crate::fail::{Class, Fail};
 use crate::input::Env;
-use crate::journal::{Entry, Event, Journal, sha256};
+use crate::journal::{Entry, Event, Journal, MAX_RECORDS, RecordResult, Status, UNREADABLE, sha256};
 
-/// Records that one message may carry.
-const MAX_RECORDS: usize = 1000;
+/// Seconds after which a record leaves late, and the message says so (art. 16.4 of Orden HAC/1177/2024).
+const LATE: i64 = 180;
 const NS: &str = "https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws";
 
 /// The only two addresses that this program ever sends records to.
@@ -40,6 +40,8 @@ impl Aeat {
     pub(crate) fn new(env: Env, certificate: Option<ClientCert>) -> Self {
         let config = ureq::Agent::config_builder()
             .https_only(true)
+            // Without this, an environment variable could put somebody in between.
+            .proxy(None)
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
@@ -87,15 +89,31 @@ impl Transport for Aeat {
     }
 }
 
-pub(crate) fn message(issuer: &Issuer, incident: bool, records: &[Entry]) -> Result<String, Fail> {
-    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn obliged(issuer: &Issuer) -> Result<String, Fail> {
     let name = escape(Text::<120>::new("issuerName", &issuer.name)?.as_str());
     let nif = Nif::new(&issuer.nif)?;
+    Ok(format!("<sf:ObligadoEmision><sf:NombreRazon>{name}</sf:NombreRazon><sf:NIF>{nif}</sf:NIF></sf:ObligadoEmision>"))
+}
+
+/// Asks for the invoice of `number` in one month.
+pub(crate) fn question(issuer: &Issuer, number: &str, year: &str, month: &str) -> Result<String, Fail> {
+    let (obliged, number) = (obliged(issuer)?, escape(number));
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:con=\"{NS}/ConsultaLR.xsd\" xmlns:sf=\"{NS}/SuministroInformacion.xsd\"><s:Header/><s:Body><con:ConsultaFactuSistemaFacturacion><con:Cabecera><sf:IDVersion>1.0</sf:IDVersion>{obliged}</con:Cabecera><con:FiltroConsulta><con:PeriodoImputacion><sf:Ejercicio>{year}</sf:Ejercicio><sf:Periodo>{month}</sf:Periodo></con:PeriodoImputacion><con:NumSerieFactura>{number}</con:NumSerieFactura></con:FiltroConsulta></con:ConsultaFactuSistemaFacturacion></s:Body></s:Envelope>"
+    ))
+}
+
+pub(crate) fn message(issuer: &Issuer, incident: bool, records: &[Entry]) -> Result<String, Fail> {
+    let obliged = obliged(issuer)?;
     let incident = if incident { "<sf:RemisionVoluntaria><sf:Incidencia>S</sf:Incidencia></sf:RemisionVoluntaria>" } else { "" };
     let records: String =
         records.iter().flat_map(|e| ["<lr:RegistroFactura>", e.record.xml.as_str(), "</lr:RegistroFactura>"]).collect();
     Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:lr=\"{NS}/SuministroLR.xsd\" xmlns:sf=\"{NS}/SuministroInformacion.xsd\"><s:Header/><s:Body><lr:RegFactuSistemaFacturacion><lr:Cabecera><sf:ObligadoEmision><sf:NombreRazon>{name}</sf:NombreRazon><sf:NIF>{nif}</sf:NIF></sf:ObligadoEmision>{incident}</lr:Cabecera>{records}</lr:RegFactuSistemaFacturacion></s:Body></s:Envelope>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:lr=\"{NS}/SuministroLR.xsd\" xmlns:sf=\"{NS}/SuministroInformacion.xsd\"><s:Header/><s:Body><lr:RegFactuSistemaFacturacion><lr:Cabecera>{obliged}{incident}</lr:Cabecera>{records}</lr:RegFactuSistemaFacturacion></s:Body></s:Envelope>"
     ))
 }
 
@@ -110,36 +128,71 @@ pub(crate) enum Turn {
     Answered,
 }
 
+/// Keeps an answer as it came, whatever it says: the AEAT does not give the CSV twice.
+fn keep(dir: &Path, xml: &str) -> Result<String, Fail> {
+    let digest = sha256(xml.as_bytes());
+    let answers = dir.join("answers");
+    fs::create_dir_all(&answers)?;
+    let mut file = File::create(answers.join(format!("{digest}.xml")))?;
+    file.write_all(xml.as_bytes())?;
+    file.sync_all()?;
+    Ok(digest)
+}
+
+/// Asks the AEAT what it holds for each record whose number it already knew, and compares the hash.
+pub(crate) fn settle(dir: &Path, issuer: &Issuer, transport: &impl Transport, now: i64) -> Result<(), Fail> {
+    let open: Vec<Entry> = Journal::open(dir)?.entries.iter().filter(|e| e.status == Status::NeedsReview).cloned().collect();
+    for entry in open {
+        for (year, month) in months(&entry) {
+            let xml = transport.post(&question(issuer, &entry.record.number, &year, &month)?)?;
+            let answer_sha256 = keep(dir, &xml)?;
+            if let Some(result) = answer::held(&xml, &entry)? {
+                Journal::open(dir)?.append(Event::Looked { at: now, answer_sha256, result })?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The months under which the AEAT may file an invoice: that of its issue and that of the operation.
+fn months(entry: &Entry) -> Vec<(String, String)> {
+    let operation = entry.record.xml.split("<sf:FechaOperacion>").nth(1).and_then(|rest| rest.split('<').next());
+    let month = |parts: Vec<&str>| match parts[..] {
+        [year, month, _] if year.len() == 4 => Some((year.to_owned(), month.to_owned())),
+        [_, month, year] => Some((year.to_owned(), month.to_owned())),
+        _ => None,
+    };
+    let mut months: Vec<_> = [Some(entry.record.issue_date.as_str()), operation]
+        .into_iter()
+        .flatten()
+        .filter_map(|d| month(d.split('-').collect()))
+        .collect();
+    months.dedup();
+    months
+}
+
 /// Sends at most one message. The caller holds the only sender's lock; the journal stays free while the network is in use,
 /// so that an invoice can be issued at any moment.
 pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now: i64) -> Result<Turn, Fail> {
     let mut journal = Journal::open(dir)?;
-    let sent: Vec<Entry> = journal.entries.iter().filter(|e| e.pending()).take(MAX_RECORDS).cloned().collect();
+    let sent: Vec<Entry> = journal.entries.iter().filter(|e| e.pending()).take(journal.batch).cloned().collect();
     if sent.is_empty() {
         return Ok(Turn::Idle);
     }
-    let due = journal.last_sent.map_or(now, |t| t.saturating_add(journal.wait_seconds));
-    // A clock set back must not stop the queue for longer than one wait.
-    let left = due.saturating_sub(now).min(journal.wait_seconds);
+    // A last message in the future means that the clock was set back: how long ago it was cannot be known.
+    let last = journal.last_sent.filter(|t| t.saturating_sub(now) <= 60);
+    let left = last.map_or(0, |t| t.saturating_add(journal.wait_seconds).saturating_sub(now).max(0));
     if left > 0 && sent.len() < MAX_RECORDS {
         return Ok(Turn::Wait(left));
     }
-    let incident = journal.incident;
+    let incident = sent.iter().any(|e| e.status == Status::Unknown || now.saturating_sub(e.record.sealed_at) > LATE);
     let body = message(issuer, incident, &sent)?;
     let records: Vec<usize> = sent.iter().map(|e| e.record.seq).collect();
     journal.append(Event::Sending { at: now, records: records.clone(), incident })?;
     drop(journal);
 
-    let answer = transport.post(&body).and_then(|xml| {
-        // The answer is kept as it came, whatever it says: the AEAT does not give the CSV twice.
-        let digest = sha256(xml.as_bytes());
-        let answers = dir.join("answers");
-        fs::create_dir_all(&answers)?;
-        let mut file = File::create(answers.join(format!("{digest}.xml")))?;
-        file.write_all(xml.as_bytes())?;
-        file.sync_all()?;
-        Ok((digest, xml))
-    });
+    let answer = transport.post(&body).and_then(|xml| Ok((keep(dir, &xml)?, xml)));
 
     let mut journal = Journal::open(dir)?;
     let read = answer.and_then(|(digest, xml)| {
@@ -155,6 +208,19 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
                 answer_sha256,
                 results: a.results,
             })?;
+            Ok(Turn::Answered)
+        }
+        // One record that the AEAT cannot read must not hold back the others: the message is halved until it stands alone.
+        Err(fail) if fail.code == UNREADABLE => {
+            let [seq] = records[..] else {
+                journal.append(Event::Failed { at: now, code: fail.code.to_owned(), detail: fail.message })?;
+                return Ok(Turn::Answered);
+            };
+            let code = answer::fault_code(&fail.message).map(str::to_owned);
+            let result = RecordResult { seq, status: Status::Rejected, code, message: Some(fail.message) };
+            let wait_seconds = journal.wait_seconds;
+            let answer_sha256 = String::new();
+            journal.append(Event::Answered { at: now, wait_seconds, csv: None, answer_sha256, results: vec![result] })?;
             Ok(Turn::Answered)
         }
         Err(fail) => {

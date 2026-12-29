@@ -6,12 +6,12 @@
 |---|---|
 | The assistant or program that calls this one learns the password or the key | The person types the password in the terminal or in a macOS dialog. It goes to the Keychain through standard input. No answer, error or log carries it |
 | The certificate ends up in the books or in a repository | A file inside a vault or a git repository is refused |
-| Records go to someone else | Two fixed addresses, HTTPS only, no redirects, certificates checked against the Mozilla roots |
+| Records go to someone else | Two fixed addresses, HTTPS only, no redirects, no proxy, certificates checked against the Mozilla roots |
 | A crash or a power cut | The journal is flushed to disk before a record is acknowledged; a line cut in half was never acknowledged and is dropped |
-| An answer that never arrived | The same bytes are sent again; «duplicate» after an unanswered attempt means accepted |
-| Changes to old records | Each journal line carries the digest of the one before, and `verify` recomputes the chain from the XML |
+| An answer that never arrived | The same bytes are sent again. If the AEAT says «duplicate», the program asks what it holds and compares the hash |
+| Changes to old records | Each journal line carries its own digest and that of the line before, and `verify` recomputes the chain from the XML |
 | Two programs at once | A lock on the journal, and another so that only one sends |
-| Hostile text in an invoice | Types admit only what the AEAT admits; XML is escaped; unknown JSON fields are refused |
+| Hostile text in an invoice | Lengths, characters, countries and tax ids are checked first; XML is escaped; unknown JSON fields are refused. A record that the AEAT still cannot read is set apart, and the rest go on |
 
 ## What is not
 

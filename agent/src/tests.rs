@@ -16,10 +16,12 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::config::{Config, Issuer, ZoneName};
+use crate::answer::read;
+use crate::config::{Config, Issuer, Producer};
 use crate::fail::{Class, Fail};
+use crate::input::Env;
 use crate::journal::{Entry, Journal, Status};
-use crate::send::{Transport, Turn, http_date, message, turn};
+use crate::send::{Transport, Turn, http_date, message, question, settle, turn};
 use crate::{cert, seal};
 
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
@@ -43,7 +45,6 @@ impl Drop for Temp {
 fn config() -> Config {
     Config {
         issuer: Issuer { nif: "89890001K".into(), name: "EMISOR & PRUEBA".into() },
-        zone: ZoneName::Peninsula,
         installation: "1".into(),
         certificate: None,
         live: None,
@@ -85,16 +86,20 @@ fn cancel(dir: &Path, number: &str, id: &str) -> Result<Entry, Fail> {
 /// Answers with the given verdict for every record of the message, or fails.
 struct Pretend {
     verdict: Result<&'static str, (Class, &'static str)>,
+    /// A message with this text in it is refused whole.
+    unreadable: &'static str,
+    /// What it answers when asked about an invoice: the hash and the state.
+    holds: Option<(String, &'static str)>,
     seen: RefCell<Vec<String>>,
 }
 
 impl Pretend {
     fn says(verdict: &'static str) -> Self {
-        Self { verdict: Ok(verdict), seen: RefCell::default() }
+        Self { verdict: Ok(verdict), unreadable: "\0", holds: None, seen: RefCell::default() }
     }
 
     fn fails(class: Class, code: &'static str) -> Self {
-        Self { verdict: Err((class, code)), seen: RefCell::default() }
+        Self { verdict: Err((class, code)), ..Self::says("") }
     }
 }
 
@@ -106,6 +111,18 @@ impl Transport for Pretend {
         let find = |n: roxmltree::Node<'_, '_>, names: &[&str]| {
             n.descendants().find(|d| names.contains(&d.tag_name().name())).unwrap().text().unwrap().to_owned()
         };
+        if body.contains(self.unreadable) {
+            return Ok("<e:Envelope xmlns:e=\"e\"><e:Body><e:Fault><faultcode>e:Client</faultcode><faultstring>Codigo[4102].El XML no cumple el esquema.</faultstring></e:Fault></e:Body></e:Envelope>".to_owned());
+        }
+        if body.contains("ConsultaFactuSistemaFacturacion") {
+            let number = find(doc.root(), &["NumSerieFactura"]);
+            let found = self.holds.as_ref().map_or_else(String::new, |(hash, state)| format!(
+                "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura></R:IDFactura><R:DatosRegistroFacturacion><R:Huella>{hash}</R:Huella></R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
+            ));
+            return Ok(format!(
+                "<R:RespuestaConsultaFactuSistemaFacturacion xmlns:R=\"r\" xmlns:f=\"f\">{found}</R:RespuestaConsultaFactuSistemaFacturacion>"
+            ));
+        }
         let mut lines = String::new();
         for record in doc.descendants().filter(|n| n.tag_name().name() == "RegistroFactura") {
             let number = find(record, &["NumSerieFactura", "NumSerieFacturaAnulada"]);
@@ -126,10 +143,16 @@ const OK: &str = "<R:EstadoRegistro>Correcto</R:EstadoRegistro>";
 const REJECTED: &str = "<R:EstadoRegistro>Incorrecto</R:EstadoRegistro><R:CodigoErrorRegistro>1110</R:CodigoErrorRegistro>";
 const WITH_ERRORS: &str =
     "<R:EstadoRegistro>AceptadoConErrores</R:EstadoRegistro><R:CodigoErrorRegistro>2001</R:CodigoErrorRegistro>";
-const DUPLICATE: &str = "<R:EstadoRegistro>Incorrecto</R:EstadoRegistro><R:CodigoErrorRegistro>3000</R:CodigoErrorRegistro><R:RegistroDuplicado><f:EstadoRegistroDuplicado>Correcta</f:EstadoRegistroDuplicado></R:RegistroDuplicado>";
+const DUPLICATE: &str = "<R:EstadoRegistro>Incorrecto</R:EstadoRegistro><R:CodigoErrorRegistro>3000</R:CodigoErrorRegistro>";
+const CANCELLED: &str = "<R:EstadoRegistro>Incorrecto</R:EstadoRegistro><R:CodigoErrorRegistro>3001</R:CodigoErrorRegistro>";
 
 fn send(dir: &Path, transport: &Pretend, now: i64) -> Result<Turn, Fail> {
     turn(dir, &config().issuer, transport, now)
+}
+
+/// Asks an AEAT that holds this.
+fn ask(dir: &Path, holds: Option<(String, &'static str)>) {
+    settle(dir, &config().issuer, &Pretend { holds, ..Pretend::says(OK) }, NOW).unwrap();
 }
 
 fn status(dir: &Path, seq: usize) -> Status {
@@ -212,6 +235,10 @@ fn an_altered_journal_is_noticed() {
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, text.replacen("CLIENTE", "CLIENTA", 1)).unwrap();
     assert_eq!(Journal::open(&t.0).err().unwrap().code, "journal_broken");
+    // The last line too, although no other follows it.
+    let last = text.rfind("CLIENTE").unwrap();
+    fs::write(&file, format!("{}CLIENTA{}", &text[..last], &text[last + 7..])).unwrap();
+    assert_eq!(Journal::open(&t.0).err().unwrap().code, "journal_broken");
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let without_second = [lines[0], lines[2]].concat();
     fs::write(&file, without_second).unwrap();
@@ -253,37 +280,107 @@ fn accepted_records_keep_the_receipt_and_the_pace() {
     assert_eq!(fs::read_dir(t.0.join("answers")).unwrap().count(), 1);
     issue(&t.0, "F-2");
     assert_eq!(send(&t.0, &aeat, NOW + 10).unwrap(), Turn::Wait(80));
-    assert_eq!(send(&t.0, &aeat, NOW - 9999).unwrap(), Turn::Wait(90), "a clock set back waits once");
+    assert_eq!(send(&t.0, &aeat, NOW - 30).unwrap(), Turn::Wait(120));
     assert_eq!(send(&t.0, &aeat, NOW + 90).unwrap(), Turn::Answered);
     assert!(!aeat.seen.borrow()[1].contains("Incidencia"));
+    issue(&t.0, "F-3");
+    assert_eq!(send(&t.0, &aeat, NOW - 9999).unwrap(), Turn::Answered, "a clock set back does not hold the queue");
 }
 
 #[test]
-fn a_lost_answer_is_settled_by_sending_the_same_record() {
+fn a_lost_answer_is_settled_by_what_the_aeat_holds() {
     let t = Temp::new("lost");
-    issue(&t.0, "F-1");
+    let ours = issue(&t.0, "F-1").record.hash;
     let (lost, back) = (Pretend::fails(Class::Network, "no_answer"), Pretend::says(DUPLICATE));
     assert_eq!(send(&t.0, &lost, NOW).unwrap_err().code, "no_answer");
     assert_eq!(status(&t.0, 0), Status::Unknown);
     // Meanwhile the shop goes on: the next invoice is sealed after the one whose fate is unknown.
     issue(&t.0, "F-2");
     assert_eq!(send(&t.0, &back, NOW + 60).unwrap(), Turn::Answered);
-    assert_eq!(status(&t.0, 0), Status::Accepted, "the duplicate is our own record");
-    assert_eq!(status(&t.0, 1), Status::NeedsReview, "this one was never sent before: somebody else used the number");
     let record =
         |body: &str| body.split("<lr:RegistroFactura>").nth(1).unwrap().split("</lr:RegistroFactura>").next().unwrap().to_owned();
     assert_eq!(record(&lost.seen.borrow()[0]), record(&back.seen.borrow()[0]));
+    assert!(!lost.seen.borrow()[0].contains("Incidencia"));
     assert!(back.seen.borrow()[0].contains("<sf:Incidencia>S</sf:Incidencia>"));
+
+    // «Duplicate» alone says nothing of whose record it is.
+    assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::NeedsReview, Status::NeedsReview));
+    ask(&t.0, None);
+    assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::NeedsReview, Status::NeedsReview));
+    // The hash is that of F-1: ours for the first, somebody else's for the second.
+    ask(&t.0, Some((ours, "Correcto")));
+    assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::Accepted, Status::Rejected));
+    let flags = correct(&t.0, "F-2", "c1").unwrap().record.xml;
+    assert!(flags.contains("<sf:RechazoPrevio>S</sf:RechazoPrevio>"), "the AEAT does hold a record of F-2");
+
+    cancel(&t.0, "F-1", "x1").unwrap();
+    send(&t.0, &Pretend::says(CANCELLED), NOW + 200).unwrap();
+    assert_eq!(status(&t.0, 3), Status::NeedsReview);
+    ask(&t.0, Some((String::new(), "Anulado")));
+    assert_eq!(status(&t.0, 3), Status::Accepted);
+    assert_eq!(seal::verify(&Journal::open(&t.0).unwrap()), []);
 }
 
 #[test]
-fn a_refused_certificate_sent_nothing() {
+fn a_record_that_the_aeat_cannot_read_does_not_hold_the_others() {
+    let t = Temp::new("poison");
+    for n in 1..=5 {
+        issue(&t.0, &format!("F-{n}"));
+    }
+    let aeat = Pretend {
+        unreadable: "<sf:NumSerieFactura>F-4</sf:NumSerieFactura><sf:FechaExpedicionFactura>29-12-2026</sf:FechaExpedicionFactura></sf:IDFactura><sf:RefExterna>",
+        ..Pretend::says(OK)
+    };
+    let mut now = NOW;
+    while send(&t.0, &aeat, now).unwrap() != Turn::Idle {
+        now += 100;
+    }
+    let journal = Journal::open(&t.0).unwrap();
+    let states: Vec<_> = journal.entries.iter().map(|e| e.status).collect();
+    assert_eq!(states, [Status::Accepted, Status::Accepted, Status::Accepted, Status::Rejected, Status::Accepted]);
+    assert_eq!(journal.entries[3].code.as_deref(), Some("4102"));
+}
+
+#[test]
+fn a_record_left_out_of_the_answer_is_sent_again() {
+    let t = Temp::new("silent");
+    issue(&t.0, "F-1");
+    let entries = Journal::open(&t.0).unwrap().entries;
+    let answer = |line: &str| {
+        let xml = format!(
+            "<R:RespuestaRegFactuSistemaFacturacion xmlns:R=\"r\"><R:TiempoEsperaEnvio>99999999</R:TiempoEsperaEnvio>{line}</R:RespuestaRegFactuSistemaFacturacion>"
+        );
+        read(&xml, &[&entries[0]]).unwrap()
+    };
+    let line = |reference: &str| {
+        format!(
+            "<R:RespuestaLinea><R:IDFactura><R:NumSerieFactura>F-1</R:NumSerieFactura></R:IDFactura>{reference}{OK}</R:RespuestaLinea>"
+        )
+    };
+    assert_eq!(answer("").results, []);
+    assert_eq!(answer("").wait_seconds, 3600);
+    assert_eq!(answer(&line("")).results[0].status, Status::Accepted, "the reference is optional");
+    assert_eq!(answer(&line("<R:RefExterna>7</R:RefExterna>")).results, []);
+}
+
+#[test]
+fn a_refused_certificate_keeps_the_queue() {
     let t = Temp::new("refused");
     issue(&t.0, "F-1");
     send(&t.0, &Pretend::fails(Class::Certificate, "refused_certificate"), NOW).unwrap_err();
-    assert_eq!(status(&t.0, 0), Status::Queued);
-    send(&t.0, &Pretend::says(DUPLICATE), NOW + 60).unwrap();
-    assert_eq!(status(&t.0, 0), Status::NeedsReview);
+    assert!(Journal::open(&t.0).unwrap().entries[0].pending());
+    send(&t.0, &Pretend::says(OK), NOW + 60).unwrap();
+    assert_eq!(status(&t.0, 0), Status::Accepted);
+}
+
+#[test]
+fn each_version_opens_the_real_service_anew() {
+    let live = |version: &str| Config { live: Some(version.to_owned()), ..config() };
+    assert_eq!(live("0.0.1").admits(Env::Production).unwrap_err().code, "not_live");
+    assert!(live("0.0.1").admits(Env::Test).is_ok());
+    // This version also needs the producer's signature.
+    let signed = Producer::load().unwrap().missing().is_empty();
+    assert_eq!(live(env!("CARGO_PKG_VERSION")).admits(Env::Production).is_ok(), signed);
 }
 
 #[test]
@@ -334,19 +431,15 @@ fn corrections_state_what_the_aeat_holds() {
     assert_eq!(seal::verify(&Journal::open(&t.0).unwrap()), []);
 }
 
-#[test]
-fn the_message_satisfies_the_schema() {
-    let t = Temp::new("schema");
-    let entries = vec![issue(&t.0, "F-1"), issue(&t.0, "F-2")];
-    let body = message(&config().issuer, true, &entries).unwrap();
-    let start = body.find("<lr:RegFactu").unwrap();
-    let end = body.find("</s:Body>").unwrap();
-    let spaces = &body[body.find(" xmlns:lr").unwrap()..body.find("><s:Header/>").unwrap()];
-    let inner =
-        body[start..end].replacen("<lr:RegFactuSistemaFacturacion", &format!("<lr:RegFactuSistemaFacturacion{spaces}"), 1);
+/// Checks what the body of an envelope carries against one of the AEAT's schemas.
+fn satisfies(envelope: &str, schema: &str) {
+    let doc = roxmltree::Document::parse(envelope).unwrap();
+    let inner = doc.descendants().find(|n| n.tag_name().name() == "Body").unwrap().first_element_child().unwrap();
+    let spaces = &envelope[envelope.find(" xmlns:").unwrap()..envelope.find("><s:Header/>").unwrap()];
+    let inner = envelope[inner.range()].replacen('>', &format!("{spaces}>"), 1);
     let contracts = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/aeat");
     let mut lint = Command::new("xmllint")
-        .args(["--nonet", "--noout", "--schema", &format!("{contracts}/SuministroLR.xsd"), "-"])
+        .args(["--nonet", "--noout", "--schema", &format!("{contracts}/{schema}"), "-"])
         .env("XML_CATALOG_FILES", format!("{contracts}/catalog.xml"))
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
@@ -355,6 +448,14 @@ fn the_message_satisfies_the_schema() {
     lint.stdin.take().unwrap().write_all(inner.as_bytes()).unwrap();
     let out = lint.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn the_messages_satisfy_the_schemas() {
+    let t = Temp::new("schema");
+    let entries = vec![issue(&t.0, "F-1"), issue(&t.0, "F-2")];
+    satisfies(&message(&config().issuer, true, &entries).unwrap(), "SuministroLR.xsd");
+    satisfies(&question(&config().issuer, "F-1", "2026", "12").unwrap(), "ConsultaLR.xsd");
 }
 
 #[test]

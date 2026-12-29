@@ -52,16 +52,14 @@ fn every_date_from_1970_to_2200_round_trips() {
 
 #[test]
 fn stamps_follow_summer_time() {
-    let at = |unix, zone| Stamp::new(unix, zone).to_string();
+    let at = |unix| Stamp::new(unix).to_string();
     // 2026: summer time from 29 March to 25 October, 01:00 UTC.
-    assert_eq!(at(1_774_745_999, Zone::Peninsula), "2026-03-29T01:59:59+01:00");
-    assert_eq!(at(1_774_746_000, Zone::Peninsula), "2026-03-29T03:00:00+02:00");
-    assert_eq!(at(1_792_889_999, Zone::Peninsula), "2026-10-25T02:59:59+02:00");
-    assert_eq!(at(1_792_890_000, Zone::Peninsula), "2026-10-25T02:00:00+01:00");
-    assert_eq!(at(1_774_745_999, Zone::Canarias), "2026-03-29T00:59:59+00:00");
+    assert_eq!(at(1_774_745_999), "2026-03-29T01:59:59+01:00");
+    assert_eq!(at(1_774_746_000), "2026-03-29T03:00:00+02:00");
+    assert_eq!(at(1_792_889_999), "2026-10-25T02:59:59+02:00");
+    assert_eq!(at(1_792_890_000), "2026-10-25T02:00:00+01:00");
     // The local date, not the one of UTC.
-    assert_eq!(Stamp::new(1_798_758_000, Zone::Peninsula).date().iso(), "2027-01-01");
-    assert_eq!(Stamp::new(1_798_758_000, Zone::Canarias).date().iso(), "2026-12-31");
+    assert_eq!(Stamp::new(1_798_758_000).date().iso(), "2027-01-01");
 }
 
 #[test]

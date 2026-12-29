@@ -88,7 +88,7 @@ fn every_kind_of_record_satisfies_the_schema() {
         parts(corrective(RectifyCode::R5, Rectified::ByDifference), None, vec![minus]),
     ];
     let (software, reference) = (software(), Text::new("r", "1").unwrap());
-    let at = Stamp::new(1_798_542_000, Zone::Peninsula);
+    let at = Stamp::new(1_798_542_000);
     let mut records = String::new();
     let mut previous: Option<Link> = None;
     let mut push = |sealed: Sealed| {
@@ -144,4 +144,18 @@ fn rules_between_fields() {
     refused(old, "issueDate");
     let good = Alta::new(parts(Kind::Complete, local(), vec![vat21(), vat21()])).unwrap();
     assert_eq!((good.tax().get(), good.total().get()), (4200, 24_200));
+}
+
+/// The list in the program is the one in the schema, both ways.
+#[test]
+fn countries_are_those_of_the_schema() {
+    let schema = include_str!("../../contracts/aeat/SuministroInformacion.xsd");
+    let list = schema.split("name=\"CountryType2\"").nth(1).unwrap().split("</simpleType>").next().unwrap();
+    let admitted: Vec<&str> = list.split("enumeration value=\"").skip(1).map(|rest| &rest[..2]).collect();
+    assert!(admitted.len() > 200);
+    let letters = || 'A'..='Z';
+    for code in letters().flat_map(|a| letters().map(move |b| format!("{a}{b}"))) {
+        assert_eq!(Country::new(&code).is_ok(), admitted.contains(&code.as_str()), "{code}");
+    }
+    assert!(Country::new("").is_err() && Country::new("DE ES").is_err());
 }

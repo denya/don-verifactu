@@ -3,7 +3,7 @@ use roxmltree::{Document, Node};
 use verifactu_core::{AltaFields, CancelFields};
 
 use crate::fail::{Class, Fail};
-use crate::journal::{Entry, Operation, RecordResult, Status};
+use crate::journal::{Entry, Operation, RecordResult, Status, UNREADABLE};
 
 /// What the AEAT says of a message.
 #[derive(Debug)]
@@ -25,14 +25,35 @@ fn unreadable(detail: impl Into<String>) -> Fail {
     Fail::new(Class::Network, "unexpected_answer", detail)
 }
 
-/// Reads the answer to the message that carried `sent`.
-pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
+/// The AEAT already holds a record of this invoice.
+pub(crate) const DUPLICATE: &str = "3000";
+/// The AEAT already holds the cancellation of this invoice.
+const ALREADY_CANCELLED: &str = "3001";
+/// Refusals of a whole message that some record of it can cause: schema, structure, dates and characters.
+const RECORD_FAULTS: [&str; 6] = ["4102", "4103", "4106", "4119", "4136", "4137"];
+
+/// The first number of four digits: `Codigo[4102].El XML no cumple el esquema`.
+pub(crate) fn fault_code(text: &str) -> Option<&str> {
+    text.split(|c: char| !c.is_ascii_digit()).find(|digits| digits.len() == 4)
+}
+
+fn parse(xml: &str) -> Result<Document<'_>, Fail> {
     let doc = Document::parse(xml).map_err(|e| unreadable(format!("la respuesta no es XML: {e}")))?;
     if let Some(fault) = doc.descendants().find(|n| n.tag_name().name() == "Fault") {
         let (code, detail) = (text(fault, "faultcode").unwrap_or(""), text(fault, "faultstring").unwrap_or(""));
-        let kind = if code.ends_with("Client") { "refused_message" } else { "service_fault" };
+        let kind = match fault_code(detail) {
+            Some(number) if RECORD_FAULTS.contains(&number) => UNREADABLE,
+            _ if code.ends_with("Client") => "refused_message",
+            _ => "service_fault",
+        };
         return Err(Fail::new(Class::Network, kind, detail));
     }
+    Ok(doc)
+}
+
+/// Reads the answer to the message that carried `sent`. A record that it does not mention has no result.
+pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
+    let doc = parse(xml)?;
     let root = doc
         .descendants()
         .find(|n| n.tag_name().name() == "RespuestaRegFactuSistemaFacturacion")
@@ -40,43 +61,30 @@ pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
     let lines: Vec<_> = root.children().filter(|n| n.tag_name().name() == "RespuestaLinea").collect();
     let results = sent
         .iter()
-        .map(|entry| {
-            let reference = entry.record.seq.to_string();
-            let line = lines.iter().find(|l| text(**l, "RefExterna") == Some(reference.as_str()));
-            let number = line.and_then(|l| child(*l, "IDFactura")).and_then(|id| text(id, "NumSerieFactura"));
-            match line {
-                Some(line) if number == Some(entry.record.number.as_str()) => result(*line, entry),
-                _ => RecordResult {
-                    seq: entry.record.seq,
-                    status: Status::NeedsReview,
-                    code: None,
-                    message: Some("la respuesta no menciona este registro".to_owned()),
-                },
-            }
+        .filter_map(|entry| {
+            // No message carries two records of one invoice. The reference is optional in the answer.
+            let seq = entry.record.seq.to_string();
+            let same = |l: &&Node<'_, '_>| {
+                child(**l, "IDFactura").and_then(|id| text(id, "NumSerieFactura")) == Some(entry.record.number.as_str())
+                    && text(**l, "RefExterna").is_none_or(|r| r == seq)
+            };
+            lines.iter().find(same).map(|line| result(*line, entry))
         })
         .collect();
     Ok(Answer {
         csv: text(root, "CSV").map(str::to_owned),
-        wait_seconds: text(root, "TiempoEsperaEnvio").and_then(|t| t.parse().ok()).unwrap_or(60),
+        wait_seconds: text(root, "TiempoEsperaEnvio").and_then(|t| t.parse().ok()).unwrap_or(60).clamp(0, 3600),
         results,
     })
 }
 
 fn result(line: Node<'_, '_>, entry: &Entry) -> RecordResult {
     let code = text(line, "CodigoErrorRegistro");
-    let duplicate = child(line, "RegistroDuplicado").and_then(|d| text(d, "EstadoRegistroDuplicado"));
     let status = match (text(line, "EstadoRegistro"), code) {
         (Some("Correcto"), _) => Status::Accepted,
         (Some("AceptadoConErrores"), _) => Status::AcceptedWithErrors,
-        // The first attempt did arrive: the AEAT already holds this record.
-        (Some("Incorrecto"), Some("3000")) if entry.attempted => match duplicate {
-            Some("Correcta") => Status::Accepted,
-            Some("AceptadaConErrores") => Status::AcceptedWithErrors,
-            _ => Status::NeedsReview,
-        },
-        // Already cancelled: by this same record, when an earlier attempt went unanswered.
-        (Some("Incorrecto"), Some("3001")) if entry.attempted && entry.record.operation == Operation::Cancel => Status::Accepted,
-        (Some("Incorrecto"), Some("3000" | "3001")) => Status::NeedsReview,
+        // It may be this same record, from an attempt whose answer was lost, or another one.
+        (Some("Incorrecto"), Some(DUPLICATE | ALREADY_CANCELLED)) => Status::NeedsReview,
         (Some("Incorrecto"), _) => Status::Rejected,
         _ => Status::NeedsReview,
     };
@@ -85,6 +93,41 @@ fn result(line: Node<'_, '_>, entry: &Entry) -> RecordResult {
         status,
         code: code.map(str::to_owned),
         message: text(line, "DescripcionErrorRegistro").map(str::to_owned),
+    }
+}
+
+/// Reads what the AEAT holds under the number of `entry`; nothing when it holds no such invoice.
+pub(crate) fn held(xml: &str, entry: &Entry) -> Result<Option<RecordResult>, Fail> {
+    let doc = parse(xml)?;
+    let root = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "RespuestaConsultaFactuSistemaFacturacion")
+        .ok_or_else(|| unreadable("la respuesta no es la de la consulta"))?;
+    let number = |n: Node<'_, '_>| child(n, "IDFactura").and_then(|id| text(id, "NumSerieFactura")).map(str::to_owned);
+    let Some(found) = root
+        .children()
+        .filter(|n| n.tag_name().name() == "RegistroRespuestaConsultaFactuSistemaFacturacion")
+        .find(|n| number(*n).as_deref() == Some(entry.record.number.as_str()))
+    else {
+        return Ok(None);
+    };
+    let state = child(found, "EstadoRegistro").ok_or_else(|| unreadable("la consulta no dice el estado"))?;
+    let ours = child(found, "DatosRegistroFacturacion").and_then(|d| text(d, "Huella")) == Some(entry.record.hash.as_str());
+    let said = |status, code: Option<&str>, message: Option<&str>| {
+        let (code, message) = (code.map(str::to_owned), message.map(str::to_owned));
+        Ok(Some(RecordResult { seq: entry.record.seq, status, code, message }))
+    };
+    match (text(state, "EstadoRegistro"), entry.record.operation) {
+        // The invoice is cancelled, which is all that this record asks for.
+        (Some("Anulado"), Operation::Cancel) => said(Status::Accepted, None, None),
+        (Some("Correcto"), Operation::Alta) if ours => said(Status::Accepted, None, None),
+        (Some("AceptadoConErrores"), Operation::Alta) if ours => {
+            said(Status::AcceptedWithErrors, text(state, "CodigoErrorRegistro"), text(state, "DescripcionErrorRegistro"))
+        }
+        (Some("Correcto" | "AceptadoConErrores" | "Anulado"), Operation::Alta) => {
+            said(Status::Rejected, Some(DUPLICATE), Some("la AEAT tiene otro registro con este número de factura"))
+        }
+        _ => Ok(None),
     }
 }
 

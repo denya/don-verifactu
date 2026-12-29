@@ -72,16 +72,7 @@ impl fmt::Display for Date {
     }
 }
 
-/// The official time of the place where the invoices are issued.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Zone {
-    /// Mainland Spain, the Balearic Islands, Ceuta and Melilla.
-    Peninsula,
-    /// The Canary Islands.
-    Canarias,
-}
-
-/// The moment in which a record is generated, to the second, with its offset from UTC.
+/// The moment in which a record is generated, to the second, in the official time of mainland Spain and the Balearic Islands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     unix: i64,
@@ -90,7 +81,7 @@ pub struct Stamp {
 
 impl Stamp {
     /// Takes seconds since 1970-01-01 UTC. The offset follows the summer time of the European Union.
-    pub fn new(unix: i64, zone: Zone) -> Self {
+    pub fn new(unix: i64) -> Self {
         // Summer time runs from the last Sunday of March to the last Sunday of October, both at 01:00 UTC.
         let year = Date::from_days(unix.div_euclid(86_400)).year;
         let last_sunday = |month| {
@@ -99,11 +90,7 @@ impl Stamp {
             (last - (last + 4).rem_euclid(7)) * 86_400 + 3600
         };
         let summer = i64::from((last_sunday(3)..last_sunday(10)).contains(&unix));
-        let standard = match zone {
-            Zone::Peninsula => 1,
-            Zone::Canarias => 0,
-        };
-        Self { unix, offset_hours: standard + summer }
+        Self { unix, offset_hours: 1 + summer }
     }
 
     /// Seconds since 1970-01-01 UTC.

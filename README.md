@@ -1,6 +1,6 @@
 # verifactu
 
-Records Spanish invoices in **VERI\*FACTU** and sends them to the AEAT from the taxpayer's own computer, with their own certificate. One program, `verifactu`, for one taxpayer (autónomo or company), driven by an accounting program or by an AI assistant.
+Records Spanish invoices in **VERI\*FACTU** and sends them to the AEAT from the taxpayer's own computer, with their own certificate. One program, `verifactu`, for one taxpayer (autónomo or company) of mainland Spain or the Balearic Islands, driven by an accounting program or by an AI assistant.
 
 > **Not ready for real invoices.** The producer's *declaración responsable* is a draft, and no record has been sent to the AEAT yet, not even to its test service. The program refuses the real service until both are done.
 
@@ -16,7 +16,7 @@ Each command writes one JSON object: `{"contract":1,"ok":true,"result":…}` or 
 ```sh
 cargo install --locked --path agent
 
-echo '{"nif":"…","name":"…","zone":"peninsula"}' | verifactu setup
+echo '{"nif":"…","name":"…"}' | verifactu setup
 verifactu cert ~/Certificados/mio.p12     # asks the person for the password
 verifactu doctor                          # what is missing
 verifactu rehearse                        # a made-up invoice, to the AEAT's test service
@@ -32,13 +32,18 @@ verifactu flush production --wait              # sends what is pending
 
 **Going live is a commitment** until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024). The notice to leave (art. 17.3) is not implemented yet.
 
+`flush` answers `ok` also when the AEAT could not be reached: look at `pending`, `problems` and `error`.
+
+After an update, rehearse and `go-live --accept` again: each version needs its own accepted test and its own declaration.
+
 ## How it is checked
 
 | What | How |
 |---|---|
 | Hash | The AEAT's three official examples |
 | XML | Each kind of record and the whole message against the AEAT's schemas (`contracts/aeat`) |
-| Amounts, dates, tax ids | Proved for every input with [Kani](https://github.com/model-checking/kani) (`core/src/proofs.rs`) |
+| Amounts, dates, tax ids | [Kani](https://github.com/model-checking/kani) proofs of sums, of the 21 % tax, of dates from 1970 to 9999 and of tax id parsing (`core/src/proofs.rs`); tests for the rest |
+| Lost answers, duplicates, unreadable records | A pretend AEAT. The real one has not been tried yet |
 | Power cuts, altered files, several writers | Tests that cut the journal at many bytes, alter it and write from eight threads |
 | Certificate and TLS | A test server that demands the client certificate |
 | Code | `unsafe` forbidden; clippy `pedantic` plus no panics, no casts, no floats, no unchecked arithmetic in the lints of `Cargo.toml` |

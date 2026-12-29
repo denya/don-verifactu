@@ -23,7 +23,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use config::{Config, Issuer, Producer, ZoneName};
+use config::{Config, Issuer, Producer};
 use fail::{Class, Fail};
 use input::Env;
 use journal::{Entry, Journal, Status};
@@ -32,16 +32,16 @@ use send::{Aeat, Turn};
 const HELP: &str = "\
 verifactu <mandato>
 
-  setup            lee {\"nif\",\"name\",\"zone\":\"peninsula\"|\"canarias\"}; una vez por instalación
+  setup            lee {\"nif\",\"name\"}; una vez por instalación
   cert <fichero>   elige el certificado .p12/.pfx; la contraseña la escribe la persona, no el asistente
   doctor           qué falta para el entorno de pruebas y para el real
   info             versión, emisor y si el entorno real está abierto; no usa la red ni el certificado
   rehearse         registra una factura ficticia de 1,21 euros en el entorno de pruebas y la remite
   seal [--check]   registra una factura (contracts/seal.example.json); con --check solo la comprueba; no usa la red
   cancel           registra la anulación de una factura expedida por error
-  flush [test|production] [--wait]   remite lo pendiente a la AEAT
-  status [test|production]           estado de los registros
-  verify [test|production]           recalcula la cadena completa
+  flush <test|production> [--wait]   remite lo pendiente a la AEAT
+  status <test|production>           estado de los registros
+  verify <test|production>           recalcula la cadena completa
   go-live --accept                   abre el entorno real; compromete hasta el 31 de diciembre
   declaration      declaración responsable de esta versión
 ";
@@ -76,15 +76,6 @@ fn dir(home: &Path, env: Env) -> PathBuf {
 
 fn open(home: &Path, env: Env) -> Result<Journal, Fail> {
     Journal::open(&dir(home, env))
-}
-
-/// Opens the journal to add a record. Reading and sending what is already sealed is always possible.
-fn open_to_seal(home: &Path, env: Env, config: &Config) -> Result<Journal, Fail> {
-    // Each version needs its own declaration, also when the installation was already live.
-    if env == Env::Production && (config.live.is_none() || !Producer::load()?.missing().is_empty()) {
-        return Err(Fail::new(Class::Setup, "not_live", "el entorno real está cerrado: vea «verifactu doctor»"));
-    }
-    open(home, env)
 }
 
 /// The code as one SVG path in units of one module, so that any PDF library can draw it.
@@ -127,11 +118,10 @@ fn sealed(e: &Entry) -> Result<Value, Fail> {
 struct Setup {
     nif: String,
     name: String,
-    zone: ZoneName,
 }
 
 fn setup(home: &Path) -> Result<Value, Fail> {
-    let Setup { nif, name, zone } = read_input()?;
+    let Setup { nif, name } = read_input()?;
     verifactu_core::Nif::new(&nif)?;
     verifactu_core::Text::<120>::new("name", &name)?;
     match Config::load(home) {
@@ -141,7 +131,7 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     }
     let now = now()?;
     let installation = format!("{}-{:09}", now.as_secs(), now.subsec_nanos());
-    let config = Config { issuer: Issuer { nif, name }, zone, installation, certificate: None, live: None };
+    let config = Config { issuer: Issuer { nif, name }, installation, certificate: None, live: None };
     config.save(home)?;
     Ok(json!({ "issuer": config.issuer, "installation": config.installation, "home": home }))
 }
@@ -149,9 +139,7 @@ fn setup(home: &Path) -> Result<Value, Fail> {
 fn choose_certificate(home: &Path, path: &str) -> Result<Value, Fail> {
     let mut config = Config::load(home)?;
     let path = cert::check_place(Path::new(path))?;
-    let password = cert::ask_password()?;
-    let (_, summary) = cert::open(&path, &password)?;
-    cert::remember(&config.installation, &password)?;
+    let summary = cert::choose(&path, &config.installation)?;
     config.certificate = Some(path);
     config.save(home)?;
     Ok(json!({ "certificate": summary, "ownCertificate": summary.tax_ids.contains(&config.issuer.nif) }))
@@ -167,32 +155,52 @@ fn client(config: &Config, env: Env) -> Result<(Aeat, cert::Summary), Fail> {
     Ok((Aeat::new(env, Some(identity)), summary))
 }
 
+/// Messages that one `flush --wait` sends at most, so that it always ends.
+const MAX_TURNS: usize = 30;
+
+/// Sends what is pending. Whatever goes wrong with the AEAT is told next to what is still pending.
 fn flush(home: &Path, env: Env, wait: bool) -> Result<Value, Fail> {
     let config = Config::load(home)?;
     let dir = dir(home, env);
-    let summary = || -> Result<(usize, Vec<Value>), Fail> {
+    let tell = |extra: Value| -> Result<Value, Fail> {
         let journal = open(home, env)?;
-        Ok((journal.entries.iter().filter(|e| e.pending()).count(), problems(&journal)))
+        let mut told = json!({ "pending": pending(&journal), "problems": problems(&journal) });
+        if let (Some(told), Value::Object(extra)) = (told.as_object_mut(), extra) {
+            told.extend(extra);
+        }
+        Ok(told)
     };
-    let (pending, found) = summary()?;
-    if pending == 0 {
-        return Ok(json!({ "pending": 0, "problems": found }));
+    if !open(home, env)?.entries.iter().any(|e| e.pending() || e.status == Status::NeedsReview) {
+        return tell(json!({}));
     }
     let sender = File::create(dir.join("sender.lock"))?;
     if sender.try_lock().is_err() {
-        return Ok(json!({ "pending": pending, "problems": found, "alreadySending": true }));
+        return tell(json!({ "alreadySending": true }));
     }
-    let (transport, _) = client(&config, env)?;
+    match send_all(&config, &dir, env, wait) {
+        Ok(retry_after) => tell(json!({ "retryAfterSeconds": retry_after })),
+        Err(e) => tell(json!({ "error": e })),
+    }
+}
+
+/// Seconds to wait before going on, if something is left.
+fn send_all(config: &Config, dir: &Path, env: Env, wait: bool) -> Result<Option<i64>, Fail> {
+    let (transport, _) = client(config, env)?;
+    let mut turns = 0;
     let retry_after = loop {
-        match send::turn(&dir, &config.issuer, &transport, unix()?)? {
-            Turn::Answered => {}
+        match send::turn(dir, &config.issuer, &transport, unix()?)? {
+            Turn::Answered => turns = usize::saturating_add(turns, 1),
             Turn::Idle => break None,
-            Turn::Wait(seconds) if wait => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
+            Turn::Wait(seconds) if wait && turns < MAX_TURNS => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
             Turn::Wait(seconds) => break Some(seconds),
         }
     };
-    let (pending, found) = summary()?;
-    Ok(json!({ "pending": pending, "problems": found, "retryAfterSeconds": retry_after }))
+    send::settle(dir, &config.issuer, &transport, unix()?)?;
+    Ok(retry_after)
+}
+
+fn pending(journal: &Journal) -> usize {
+    journal.entries.iter().filter(|e| e.pending()).count()
 }
 
 /// Records on which a person has to act, latest word per invoice.
@@ -207,7 +215,7 @@ fn problems(journal: &Journal) -> Vec<Value> {
 fn rehearse(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
     let now = unix()?;
-    let today = verifactu_core::Stamp::new(now, config.zone.into()).date().iso();
+    let today = verifactu_core::Stamp::new(now).date().iso();
     let request = serde_json::from_value(json!({
         "requestId": format!("rehearsal-{now}"), "environment": "test",
         "invoice": {
@@ -226,10 +234,9 @@ fn rehearse(home: &Path) -> Result<Value, Fail> {
 
 fn info(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
-    let declared = Producer::load()?.missing().is_empty();
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer,
-        "live": config.live.is_some() && declared, "wentLive": config.live, "certificateChosen": config.certificate.is_some(),
+        "live": config.is_live()?, "wentLive": config.live, "certificateChosen": config.certificate.is_some(),
     }))
 }
 
@@ -273,8 +280,8 @@ fn go_live_blockers(home: &Path, config: &Config) -> Result<Vec<String>, Fail> {
     if !tests.entries.iter().any(|e| e.status == Status::Accepted && e.record.xml.contains(&version)) {
         missing.push("test: ningún registro de esta versión aceptado por el entorno de pruebas de la AEAT".to_owned());
     }
-    if config.live.is_none() {
-        missing.push("go-live: la persona aún no ha aceptado".to_owned());
+    if config.live.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+        missing.push("go-live: la persona aún no ha aceptado con esta versión".to_owned());
     }
     Ok(missing)
 }
@@ -309,22 +316,23 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["rehearse"] => rehearse(&home),
         ["seal", "--check"] => {
             let (request, config): (input::SealRequest, _) = (read_input()?, Config::load(&home)?);
-            let journal = open_to_seal(&home, request.environment, &config)?;
+            let journal = open(&home, request.environment)?;
             seal::check(&journal, &config, request, unix()?).map(|()| json!({ "valid": true }))
         }
         ["seal"] => {
             let (request, config): (input::SealRequest, _) = (read_input()?, Config::load(&home)?);
-            sealed(&seal::alta(&mut open_to_seal(&home, request.environment, &config)?, &config, request, unix()?)?)
+            sealed(&seal::alta(&mut open(&home, request.environment)?, &config, request, unix()?)?)
         }
         ["cancel"] => {
             let (request, config): (input::CancelRequest, _) = (read_input()?, Config::load(&home)?);
-            sealed(&seal::cancel(&mut open_to_seal(&home, request.environment, &config)?, &config, request, unix()?)?)
+            sealed(&seal::cancel(&mut open(&home, request.environment)?, &config, request, unix()?)?)
         }
         ["flush", name] => flush(&home, env(name)?, false),
         ["flush", name, "--wait"] => flush(&home, env(name)?, true),
         ["status", name] => {
             let journal = open(&home, env(name)?)?;
-            Ok(json!({ "records": journal.entries.iter().map(describe).collect::<Vec<_>>(), "problems": problems(&journal) }))
+            let records: Vec<_> = journal.entries.iter().map(describe).collect();
+            Ok(json!({ "records": records, "pending": pending(&journal), "problems": problems(&journal) }))
         }
         ["verify", name] => {
             let journal = open(&home, env(name)?)?;

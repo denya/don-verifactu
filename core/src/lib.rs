@@ -21,7 +21,7 @@ pub use record::{
     RectifyCode, Regime, Rejected, Sealed, Software, Tax, seal, seal_cancellation,
 };
 pub use text::{Country, Nif, SeriesNumber, Text};
-pub use time::{Date, Stamp, Zone};
+pub use time::{Date, Stamp};
 
 /// Where records go. The two never share a chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

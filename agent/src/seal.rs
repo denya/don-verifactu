@@ -2,7 +2,7 @@
 use serde::Serialize;
 use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
 
-use crate::answer::recompute;
+use crate::answer::{DUPLICATE, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
 use crate::input::{CancelRequest, SealRequest, invoice_id};
@@ -28,6 +28,10 @@ fn history(journal: &Journal, id: &InvoiceId) -> Result<History, Fail> {
         if matches!(e.status, Status::Accepted | Status::AcceptedWithErrors) {
             h.held = e.record.operation == Operation::Alta;
             h.cancelled = e.record.operation == Operation::Cancel;
+        }
+        // Refused because the AEAT holds another record of the same invoice.
+        if e.code.as_deref() == Some(DUPLICATE) {
+            h.held = true;
         }
         h.last = Some((e.record.operation, e.status));
     }
@@ -92,14 +96,14 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
 /// The exact time of a new record (art. 7.e of Orden HAC/1177/2024), once the last ones are seen to be in order.
 ///
 /// A clock that is set back a few seconds does not break the order of the records; after a greater correction the true time counts.
-fn stamp(journal: &Journal, config: &Config, now: i64) -> Result<Stamp, Fail> {
+fn stamp(journal: &Journal, now: i64) -> Result<Stamp, Fail> {
     if let Some(problem) = check_chain(journal.entries.get(journal.entries.len().saturating_sub(2)..).unwrap_or_default()).first()
     {
         return Err(Fail::new(Class::Store, "chain_broken", format!("registro {}: {}", problem.seq, problem.problem)));
     }
     let last = journal.entries.last().map_or(now, |e| e.record.sealed_at);
     let unix = if last.saturating_sub(now) <= 60 { now.max(last) } else { now };
-    Ok(Stamp::new(unix, config.zone.into()))
+    Ok(Stamp::new(unix))
 }
 
 fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
@@ -129,8 +133,9 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, now: i64) -
     if let Some(done) = repeated(journal, &request.request_id, &digest)? {
         return Ok(Prepared::Done(Box::new(done.clone())));
     }
+    config.admits(request.environment)?;
     let alta = request.invoice.check(&config.issuer)?;
-    let stamp = stamp(journal, config, now)?;
+    let stamp = stamp(journal, now)?;
     if alta.id().date > stamp.date() {
         return Err(Fail::new(Class::InvalidInput, "issueDate", "la fecha de expedición es posterior a hoy"));
     }
@@ -158,12 +163,13 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     if let Some(done) = repeated(journal, &request.request_id, &digest)? {
         return Ok(done.clone());
     }
+    config.admits(request.environment)?;
     let id = invoice_id(&config.issuer, &request.number, &request.issue_date)?;
     let history = history(journal, &id)?;
     let last = history.settled()?;
     let prior = if history.held { Prior::Held } else { Prior::NotHeld };
     let rejected = if last == (Operation::Cancel, Status::Rejected) { Rejected::Yes } else { Rejected::No };
-    let stamp = stamp(journal, config, now)?;
+    let stamp = stamp(journal, now)?;
     let previous = journal.entries.last().map(|e| e.record.link()).transpose()?;
     let software = config.software(request.environment)?;
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);

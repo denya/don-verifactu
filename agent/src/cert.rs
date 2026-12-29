@@ -65,8 +65,22 @@ pub(crate) fn open(path: &Path, password: &str) -> Result<(ClientCert, Summary),
     Ok((ClientCert::new_with_certs(&certs, key), summary))
 }
 
+/// The person's own way to give the password on a system without a keychain.
+const COMMAND: &str = "VERIFACTU_PASSWORD_COMMAND";
+
+/// Gets the password from the person, checks it against the file and keeps it.
+pub(crate) fn choose(path: &Path, account: &str) -> Result<Summary, Fail> {
+    if std::env::var_os(COMMAND).is_some() {
+        return open(path, &recall(account)?).map(|(_, summary)| summary);
+    }
+    let password = ask_password()?;
+    let (_, summary) = open(path, &password)?;
+    remember(account, &password)?;
+    Ok(summary)
+}
+
 /// Asks the person for the password. Whoever runs this program, an assistant included, never sees it.
-pub(crate) fn ask_password() -> Result<String, Fail> {
+fn ask_password() -> Result<String, Fail> {
     if std::io::stdin().is_terminal() {
         return Ok(rpassword::prompt_password("Contraseña del certificado: ")?);
     }
@@ -85,7 +99,7 @@ pub(crate) fn ask_password() -> Result<String, Fail> {
 }
 
 /// Keeps the password in the keychain, as hexadecimal digits. It travels by standard input, never as an argument.
-pub(crate) fn remember(account: &str, password: &str) -> Result<(), Fail> {
+fn remember(account: &str, password: &str) -> Result<(), Fail> {
     if !cfg!(target_os = "macos") {
         return Err(fail("no_keychain", "este sistema no tiene un llavero compatible: exporte VERIFACTU_PASSWORD_COMMAND"));
     }
@@ -101,7 +115,7 @@ pub(crate) fn remember(account: &str, password: &str) -> Result<(), Fail> {
 
 /// Reads the password back: from the keychain, or from the command that the person configured on other systems.
 pub(crate) fn recall(account: &str) -> Result<String, Fail> {
-    if let Ok(command) = std::env::var("VERIFACTU_PASSWORD_COMMAND") {
+    if let Ok(command) = std::env::var(COMMAND) {
         let out = Command::new("/bin/sh").args(["-c", &command]).stderr(Stdio::null()).output()?;
         let text = String::from_utf8(out.stdout).map_err(|e| fail("keychain", e.to_string()))?;
         return Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned());

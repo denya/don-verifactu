@@ -123,17 +123,27 @@ fn entity_control(digits: [u8; 7], kind: u8, control: u8) -> bool {
     }
 }
 
-/// An ISO 3166-1 alpha-2 country code.
+/// `CountryType2` of the AEAT's schema. Greece is `GR` and the United Kingdom `GB`, not `EL` and `UK`.
+const COUNTRIES: &str = "\
+    AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AZ BA BB BD BE BF BG BH BI BJ BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD \
+    CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FK FM FO FR GA GB GD GE \
+    GG GH GI GL GM GN GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM \
+    KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MM MN MO MP MR MS MT MU MV MW MX MY MZ \
+    NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA QU RE RO RS RU RW SA SB SC SD \
+    SE SG SH SI SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ \
+    VA VC VE VG VI VN VU WF WS XB XG XN XU YE YT ZA ZM ZW";
+
+/// A country code that the AEAT admits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Country(String);
 
 impl Country {
-    /// Checks the shape of the code; the AEAT checks that it exists.
+    /// Looks the code up in the list of the AEAT.
     pub fn new(value: &str) -> Result<Self, Invalid> {
-        if value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase()) {
+        if COUNTRIES.split(' ').any(|code| code == value) {
             Ok(Self(value.to_owned()))
         } else {
-            Err(Invalid::new("country", "dos letras mayúsculas (ISO 3166)"))
+            Err(Invalid::new("country", "no está en la lista de países de la AEAT (Grecia es GR; Reino Unido, GB)"))
         }
     }
 

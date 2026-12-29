@@ -1,4 +1,5 @@
-//! The journal: one JSON object per line, only ever appended to, each line carrying the digest of the one before.
+//! The journal: one event per line, only ever appended to. A line is the digest of its JSON, a space and the JSON, which carries
+//! the digest of the line before.
 //!
 //! A line counts once it ends in a line feed and has reached the disk. All state is what the lines add up to.
 use std::fs::{self, File, OpenOptions};
@@ -65,6 +66,12 @@ pub(crate) enum Event {
         code: String,
         detail: String,
     },
+    /// What the AEAT holds, asked record by record when its answer was not enough.
+    Looked {
+        at: i64,
+        answer_sha256: String,
+        result: RecordResult,
+    },
     Answered {
         at: i64,
         wait_seconds: i64,
@@ -78,12 +85,12 @@ pub(crate) enum Event {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Status {
     Queued,
-    /// Sent, and no answer was recorded.
+    /// Sent, and no answer about it was recorded.
     Unknown,
     Accepted,
     AcceptedWithErrors,
     Rejected,
-    /// The answer does not say what happened to the record.
+    /// The AEAT already had something under this number: it has to be asked what.
     NeedsReview,
 }
 
@@ -106,8 +113,6 @@ struct StoredLine {
 pub(crate) struct Entry {
     pub(crate) record: Record,
     pub(crate) status: Status,
-    /// Some attempt left without an answer: a later «duplicate» is this same record.
-    pub(crate) attempted: bool,
     pub(crate) csv: Option<String>,
     pub(crate) code: Option<String>,
     pub(crate) message: Option<String>,
@@ -126,9 +131,15 @@ pub(crate) struct Journal {
     pub(crate) entries: Vec<Entry>,
     pub(crate) last_sent: Option<i64>,
     pub(crate) wait_seconds: i64,
-    /// The last attempt did not get an answer.
-    pub(crate) incident: bool,
+    /// Records that the next message may carry: fewer after one that the AEAT could not read.
+    pub(crate) batch: usize,
+    last_batch: usize,
 }
+
+/// Records that one message may carry (art. 16.2 of Orden HAC/1177/2024).
+pub(crate) const MAX_RECORDS: usize = 1000;
+/// The code of a message that the AEAT could not read because of what some record says.
+pub(crate) const UNREADABLE: &str = "unreadable_record";
 
 fn broken(detail: impl Into<String>) -> Fail {
     Fail::new(Class::Store, "journal_broken", detail)
@@ -151,15 +162,28 @@ impl Journal {
             bytes.truncate(complete);
         }
         file.seek(SeekFrom::End(0))?;
-        let mut journal =
-            Self { file, last_line: String::new(), entries: Vec::new(), last_sent: None, wait_seconds: 60, incident: false };
+        let mut journal = Self {
+            file,
+            last_line: String::new(),
+            entries: Vec::new(),
+            last_sent: None,
+            wait_seconds: 60,
+            batch: MAX_RECORDS,
+            last_batch: 0,
+        };
         for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
             let place = n.saturating_add(1);
-            let stored: StoredLine = serde_json::from_slice(line).map_err(|e| broken(format!("línea {place}: {e}")))?;
+            let altered = || broken(format!("la línea {place} no es la que se escribió"));
+            let (digest, json) = line.split_at_checked(64).ok_or_else(altered)?;
+            let json = json.strip_prefix(b" ").ok_or_else(altered)?;
+            if sha256(json).as_bytes() != digest {
+                return Err(altered());
+            }
+            let stored: StoredLine = serde_json::from_slice(json).map_err(|e| broken(format!("línea {place}: {e}")))?;
             if stored.prev != journal.last_line {
                 return Err(broken(format!("la línea {place} no sigue a la anterior")));
             }
-            journal.last_line = sha256(line);
+            journal.last_line = sha256(json);
             journal.apply(stored.event)?;
         }
         Ok(journal)
@@ -167,10 +191,9 @@ impl Journal {
 
     /// Writes the event to the disk and then takes it into account.
     pub(crate) fn append(&mut self, event: Event) -> Result<(), Fail> {
-        let mut line = serde_json::to_vec(&StoredLine { prev: self.last_line.clone(), event: event.clone() })?;
-        let digest = sha256(&line);
-        line.push(b'\n');
-        self.file.write_all(&line)?;
+        let json = serde_json::to_string(&StoredLine { prev: self.last_line.clone(), event: event.clone() })?;
+        let digest = sha256(json.as_bytes());
+        self.file.write_all(format!("{digest} {json}\n").as_bytes())?;
         self.file.sync_all()?;
         self.last_line = digest;
         self.apply(event)
@@ -183,37 +206,38 @@ impl Journal {
                     return Err(broken(format!("el registro {} está fuera de orden", record.seq)));
                 }
                 let status = Status::Queued;
-                self.entries.push(Entry { record, status, attempted: false, csv: None, code: None, message: None });
+                self.entries.push(Entry { record, status, csv: None, code: None, message: None });
             }
             Event::Sending { at, records, .. } => {
                 self.last_sent = Some(at);
-                self.incident = true;
+                self.last_batch = records.len();
                 for seq in records {
-                    let entry = self.entry(seq)?;
-                    entry.attempted = entry.status == Status::Unknown;
-                    entry.status = Status::Unknown;
+                    self.entry(seq)?.status = Status::Unknown;
                 }
             }
             Event::Failed { code, .. } => {
-                // These two answers say that the AEAT did not process the message.
-                if code == "refused_certificate" || code == "refused_message" {
-                    for entry in self.entries.iter_mut().filter(|e| e.status == Status::Unknown && !e.attempted) {
-                        entry.status = Status::Queued;
-                    }
+                if code == UNREADABLE {
+                    self.batch = self.last_batch.div_ceil(2);
                 }
             }
+            Event::Looked { result, .. } => self.take(result)?,
             Event::Answered { wait_seconds, csv, results, .. } => {
                 self.wait_seconds = wait_seconds;
-                self.incident = false;
-                for r in results {
-                    let entry = self.entry(r.seq)?;
-                    entry.status = r.status;
-                    entry.code = r.code;
-                    entry.message = r.message;
-                    entry.csv.clone_from(&csv);
+                self.batch = MAX_RECORDS;
+                for result in results {
+                    self.entry(result.seq)?.csv.clone_from(&csv);
+                    self.take(result)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    fn take(&mut self, result: RecordResult) -> Result<(), Fail> {
+        let entry = self.entry(result.seq)?;
+        entry.status = result.status;
+        entry.code = result.code;
+        entry.message = result.message;
         Ok(())
     }
 

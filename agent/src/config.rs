@@ -1,9 +1,10 @@
 //! Settings of this installation and the producer's declaration.
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use verifactu_core::{Nif, Software, Text, Zone};
+use verifactu_core::{Nif, Software, Text};
 
 use crate::fail::{Class, Fail};
 use crate::input::Env;
@@ -19,28 +20,11 @@ pub(crate) struct Issuer {
     pub(crate) name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ZoneName {
-    Peninsula,
-    Canarias,
-}
-
-impl From<ZoneName> for Zone {
-    fn from(zone: ZoneName) -> Self {
-        match zone {
-            ZoneName::Peninsula => Self::Peninsula,
-            ZoneName::Canarias => Self::Canarias,
-        }
-    }
-}
-
 /// `config.json`. It holds no secret: the certificate is a path, its password lives in the keychain of the system.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) issuer: Issuer,
-    pub(crate) zone: ZoneName,
     /// Never reused: a new set-up takes a new one.
     pub(crate) installation: String,
     pub(crate) certificate: Option<PathBuf>,
@@ -65,9 +49,26 @@ impl Config {
         #[cfg(unix)]
         fs::set_permissions(home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let next = home.join("config.json.new");
-        fs::write(&next, serde_json::to_vec_pretty(self)?)?;
+        let mut file = File::create(&next)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.sync_all()?;
         fs::rename(next, home.join("config.json"))?;
+        File::open(home)?.sync_all()?;
         Ok(())
+    }
+
+    /// Whether the person accepted to go live with this very version, and the producer signed for it.
+    pub(crate) fn is_live(&self) -> Result<bool, Fail> {
+        Ok(self.live.as_deref() == Some(env!("CARGO_PKG_VERSION")) && Producer::load()?.missing().is_empty())
+    }
+
+    /// Lets a new record through to the real service, or not. Tests are always open.
+    pub(crate) fn admits(&self, env: Env) -> Result<(), Fail> {
+        if env == Env::Test || self.is_live()? {
+            Ok(())
+        } else {
+            Err(Fail::new(Class::Setup, "not_live", "el entorno real está cerrado: vea «verifactu doctor»"))
+        }
     }
 
     /// The block that identifies this system in every record.
@@ -125,7 +126,7 @@ impl Producer {
     pub(crate) fn missing(&self) -> Vec<&'static str> {
         [("nif", &self.nif), ("address", &self.address), ("signedOn", &self.signed_on), ("place", &self.place)]
             .into_iter()
-            .filter_map(|(name, value)| value.is_none().then_some(name))
+            .filter_map(|(name, value)| value.as_deref().is_none_or(|v| v.trim().is_empty()).then_some(name))
             .chain((self.signed_version.as_deref() != Some(env!("CARGO_PKG_VERSION"))).then_some("signedVersion"))
             .collect()
     }
@@ -140,7 +141,7 @@ impl Producer {
             ("{producer}", self.name.clone()),
             ("{nif}", or(&self.nif)),
             ("{address}", or(&self.address)),
-            ("{contact}", or(&self.contact)),
+            ("{contact}", self.contact.clone().unwrap_or_else(|| "Ninguna".to_owned())),
             ("{signedOn}", or(&self.signed_on)),
             ("{place}", or(&self.place)),
             ("{repository}", env!("CARGO_PKG_REPOSITORY").to_owned()),
