@@ -4,7 +4,7 @@ Nothing here is published. [Don Verifactu](../README.md) keeps the command name 
 
 ## GitHub description
 
-Don Verifactu (VERI*FACTU) for AI agents and accounting software: a local Rust CLI. Invoice JSON in, chained record and QR code out. Test only: nothing sent to the AEAT yet.
+Don Verifactu (VERI*FACTU) for AI agents and accounting software: a local Rust CLI. Invoice JSON in, chained record and QR code out. Accepted by the AEAT's test service.
 
 The plain word `Verifactu` must stay in the description. The repository is found by it even if the name changes.
 
@@ -32,7 +32,7 @@ Add `agent-skills` when the agent skill is merged.
 
 I did not want my AI agent to fill in a web form for every Spanish invoice. So I built a local Rust CLI for VERI*FACTU. Invoice JSON goes in. A chained XML record and the QR code come back.
 
-Test only. Nothing has been sent to the AEAT yet.
+Accepted by the AEAT's test service. No real invoice sent yet.
 
 https://github.com/denya/don-verifactu
 
@@ -63,7 +63,7 @@ https://github.com/denya/don-verifactu
 Preview with `python3 assets/render.py --issue --output /tmp/don-verifactu-preview`. Use `--output assets` only when ready to replace the five cards. The example uses fields from `contracts/issue-simplified.example.json`. Check the merged command and update the README alt text and workflow before release.
 
 - Image headline: `Invoice JSON in` / `PDF with QR out`. Terminal line: `$ verifactu issue`.
-- GitHub description: Don Verifactu (VERI*FACTU) for AI agents: a local Rust CLI. Short JSON in, numbered invoice PDF with the QR code out. Test only: nothing sent to the AEAT yet.
+- GitHub description: Don Verifactu (VERI*FACTU) for AI agents: a local Rust CLI. Short JSON in, numbered invoice PDF with the QR code out. Accepted by the AEAT's test service.
 - Posts: replace “a chained XML record and the QR code come back” with “a numbered invoice PDF with the QR code comes back”. Keep the test-only line until the AEAT’s test service has accepted a record.
 
 ### README replacements after the merge
@@ -71,7 +71,7 @@ Preview with `python3 assets/render.py --issue --output /tmp/don-verifactu-previ
 ```markdown
 `verifactu` is a local Rust CLI for AI agents. It turns short invoice JSON into a numbered invoice PDF with the VERI\*FACTU QR code, records it in a chain and sends the record to the AEAT with the taxpayer's own certificate.
 
-> **For testing only.** No record has reached Spain's tax agency (AEAT) yet, not even its test service. The release carries no *declaración responsable*: whoever issues real invoices with it signs their own and answers for the software. The program refuses the real service until that is signed and the test service has accepted a record from this version.
+> **Works with the AEAT’s test service.** On 29 December 2026 it accepted the first invoice sent with this program and a real certificate. No real invoice has been sent yet. The release carries no *declaración responsable*, so the program refuses the real service until the person who issues the invoices has signed one and the test service has accepted a record from this version.
 
 - **`issue` numbers, computes and prints the invoice.** A program that numbers and prints its own invoices uses `seal` instead.
 

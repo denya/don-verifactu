@@ -70,7 +70,7 @@ Pide la factura a tu agente de IA. `verifactu` la numera, calcula los importes, 
 
 Para instalarla, pega a tu asistente: «Instala https://github.com/denya/don-verifactu en este ordenador, conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba».
 
-Aún no se ha enviado ningún registro a la AEAT, ni siquiera a su entorno de pruebas. Los requisitos y lo que falta están en [CONFORMITY.md](CONFORMITY.md).
+El entorno de pruebas de la AEAT aceptó la primera factura el 29-12-2026; al entorno real aún no se ha enviado ninguna. Los requisitos y lo que falta están en [CONFORMITY.md](CONFORMITY.md).
 
 ## Use
 
