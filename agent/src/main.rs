@@ -8,6 +8,7 @@ mod consent;
 mod content;
 mod declaration;
 mod fail;
+mod files;
 mod input;
 mod issue;
 mod journal;
@@ -274,26 +275,6 @@ fn problems(journal: &Journal) -> Vec<Value> {
     journal.entries.iter().filter(bad).filter(|e| !superseded(e)).map(describe).collect()
 }
 
-/// Where the document of an invoice is. A «/» of the number cannot be part of a file name; «~» is never part of a number.
-fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
-    dir(home, env).join("invoices").join(format!("{}.pdf", number.replace('/', "~")))
-}
-
-/// The PDF of an invoice, as the journal says it is. A file of that name that says anything else is put aside.
-fn document_file(home: &Path, env: Env, entry: &Entry, document: &Document) -> Result<PathBuf, Fail> {
-    let path = file_of(home, env, &entry.record.number);
-    let url = entry.record.qr_url.as_deref().unwrap_or_default();
-    let written = pdf::render(document, url, env).and_then(|bytes| pdf::put(&path, &bytes));
-    written.map_err(|e| {
-        let message = format!(
-            "la factura {} está registrada; repita la misma petición para escribir su PDF: {}",
-            entry.record.number, e.message
-        );
-        Fail::new(Class::Store, "pdf_failed", message)
-    })?;
-    Ok(path)
-}
-
 /// The last record about a number, and how far a cancellation of it got: done once the AEAT has taken it.
 fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool, bool) {
     let records = || journal.entries.iter().filter(|e| e.record.number == number);
@@ -314,7 +295,7 @@ fn printed(document: &Document) -> Value {
 }
 
 /// What `issue`, `invoices` and `show` tell of one invoice.
-fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file: &Path) -> Value {
+fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file: Option<&Path>) -> Value {
     let (last, cancelled, cancelling) = state_of(journal, &entry.record.number);
     let mut told = printed(document);
     if let Value::Object(told) = &mut told {
@@ -363,15 +344,17 @@ fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Val
     drop(journal);
     let other = || Fail::new(Class::Conflict, "request_changed", "esa petición se registró con «seal», no con «issue»");
     let document = Document::load(&entry)?.ok_or_else(other)?;
-    let file = document_file(home, env, &entry, &document)?;
+    let file = (request.pdf != Some(false)).then(|| files::pdf_file(home, env, &entry, &document)).transpose()?;
+    let handed = files::handed(home, env, &entry, &document)?;
     let sending = if send {
         // The invoice exists whatever happens now: trouble in sending is told beside it.
         flush(home, env, wait).unwrap_or_else(|e| json!({ "error": e }))
     } else {
         json!({ "skipped": true })
     };
-    let mut told = summary(&open(home, env)?, env, &entry, &document, &file);
+    let mut told = summary(&open(home, env)?, env, &entry, &document, file.as_deref());
     if let Value::Object(told) = &mut told {
+        told.insert("document".to_owned(), handed);
         told.insert("sending".to_owned(), sending);
     }
     Ok(told)
@@ -383,7 +366,8 @@ fn invoices(home: &Path, env: Env) -> Result<Value, Fail> {
     let mut told = Vec::new();
     for entry in &journal.entries {
         if let Some(document) = Document::load(entry)? {
-            told.push(summary(&journal, env, entry, &document, &file_of(home, env, &entry.record.number)));
+            let file = Some(files::file_of(home, env, &entry.record.number)).filter(|f| !document.without_pdf || f.exists());
+            told.push(summary(&journal, env, entry, &document, file.as_deref()));
         }
     }
     Ok(json!({ "invoices": told }))
@@ -396,11 +380,12 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
     let records: Vec<&Entry> = journal.entries.iter().filter(|e| e.record.number == number).collect();
     let entry = records.iter().find(|e| e.record.document.is_some()).ok_or_else(unknown)?;
     let document = Document::load(entry)?.ok_or_else(unknown)?;
-    let file = document_file(home, env, entry, &document)?;
-    let mut told = summary(&journal, env, entry, &document, &file);
+    let wanted = !document.without_pdf || files::file_of(home, env, number).exists();
+    let file = wanted.then(|| files::pdf_file(home, env, entry, &document)).transpose()?;
+    let mut told = summary(&journal, env, entry, &document, file.as_deref());
     if let Value::Object(told) = &mut told {
         told.insert("records".to_owned(), records.iter().map(|e| describe(e)).collect());
-        told.insert("document".to_owned(), serde_json::to_value(&document)?);
+        told.insert("document".to_owned(), files::handed(home, env, entry, &document)?);
         // For a record that the AEAT refused: give it a new requestId, correct it and pass it to «seal».
         // With a mismatch, what to record again is what the paper says.
         let invoice = match paper::mismatch(&journal, number) {

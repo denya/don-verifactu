@@ -2,11 +2,11 @@
 use roxmltree::{Document as Xml, Node};
 use serde::Deserialize as _;
 
+use crate::content;
 use crate::fail::{Class, Fail};
 use crate::input::{Env, Foreign, ForeignKind, Invoice};
 use crate::issue::Document;
 use crate::journal::{Entry, Journal, Operation, Status};
-use crate::pdf;
 
 /// Parts of a record that the paper does not show: the chain, the system, the flags of a correction, what the invoice is
 /// for and the regime of its lines.
@@ -38,7 +38,7 @@ pub(crate) fn keeps(journal: &Journal, invoice: &Invoice, env: Env) -> Result<()
     let corrected = Document { invoice: invoice.clone(), ..printed.clone() };
     let url = entry.record.qr_url.as_deref().unwrap_or_default();
     let same = serde_json::to_value(&printed.invoice.rectifies)? == serde_json::to_value(&invoice.rectifies)?
-        && pdf::render(&printed, url, env)? == pdf::render(&corrected, url, env)?;
+        && content::of(&printed, url, env) == content::of(&corrected, url, env);
     if same {
         return Ok(());
     }

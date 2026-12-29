@@ -60,6 +60,9 @@ pub(crate) struct IssueRequest {
     /// What «issue --check» answered in «approved» for what the person said yes to. A real invoice is not made without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approved: Option<String>,
+    /// `false` when another program draws the invoice from the «document» of the answer: no PDF is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pdf: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -120,6 +123,9 @@ pub(crate) struct Document {
     /// What goes before the running number. Documents of an earlier version do not say it.
     #[serde(default)]
     pub(crate) series: Option<String>,
+    /// Somebody else draws this invoice: `show` writes no PDF of its own for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) without_pdf: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -462,6 +468,7 @@ fn draft(
         notes,
         warnings,
         series: Some(series),
+        without_pdf: request.pdf == Some(false),
     };
     let request_id = request.request_id.clone();
     let series = document.series.clone();
@@ -471,13 +478,14 @@ fn draft(
 
 /// The request without the person's yes: the same invoice is asked for, approved or not.
 fn digest(request: &IssueRequest) -> Result<String, Fail> {
-    Ok(sha256(&serde_json::to_vec(&IssueRequest { approved: None, ..request.clone() })?))
+    Ok(sha256(&serde_json::to_vec(&IssueRequest { approved: None, pdf: None, ..request.clone() })?))
 }
 
 /// What a person says yes to: the invoice as it would be made now, with its number, its date, the customer, the lines, the
 /// total and everything else that goes on the paper and into the record.
 pub(crate) fn approval(env: Env, document: &Document) -> Result<String, Fail> {
-    let shown = Document { warnings: Vec::new(), ..document.clone() };
+    // Who draws the paper is not part of what it says.
+    let shown = Document { warnings: Vec::new(), without_pdf: false, ..document.clone() };
     Ok(sha256(&serde_json::to_vec(&(env, shown))?).chars().take(16).collect())
 }
 

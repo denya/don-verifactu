@@ -1,7 +1,8 @@
 //! An invoice from end to end: numbers, sums, interruptions and the paper itself.
 use super::*;
+use crate::files::pdf_file as document_file;
 use crate::issue::{Document, IssueRequest, issue as run, preview};
-use crate::{document_file, pdf, seal};
+use crate::{pdf, seal};
 
 const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
 
@@ -1177,4 +1178,75 @@ fn the_other_reading_of_an_old_number_can_be_chosen_too() {
     issue(&t.0, "Y-1017");
     as_before(&t.0);
     assert_eq!(upcoming(&t.0, "Y-", "p2", NOW), "Y-1018");
+}
+
+/// What `contracts/document.example.json` shows is what a program that draws the invoice itself is given.
+#[test]
+fn the_document_of_the_contract_is_what_is_handed_over() {
+    let t = Temp::new("contract");
+    let dir = t.0.join("test");
+    let request: Value = serde_json::from_str(include_str!("../../../contracts/issue.example.json")).unwrap();
+    let (entry, document) = made(&dir, &request);
+    let mut handed = crate::files::handed(&t.0, Env::Test, &entry, &document).unwrap();
+    let image = handed["qr"]["png"].take();
+    assert!(Path::new(image.as_str().unwrap()).is_file());
+    handed["qr"]["png"] = "/…/test/invoices/F2026-0001.qr.png".into();
+    let contract: Value = serde_json::from_str(include_str!("../../../contracts/document.example.json")).unwrap();
+    assert_eq!(handed, contract, "{}", serde_json::to_string_pretty(&handed).unwrap());
+}
+
+#[test]
+fn the_image_of_the_code_reads_as_the_address_of_the_record() {
+    let t = Temp::new("code-image");
+    let (entry, document) = made(&t.0.join("test"), &order("a"));
+    let handed = crate::files::handed(&t.0, Env::Test, &entry, &document).unwrap();
+    let file = std::io::BufReader::new(fs::File::open(handed["qr"]["png"].as_str().unwrap()).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    let side = usize::try_from(info.width).unwrap();
+    // A reader needs the white around the symbol, which the image leaves to whoever places it.
+    let margin = 32;
+    let wide = side + 2 * margin;
+    let at = |x: usize, y: usize| match (x.checked_sub(margin), y.checked_sub(margin)) {
+        (Some(x), Some(y)) if x < side && y < side => pixels[y * side + x],
+        _ => u8::MAX,
+    };
+    let mut image = rqrr::PreparedImage::prepare_from_greyscale(wide, wide, at);
+    let (_, text) = image.detect_grids()[0].decode().unwrap();
+    assert_eq!(Some(text), entry.record.qr_url);
+}
+
+#[test]
+fn an_invoice_drawn_elsewhere_gets_no_pdf() {
+    let t = Temp::new("drawn-elsewhere");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let mut request = order("a");
+    request["pdf"] = false.into();
+    let (entry, document) = made(&dir, &request);
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert_eq!((&told["file"], &told["document"]["title"]), (&Value::Null, &json!("FACTURA")), "{told}");
+    assert_eq!(crate::invoices(&t.0, Env::Test).unwrap()["invoices"][0]["file"], Value::Null);
+    assert!(!crate::files::file_of(&t.0, Env::Test, &entry.record.number).exists());
+    // Who draws it is no part of the invoice: the same request without it is the same invoice, approved by the same code.
+    assert_eq!(number(&dir, &order("a")), entry.record.number);
+    assert_eq!(count(&dir), 1);
+    let with_pdf = Document { without_pdf: false, ..document.clone() };
+    let approval = |d| crate::issue::approval(Env::Test, d).unwrap();
+    assert_eq!(approval(&document), approval(&with_pdf));
+}
+
+/// A later version of this program may draw an invoice otherwise: the file that the customer was given stays.
+#[test]
+fn a_pdf_that_this_program_wrote_is_not_rewritten() {
+    let t = Temp::new("kept-pdf");
+    let (entry, document) = made(&t.0.join("test"), &order("a"));
+    let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    let earlier = b"as an earlier layout drew it".to_vec();
+    fs::write(&file, &earlier).unwrap();
+    let mark = format!("{} {}\n", entry.record.hash, crate::journal::sha256(&earlier));
+    fs::write(file.with_extension("pdf.made"), mark).unwrap();
+    assert_eq!(document_file(&t.0, Env::Test, &entry, &document).unwrap(), file);
+    assert_eq!(fs::read(&file).unwrap(), earlier);
 }

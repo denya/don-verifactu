@@ -1,0 +1,144 @@
+{
+  "accent": "#006453",
+  "columns": [
+    "DESCRIPCIÓN",
+    "CANT.",
+    "PRECIO",
+    "DTO.",
+    "IVA",
+    "IMPORTE"
+  ],
+  "customer": {
+    "heading": "CLIENTE",
+    "lines": [
+      "NIF 89890002E",
+      "Calle del Cliente 2, 28013 Madrid"
+    ],
+    "name": "CLIENTE DE PRUEBA"
+  },
+  "customerAddress": "Calle del Cliente 2, 28013 Madrid",
+  "explanation": null,
+  "footer": "Factura F2026-0001",
+  "invoice": {
+    "description": "Servicios de consultoría",
+    "issueDate": "2026-12-29",
+    "issuerNif": "89890001K",
+    "lines": [
+      {
+        "baseCents": 20000,
+        "export": false,
+        "rateBps": 2100,
+        "taxCents": 4200,
+        "treatment": "S1"
+      }
+    ],
+    "number": "F2026-0001",
+    "operationDate": null,
+    "recipient": {
+      "foreign": null,
+      "name": "CLIENTE DE PRUEBA",
+      "nif": "89890002E"
+    },
+    "rectifies": null,
+    "totalCents": 24200,
+    "type": "F1"
+  },
+  "irpfCents": 3000,
+  "irpfRateBps": 1500,
+  "issueDate": {
+    "date": "2026-12-29",
+    "text": "Fecha de expedición: 29/12/2026"
+  },
+  "items": [
+    {
+      "baseCents": 20000,
+      "description": "Servicios de consultoría",
+      "discountCents": 0,
+      "quantity": "2.5",
+      "rateBps": 2100,
+      "treatment": "S1",
+      "unitPriceCents": 8000
+    }
+  ],
+  "lines": [
+    {
+      "amount": {
+        "cents": 20000,
+        "text": "200,00 €"
+      },
+      "description": "Servicios de consultoría",
+      "discount": null,
+      "quantity": "2,5",
+      "tax": "21 %",
+      "unitPrice": {
+        "cents": 8000,
+        "text": "80,00 €"
+      }
+    }
+  ],
+  "notes": [
+    "Pago por transferencia en 30 días."
+  ],
+  "notesHeading": "NOTAS",
+  "number": "F2026-0001",
+  "numberText": "N.º F2026-0001",
+  "operationDate": null,
+  "pageLabel": "página {page} de {pages}",
+  "paragraphs": [],
+  "qr": {
+    "modules": 45,
+    "png": "/…/test/invoices/F2026-0001.qr.png",
+    "quietZoneMm": 6,
+    "rules": "Al principio de la factura, antes de su contenido, centrado arriba o arriba a la izquierda; una sola vez, en la primera página. «QR tributario:» justo encima y «VERI*FACTU» justo debajo, con letra de tamaño igual o mayor que el de cualquier otro dato. Lado de 30 a 40 mm, corrección de errores M, al menos 2 mm en blanco alrededor (recomendado 6). AEAT, especificación del QR v0.5.0, apartado 3; art. 21 Orden HAC/1177/2024.",
+    "sizeMm": 35,
+    "svgPath": "M0,0h7v1h-7zM10,0h1v1h-1zM12,0h1v1h-1zM14,0h4v1h-4zM21,0h3v1h-3zM27,0h1v1h-1zM30,0h4v1h-4zM36,0h1v1h-1zM38,0h7v1h-7zM0,1h1v1h-1zM6,1h1v1h-1zM13,1h1v1h-1zM16,1h1v1h-1zM18,1h1v1h-1zM23,1h5v1h-5zM29,1h1v1h-1zM31,1h1v1h-1zM35,1h1v1h-1zM38,1h1v1h-1zM44,1h1v1h-1zM0,2h1v1h-1zM2,2h3v1h-3zM6,2h1v1h-1zM8,2h1v1h-1zM10,2h1v1h-1zM12,2h1v1h-1zM14,2h1v1h-1zM16,2h1v1h-1zM21,2h1v1h-1zM23,2h1v1h-1zM25,2h4v1h-4zM30,2h1v1h-1zM32,2h2v1h-2zM35,2h1v1h-1zM38,2h1v1h-1zM40,2h3v1h-3zM44,2h1v1h-1zM0,3h1v1h-1zM2,3h3v1h-3zM6,3h1v1h-1zM8,3h2v1h-2zM13,3h2v1h-2zM18,3h1v1h-1zM20,3h1v1h-1zM22,3h2v1h-2zM26,3h1v1h-1zM29,3h3v1h-3zM35,3h2v1h-2zM38,3h1v1h-1zM40,3h3v1h-3zM44,3h1v1h-1zM0,4h1v1h-1zM2,4h3v1h-3zM6,4h1v1h-1zM8,4h1v1h-1zM11,4h2v1h-2zM15,4h1v1h-1zM17,4h1v1h-1zM20,4h5v1h-5zM27,4h4v1h-4zM34,4h3v1h-3zM38,4h1v1h-1zM40,4h3v1h-3zM44,4h1v1h-1zM0,5h1v1h-1zM6,5h1v1h-1zM8,5h2v1h-2zM12,5h4v1h-4zM17,5h1v1h-1zM20,5h1v1h-1zM24,5h3v1h-3zM28,5h2v1h-2zM31,5h1v1h-1zM33,5h1v1h-1zM38,5h1v1h-1zM44,5h1v1h-1zM0,6h7v1h-7zM8,6h1v1h-1zM10,6h1v1h-1zM12,6h1v1h-1zM14,6h1v1h-1zM16,6h1v1h-1zM18,6h1v1h-1zM20,6h1v1h-1zM22,6h1v1h-1zM24,6h1v1h-1zM26,6h1v1h-1zM28,6h1v1h-1zM30,6h1v1h-1zM32,6h1v1h-1zM34,6h1v1h-1zM36,6h1v1h-1zM38,6h7v1h-7zM8,7h2v1h-2zM11,7h3v1h-3zM16,7h1v1h-1zM20,7h1v1h-1zM24,7h2v1h-2zM28,7h1v1h-1zM30,7h4v1h-4zM0,8h1v1h-1zM2,8h5v1h-5zM9,8h2v1h-2zM14,8h4v1h-4zM20,8h5v1h-5zM33,8h1v1h-1zM38,8h5v1h-5zM0,9h2v1h-2zM3,9h1v1h-1zM7,9h6v1h-6zM14,9h1v1h-1zM18,9h4v1h-4zM23,9h2v1h-2zM30,9h1v1h-1zM35,9h2v1h-2zM40,9h1v1h-1zM43,9h2v1h-2zM0,10h1v1h-1zM5,10h2v1h-2zM9,10h1v1h-1zM12,10h3v1h-3zM16,10h2v1h-2zM19,10h1v1h-1zM22,10h1v1h-1zM24,10h1v1h-1zM26,10h2v1h-2zM29,10h1v1h-1zM34,10h6v1h-6zM41,10h1v1h-1zM43,10h1v1h-1zM0,11h1v1h-1zM4,11h1v1h-1zM7,11h5v1h-5zM13,11h1v1h-1zM15,11h1v1h-1zM17,11h1v1h-1zM23,11h2v1h-2zM26,11h5v1h-5zM32,11h1v1h-1zM37,11h2v1h-2zM40,11h3v1h-3zM0,12h1v1h-1zM4,12h1v1h-1zM6,12h3v1h-3zM11,12h2v1h-2zM14,12h2v1h-2zM17,12h3v1h-3zM21,12h2v1h-2zM24,12h2v1h-2zM27,12h1v1h-1zM29,12h3v1h-3zM33,12h7v1h-7zM42,12h1v1h-1zM44,12h1v1h-1zM1,13h2v1h-2zM5,13h1v1h-1zM7,13h1v1h-1zM9,13h2v1h-2zM13,13h1v1h-1zM15,13h4v1h-4zM22,13h1v1h-1zM25,13h1v1h-1zM27,13h2v1h-2zM30,13h1v1h-1zM35,13h3v1h-3zM39,13h1v1h-1zM41,13h4v1h-4zM0,14h2v1h-2zM5,14h3v1h-3zM9,14h6v1h-6zM16,14h1v1h-1zM18,14h7v1h-7zM26,14h2v1h-2zM29,14h1v1h-1zM31,14h1v1h-1zM33,14h3v1h-3zM39,14h1v1h-1zM4,15h1v1h-1zM8,15h3v1h-3zM12,15h5v1h-5zM18,15h1v1h-1zM22,15h3v1h-3zM28,15h1v1h-1zM30,15h3v1h-3zM35,15h1v1h-1zM40,15h4v1h-4zM1,16h6v1h-6zM8,16h1v1h-1zM13,16h3v1h-3zM18,16h2v1h-2zM21,16h1v1h-1zM23,16h3v1h-3zM27,16h1v1h-1zM31,16h1v1h-1zM35,16h1v1h-1zM37,16h2v1h-2zM0,17h2v1h-2zM7,17h1v1h-1zM9,17h1v1h-1zM14,17h1v1h-1zM17,17h1v1h-1zM19,17h2v1h-2zM23,17h1v1h-1zM27,17h1v1h-1zM30,17h4v1h-4zM35,17h3v1h-3zM42,17h1v1h-1zM44,17h1v1h-1zM6,18h5v1h-5zM13,18h3v1h-3zM19,18h2v1h-2zM22,18h1v1h-1zM24,18h1v1h-1zM26,18h2v1h-2zM31,18h1v1h-1zM34,18h2v1h-2zM38,18h1v1h-1zM40,18h1v1h-1zM0,19h1v1h-1zM5,19h1v1h-1zM7,19h1v1h-1zM9,19h1v1h-1zM11,19h1v1h-1zM13,19h1v1h-1zM16,19h3v1h-3zM24,19h1v1h-1zM27,19h2v1h-2zM30,19h3v1h-3zM34,19h2v1h-2zM39,19h1v1h-1zM42,19h3v1h-3zM1,20h9v1h-9zM12,20h2v1h-2zM15,20h2v1h-2zM18,20h1v1h-1zM20,20h5v1h-5zM31,20h1v1h-1zM36,20h5v1h-5zM44,20h1v1h-1zM0,21h3v1h-3zM4,21h1v1h-1zM8,21h1v1h-1zM11,21h4v1h-4zM20,21h1v1h-1zM24,21h1v1h-1zM28,21h3v1h-3zM32,21h1v1h-1zM35,21h2v1h-2zM40,21h3v1h-3zM2,22h3v1h-3zM6,22h1v1h-1zM8,22h1v1h-1zM10,22h2v1h-2zM14,22h3v1h-3zM18,22h1v1h-1zM20,22h1v1h-1zM22,22h1v1h-1zM24,22h3v1h-3zM28,22h3v1h-3zM34,22h3v1h-3zM38,22h1v1h-1zM40,22h1v1h-1zM42,22h2v1h-2zM3,23h2v1h-2zM8,23h1v1h-1zM11,23h2v1h-2zM14,23h1v1h-1zM17,23h2v1h-2zM20,23h1v1h-1zM24,23h10v1h-10zM36,23h1v1h-1zM40,23h4v1h-4zM2,24h1v1h-1zM4,24h7v1h-7zM12,24h1v1h-1zM14,24h1v1h-1zM16,24h1v1h-1zM18,24h1v1h-1zM20,24h5v1h-5zM26,24h1v1h-1zM33,24h2v1h-2zM36,24h6v1h-6zM44,24h1v1h-1zM2,25h1v1h-1zM8,25h1v1h-1zM12,25h1v1h-1zM15,25h8v1h-8zM25,25h1v1h-1zM30,25h1v1h-1zM32,25h1v1h-1zM35,25h1v1h-1zM38,25h1v1h-1zM41,25h2v1h-2zM44,25h1v1h-1zM0,26h2v1h-2zM4,26h1v1h-1zM6,26h2v1h-2zM10,26h1v1h-1zM14,26h2v1h-2zM17,26h1v1h-1zM21,26h2v1h-2zM26,26h1v1h-1zM33,26h2v1h-2zM36,26h1v1h-1zM40,26h4v1h-4zM0,27h1v1h-1zM2,27h3v1h-3zM8,27h2v1h-2zM16,27h2v1h-2zM21,27h1v1h-1zM24,27h2v1h-2zM28,27h2v1h-2zM32,27h2v1h-2zM35,27h1v1h-1zM37,27h3v1h-3zM42,27h1v1h-1zM44,27h1v1h-1zM0,28h2v1h-2zM4,28h1v1h-1zM6,28h7v1h-7zM14,28h2v1h-2zM18,28h1v1h-1zM21,28h1v1h-1zM23,28h1v1h-1zM26,28h2v1h-2zM29,28h3v1h-3zM36,28h1v1h-1zM38,28h1v1h-1zM40,28h1v1h-1zM1,29h2v1h-2zM4,29h1v1h-1zM7,29h6v1h-6zM14,29h1v1h-1zM16,29h1v1h-1zM18,29h1v1h-1zM20,29h1v1h-1zM22,29h1v1h-1zM24,29h1v1h-1zM27,29h1v1h-1zM30,29h2v1h-2zM35,29h2v1h-2zM38,29h1v1h-1zM41,29h1v1h-1zM43,29h2v1h-2zM1,30h1v1h-1zM6,30h3v1h-3zM13,30h5v1h-5zM19,30h1v1h-1zM21,30h2v1h-2zM24,30h3v1h-3zM29,30h1v1h-1zM32,30h3v1h-3zM36,30h1v1h-1zM39,30h1v1h-1zM1,31h1v1h-1zM4,31h2v1h-2zM7,31h1v1h-1zM11,31h2v1h-2zM16,31h2v1h-2zM19,31h3v1h-3zM23,31h1v1h-1zM25,31h1v1h-1zM28,31h2v1h-2zM31,31h2v1h-2zM34,31h3v1h-3zM38,31h2v1h-2zM41,31h3v1h-3zM1,32h2v1h-2zM6,32h1v1h-1zM8,32h4v1h-4zM13,32h2v1h-2zM18,32h3v1h-3zM26,32h2v1h-2zM31,32h1v1h-1zM36,32h3v1h-3zM40,32h2v1h-2zM43,32h2v1h-2zM2,33h1v1h-1zM4,33h2v1h-2zM7,33h2v1h-2zM11,33h1v1h-1zM13,33h1v1h-1zM16,33h4v1h-4zM21,33h3v1h-3zM25,33h1v1h-1zM27,33h1v1h-1zM29,33h4v1h-4zM38,33h2v1h-2zM41,33h1v1h-1zM4,34h1v1h-1zM6,34h1v1h-1zM9,34h1v1h-1zM13,34h4v1h-4zM20,34h2v1h-2zM26,34h2v1h-2zM31,34h1v1h-1zM33,34h1v1h-1zM36,34h2v1h-2zM39,34h5v1h-5zM1,35h4v1h-4zM7,35h1v1h-1zM10,35h2v1h-2zM14,35h3v1h-3zM23,35h2v1h-2zM28,35h1v1h-1zM30,35h4v1h-4zM35,35h3v1h-3zM39,35h1v1h-1zM42,35h2v1h-2zM0,36h1v1h-1zM3,36h2v1h-2zM6,36h1v1h-1zM8,36h2v1h-2zM11,36h2v1h-2zM14,36h1v1h-1zM16,36h2v1h-2zM20,36h5v1h-5zM27,36h1v1h-1zM29,36h3v1h-3zM33,36h1v1h-1zM36,36h6v1h-6zM8,37h1v1h-1zM10,37h3v1h-3zM16,37h5v1h-5zM24,37h1v1h-1zM27,37h6v1h-6zM35,37h2v1h-2zM40,37h3v1h-3zM0,38h7v1h-7zM12,38h1v1h-1zM15,38h1v1h-1zM17,38h1v1h-1zM19,38h2v1h-2zM22,38h1v1h-1zM24,38h1v1h-1zM27,38h1v1h-1zM29,38h8v1h-8zM38,38h1v1h-1zM40,38h1v1h-1zM42,38h2v1h-2zM0,39h1v1h-1zM6,39h1v1h-1zM8,39h6v1h-6zM15,39h4v1h-4zM20,39h1v1h-1zM24,39h2v1h-2zM27,39h3v1h-3zM31,39h2v1h-2zM35,39h2v1h-2zM40,39h3v1h-3zM0,40h1v1h-1zM2,40h3v1h-3zM6,40h1v1h-1zM8,40h5v1h-5zM17,40h1v1h-1zM20,40h6v1h-6zM29,40h2v1h-2zM35,40h7v1h-7zM43,40h1v1h-1zM0,41h1v1h-1zM2,41h3v1h-3zM6,41h1v1h-1zM8,41h2v1h-2zM12,41h3v1h-3zM16,41h2v1h-2zM19,41h1v1h-1zM21,41h1v1h-1zM25,41h1v1h-1zM30,41h1v1h-1zM32,41h1v1h-1zM37,41h1v1h-1zM39,41h3v1h-3zM43,41h2v1h-2zM0,42h1v1h-1zM2,42h3v1h-3zM6,42h1v1h-1zM8,42h2v1h-2zM11,42h3v1h-3zM17,42h1v1h-1zM20,42h1v1h-1zM23,42h5v1h-5zM29,42h1v1h-1zM31,42h1v1h-1zM34,42h1v1h-1zM36,42h2v1h-2zM41,42h3v1h-3zM0,43h1v1h-1zM6,43h1v1h-1zM10,43h3v1h-3zM15,43h2v1h-2zM19,43h2v1h-2zM22,43h2v1h-2zM25,43h2v1h-2zM28,43h1v1h-1zM30,43h1v1h-1zM32,43h1v1h-1zM34,43h1v1h-1zM37,43h1v1h-1zM41,43h2v1h-2zM0,44h7v1h-7zM8,44h2v1h-2zM11,44h3v1h-3zM16,44h2v1h-2zM19,44h1v1h-1zM21,44h1v1h-1zM24,44h2v1h-2zM27,44h1v1h-1zM31,44h1v1h-1zM33,44h1v1h-1zM35,44h4v1h-4zM42,44h2v1h-2z",
+    "textAbove": "QR tributario:",
+    "textBelow": "VERI*FACTU",
+    "url": "https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=89890001K&numserie=F2026-0001&fecha=29-12-2026&importe=242.00"
+  },
+  "seller": {
+    "heading": "EMISOR",
+    "lines": [
+      "NIF 89890001K",
+      "Calle de la Prueba 1, 08001 Barcelona"
+    ],
+    "name": "EMISOR & PRUEBA"
+  },
+  "sellerAddress": "Calle de la Prueba 1, 08001 Barcelona",
+  "sellerName": "EMISOR & PRUEBA",
+  "sellerNif": "89890001K",
+  "series": "F2026-",
+  "summary": [
+    {
+      "cents": 20000,
+      "label": "Base imponible al 21 %",
+      "text": "200,00 €"
+    },
+    {
+      "cents": 4200,
+      "label": "IVA 21 %",
+      "text": "42,00 €"
+    },
+    {
+      "cents": 24200,
+      "label": "Total factura",
+      "text": "242,00 €"
+    },
+    {
+      "cents": -3000,
+      "label": "Retención IRPF 15 %",
+      "text": "-30,00 €"
+    }
+  ],
+  "testMarks": {
+    "banner": "FACTURA DE PRUEBA — NO ES REAL — SIN VALIDEZ FISCAL",
+    "watermark": "PRUEBA · SIN VALIDEZ"
+  },
+  "title": "FACTURA",
+  "total": {
+    "cents": 21200,
+    "label": "Total a pagar",
+    "text": "212,00 €"
+  },
+  "warnings": []
+}
