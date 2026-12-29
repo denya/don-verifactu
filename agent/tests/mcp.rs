@@ -415,3 +415,69 @@ fn connect_changes_a_file_only_when_told_and_takes_it_back() {
     assert_eq!(back["result"]["written"], true);
     assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
 }
+
+/// Somebody's own server of the same name, with what may be secrets in its arguments and variables.
+const THEIRS_JSON: &str = "{\n \"mcpServers\": {\"verifactu\": {\"command\": \"/opt/tools/old-server\", \"args\": [\"--key\", \"sk-not-a-real-arg\"],\n   \"env\": {\"API_TOKEN\": \"sk-not-a-real-value\"}}},\n \"theme\":\"dark\"\n}\n";
+const THEIRS_TOML: &str = "# mine\n[mcp_servers.verifactu] # keep\ncommand = '/opt/tools/old-server'\nargs = [\"--key\", \"sk-not-a-real-arg\"]\n\n[mcp_servers.verifactu.env]\nAPI_TOKEN = \"sk-not-a-real-value\"\n\n[profiles.a]\nz = 1\n";
+
+#[test]
+fn an_entry_that_is_not_ours_stays_unless_told_and_comes_back() {
+    for (client, theirs) in
+        [("claude-code", THEIRS_JSON), ("claude-desktop", THEIRS_JSON), ("codex", THEIRS_TOML), ("chatgpt", THEIRS_TOML)]
+    {
+        let home = Home::new(client);
+        let file = home.0.join("settings");
+        let read = || fs::read_to_string(&file).unwrap();
+        let connect = |folder: &str, flags: &[&str]| {
+            let args = [&["connect", client, "--file", file.to_str().unwrap()], flags].concat();
+            let mut command = home.program(&args, "no");
+            command.env("VERIFACTU_HOME", home.0.join(folder));
+            let out = command.stdin(Stdio::null()).output().unwrap().stdout;
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains("sk-not-a-real"), "{client} {flags:?}: {text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        fs::write(&file, theirs).unwrap();
+        for flags in [&[][..], &["--write"], &["--remove"], &["--remove", "--write"], &["--remove", "--replace", "--write"]] {
+            let refused = connect("home", flags);
+            assert_eq!(code(&refused), "connect_taken", "{client} {flags:?}: {refused}");
+            let message = refused["error"]["message"].as_str().unwrap();
+            assert!(message.contains("old-server") && message.contains("API_TOKEN"), "{message}");
+            assert_eq!(read(), theirs);
+        }
+        let shown = connect("home", &["--replace"]);
+        assert_eq!(shown["result"]["replaces"], json!({ "command": "old-server", "variables": ["API_TOKEN"] }));
+        assert_eq!(read(), theirs);
+        // Replace, replace again with another folder, remove: the original, byte for byte.
+        assert_eq!(connect("home", &["--replace", "--write"])["result"]["written"], true);
+        assert_eq!(connect("home", &["--write"])["result"]["written"], false);
+        assert_eq!(code(&connect("other", &["--write"])), "connect_taken");
+        assert_eq!(connect("other", &["--replace", "--write"])["result"]["written"], true);
+        assert_eq!(connect("home", &["--remove", "--write"])["result"]["written"], true);
+        assert_eq!(read(), theirs, "{client}");
+        // What others changed meanwhile stays, and the entry comes back as it was.
+        connect("home", &["--replace", "--write"]);
+        let added = if theirs.starts_with('{') {
+            read().replacen('{', "{\n  \"added\": 1,", 1)
+        } else {
+            format!("{}\n[profiles.b]\ny = 2\n", read())
+        };
+        fs::write(&file, added).unwrap();
+        assert_eq!(connect("home", &["--remove", "--write"])["result"]["written"], true);
+        let after = read();
+        assert!(after.contains("sk-not-a-real-value") && after.contains("old-server"), "{client}: {after}");
+        assert!(after.contains("added") || after.contains("[profiles.b]"), "{after}");
+        assert_eq!(code(&connect("home", &["--remove"])), "connect_taken");
+    }
+}
+
+#[test]
+fn connect_says_what_the_assistant_will_be_able_to_read() {
+    let home = Home::new("access");
+    let file = home.0.join("settings");
+    for client in ["claude-code", "claude-desktop", "codex", "chatgpt"] {
+        let answer = home.run(&["connect", client, "--file", file.to_str().unwrap()], &json!(null), "no");
+        let access = answer["result"]["access"].as_str().unwrap_or_default();
+        assert!(["producción", "NIF", "importes", "proveedor"].iter().all(|w| access.contains(w)), "{client}: {answer}");
+    }
+}

@@ -15,7 +15,9 @@ If the folder is not on `PATH` (`~/.local/bin` or `~/.cargo/bin`), use the full 
 
 ## 2. Connect yourself
 
-`verifactu connect <client>` changes nothing: it shows the file and the entry. Show them to the person, then repeat with `--write`. The file is kept as a backup, and `--remove` undoes it.
+**Say this to the person first, and go on only after their yes:** through MCP you will be able to list and read all their invoices, the real ones too, with customers' names, tax ids and amounts, and what you read goes to your provider.
+
+`verifactu connect <client>` changes nothing: it shows the file and the entry. Show them to the person, then repeat with `--write`. The file is kept as a backup, and `--remove --write` undoes it. If another `verifactu` entry is already there, the command refuses: replace it (`--replace --write`) only if the person says so; `--remove --write` then brings theirs back.
 
 | You are | `<client>` | Then |
 |---|---|---|

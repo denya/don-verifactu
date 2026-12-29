@@ -11,7 +11,7 @@
 
 - **`issue` numbers, computes and prints the invoice.** A program that numbers and prints its own invoices uses `seal` instead.
 - **`flush` sends pending records straight to the AEAT** with the taxpayer’s own certificate. It talks to nobody else.
-- **The caller never sees the certificate password.** The person types it, and it goes to the macOS Keychain. [SECURITY.md](SECURITY.md) lists what is protected and what is not.
+- **No command of the program gives the certificate password to its caller.** The person types it, and it is kept in the system’s password store (where Linux has none, it is typed each time). A program running as you can still get at it on some systems: [SECURITY.md](SECURITY.md) lists what is protected and what is not.
 - **One installation serves one taxpayer:** an autónomo or a company in mainland Spain or the Balearic Islands. The Canary Islands, Ceuta and Melilla are not covered.
 
 [Kani](core/src/proofs.rs) proves four narrow properties: sums, 21% VAT, dates and tax ID parsing. Tests cover the rest. None of this shows that the program complies with the law: [CONFORMITY.md](CONFORMITY.md) lists each requirement and the gaps.
@@ -32,13 +32,15 @@ With `issue`, the PDF can exist even if delivery fails. Look for `status: accept
 
 ## In your assistant
 
+**Know first what connecting it gives your assistant:** through MCP it can list and read all your invoices, the real ones too, with your customers’ names, tax ids and amounts, and what it reads goes to the assistant’s provider.
+
 Paste this to Claude Code, Claude Desktop, Codex or the ChatGPT desktop app:
 
 ```text
 Install https://github.com/denya/don-verifactu on this computer, connect it to yourself as its AGENTS.md says, and make me a test invoice.
 ```
 
-The assistant installs the program and connects it (`verifactu connect` shows the change before it makes it). Then it leads you: who issues, the certificate, the declaration, a test sending, the real service. The certificate, its password and your signature go only through the program's own windows.
+The assistant installs the program and connects it (`verifactu connect` shows the change before it makes it, and leaves another `verifactu` entry alone unless you say to replace it). Then it leads you: who issues, the certificate, the declaration, a test sending, the real service. The certificate, its password and your signature go only through the program's own windows.
 
 It must run on your computer. ChatGPT in a browser cannot reach a program there; a cloud machine can run it for [test invoices only](docs/cloud.md). For a first test after setup, ask:
 

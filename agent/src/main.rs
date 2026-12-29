@@ -79,8 +79,9 @@ verifactu <comando>
                    último día como VERI*FACTU; el aviso viaja con el próximo registro que se envíe
   declaration      declaración responsable de esta versión
   mcp              servidor MCP por la entrada y salida estándar, para un asistente
-  connect <claude-code|claude-desktop|codex|chatgpt> [--write] [--remove] [--file <fichero>]
-                   conecta «verifactu mcp» con ese programa; sin --write solo dice qué cambiaría
+  connect <claude-code|claude-desktop|codex|chatgpt> [--write] [--remove] [--replace] [--file <fichero>]
+                   conecta «verifactu mcp» con ese programa; sin --write solo dice qué cambiaría. Una entrada
+                   «verifactu» ajena solo se sustituye con --replace, y --remove la devuelve
 ";
 
 /// Where this installation keeps its settings and its journals: never inside the books.
