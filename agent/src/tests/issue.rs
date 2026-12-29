@@ -554,3 +554,109 @@ fn made_at(dir: &Path, request: &Value, now: i64) -> (Entry, Document) {
     let document = Document::load(&entry).unwrap().unwrap();
     (entry, document)
 }
+
+/// A place on the page in thousandths of a point.
+fn milli(points: &str) -> i64 {
+    let (whole, rest) = points.split_once('.').unwrap_or((points, ""));
+    format!("{whole}{rest:0<3.3}").parse().unwrap()
+}
+
+/// The words of each page with their boxes, from the top left: left, top, right, bottom.
+fn words(file: &Path) -> Vec<Vec<([i64; 4], String)>> {
+    let out = poppler("pdftotext", &["-bbox", file.to_str().unwrap(), "-"]);
+    let out = String::from_utf8(out).unwrap();
+    let page = |page: &str| {
+        let word = |word: &str| {
+            let (at, rest) = word.split_once('>').unwrap();
+            let edge = |name: &str| milli(at.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap());
+            let text = rest.split("</word>").next().unwrap().to_owned();
+            ([edge("xMin"), edge("yMin"), edge("xMax"), edge("yMax")], text)
+        };
+        page.split("<word ").skip(1).map(word).collect()
+    };
+    out.split("<page ").skip(1).map(page).collect()
+}
+
+/// Whether two boxes share more than a touch: half a point across and a point down.
+fn crosses(a: [i64; 4], b: [i64; 4]) -> bool {
+    let share = |from: usize, to: usize| a[to].min(b[to]).saturating_sub(a[from].max(b[from]));
+    share(0, 2) > 500 && share(1, 3) > 1_000
+}
+
+/// Words that lie on one another, or outside the margins, or in the white around the QR code.
+fn misplaced(page: &[([i64; 4], String)]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    // The code is at most 102 points wide from the left margin, with 17 of white around, between its two texts.
+    let code = page.iter().find(|w| w.1 == "tributario:").zip(page.iter().find(|w| w.1 == "VERI*FACTU"));
+    for (i, (at, text)) in page.iter().enumerate() {
+        if at[0] < 49_500 || at[2] > 546_000 {
+            wrong.push(format!("outside the margins: {text} {at:?}"));
+        }
+        if let Some((above, below)) = code
+            && !["QR", "tributario:", "VERI*FACTU"].contains(&text.as_str())
+            && crosses(*at, [33_000, above.0[3], 169_000, below.0[1]])
+        {
+            wrong.push(format!("in the white of the code: {text} {at:?}"));
+        }
+        for (other, second) in page.iter().skip(i.saturating_add(1)) {
+            if crosses(*at, *other) {
+                wrong.push(format!("{text} {at:?} and {second} {other:?}"));
+            }
+        }
+    }
+    wrong
+}
+
+/// Review finding 5: a long number ran into the title and large amounts into the column of the tax.
+#[test]
+fn the_longest_number_and_the_largest_amounts_fit_on_the_page() {
+    let t = Temp::new("issue-extreme");
+    let mut request = order("a");
+    request["number"] = format!("{}0001", "W".repeat(56)).into();
+    request["operationDate"] = "2026-12-01".into();
+    request["customer"]["name"] = "M".repeat(120).into();
+    request["lines"] = json!([
+        { "description": "W".repeat(300), "unitPriceCents": 4_000_000_000_i64, "rateBps": 2100 },
+        { "description": "Descuento", "quantity": "999999.999", "unitPriceCents": 3_999,
+          "discountCents": 3_000_000_000_i64, "rateBps": 400 },
+        { "description": "Inversión", "unitPriceCents": 900_000_000, "treatment": "S2" }
+    ]);
+    request["irpfRateBps"] = 1500.into();
+    let (entry, document) = made(&t.0, &request);
+    let file = t.0.join("extreme.pdf");
+    for env in [Env::Test, Env::Production] {
+        fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), env).unwrap()).unwrap();
+        for page in words(&file) {
+            let wrong = misplaced(&page);
+            assert!(wrong.is_empty(), "{env:?}: {wrong:#?}");
+        }
+        // Every amount is there whole, however small it had to be made.
+        let said = text_of(&file);
+        let totals = document.totals();
+        for cents in [4_000_000_000, totals.total_cents, totals.payable_cents] {
+            assert!(said.contains(&pdf::euros(cents)), "{cents}: {said}");
+        }
+    }
+}
+
+/// The watermark lies under the text and does not mix into what a program copies from the page.
+#[test]
+fn the_watermark_is_not_part_of_the_text() {
+    let t = Temp::new("issue-watermark");
+    let (file, _) = paper(&t, &order("a"), Env::Test);
+    let said = text_of(&file);
+    assert_eq!((said.matches("VALIDEZ").count(), said.matches("PRUEBA —").count()), (1, 1), "{said}");
+    assert!(!said.contains("PRUEBA ·"), "{said}");
+}
+
+/// Both weights draw the same characters: what passes the check of one is not lost in the other.
+#[test]
+fn both_weights_have_the_same_characters() {
+    let has = |data: &[u8]| {
+        let font = read_fonts::FontRef::new(data).unwrap();
+        let cmap = read_fonts::TableProvider::cmap(&font).unwrap();
+        (' '..='\u{2300}').filter(|c| cmap.map_codepoint(*c).is_some()).collect::<Vec<_>>()
+    };
+    let regular = has(include_bytes!("../../assets/NotoSans-subset.ttf"));
+    assert_eq!(regular, has(include_bytes!("../../assets/NotoSans-SemiBold-subset.ttf")));
+}
