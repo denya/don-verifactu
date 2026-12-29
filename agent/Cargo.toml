@@ -11,12 +11,12 @@ p12-keystore = "0.4"
 pdf-writer = "0.16.0"
 pem-rfc7468 = { version = "1", features = ["alloc"] }
 qrcodegen = "1.8"
+read-fonts = { version = "0.47.0", default-features = false }
 roxmltree = "0.21"
 rpassword = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-ttf-parser = "0.25.1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 verifactu-core = { path = "../core", version = "0.1.0" }
 x509-parser = "0.18"

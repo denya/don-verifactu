@@ -10,7 +10,7 @@ use std::path::Path;
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Finish as _, Name, Pdf, Rect, Ref, Str, TextStr};
 use qrcodegen::{QrCode, QrCodeEcc};
-use ttf_parser::{Face, GlyphId};
+use read_fonts::{FontRef, TableProvider as _};
 
 use crate::fail::{Class, Fail};
 use crate::input::{Env, InvoiceType, Treatment};
@@ -42,13 +42,18 @@ fn broken(detail: impl Into<String>) -> Fail {
     Fail::new(Class::Store, "pdf_failed", detail)
 }
 
-fn face() -> Result<Face<'static>, Fail> {
-    Face::parse(FONT, 0).map_err(|e| broken(e.to_string()))
+fn face() -> Result<FontRef<'static>, Fail> {
+    FontRef::new(FONT).map_err(|e| broken(e.to_string()))
+}
+
+/// The number of the glyph that draws a character. The embedded font has far fewer than 65 536.
+fn glyph_of(font: &FontRef<'_>, c: char) -> Option<u16> {
+    font.cmap().ok()?.map_codepoint(c).and_then(|g| u16::try_from(g.to_u32()).ok())
 }
 
 /// Whether the font can draw it.
 pub(crate) fn printable(c: char) -> bool {
-    !c.is_control() && face().is_ok_and(|f| f.glyph_index(c).is_some())
+    !c.is_control() && face().is_ok_and(|f| glyph_of(&f, c).is_some())
 }
 
 /// A coordinate as the PDF library takes it. Everything on the page fits in 16 bits.
@@ -83,7 +88,9 @@ fn percent(bps: u32) -> String {
 }
 
 struct Sheet {
-    face: Face<'static>,
+    face: FontRef<'static>,
+    /// Font units in one em, for widths in thousandths.
+    units: u32,
     pages: Vec<Content>,
     /// The glyphs drawn, with the character of each, for the widths and for copying the text out.
     used: BTreeMap<u16, char>,
@@ -94,7 +101,9 @@ struct Sheet {
 
 impl Sheet {
     fn new(test: bool) -> Result<Self, Fail> {
-        let mut sheet = Self { face: face()?, pages: Vec::new(), used: BTreeMap::new(), y: 0, test };
+        let face = face()?;
+        let units = u32::from(face.head().map_err(|e| broken(e.to_string()))?.units_per_em()).max(1);
+        let mut sheet = Self { face, units, pages: Vec::new(), used: BTreeMap::new(), y: 0, test };
         sheet.page();
         Ok(sheet)
     }
@@ -125,24 +134,24 @@ impl Sheet {
         }
     }
 
-    fn glyph(&self, c: char) -> GlyphId {
-        self.face.glyph_index(c).unwrap_or_default()
+    fn glyph(&self, c: char) -> u16 {
+        glyph_of(&self.face, c).unwrap_or_default()
     }
 
     fn encode(&mut self, text: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
         for c in text.chars() {
             let glyph = self.glyph(c);
-            self.used.entry(glyph.0).or_insert(c);
-            bytes.extend_from_slice(&glyph.0.to_be_bytes());
+            self.used.entry(glyph).or_insert(c);
+            bytes.extend_from_slice(&glyph.to_be_bytes());
         }
         bytes
     }
 
-    fn advance(&self, glyph: GlyphId) -> u16 {
-        let units = u32::from(self.face.units_per_em()).max(1);
-        let advance = u32::from(self.face.glyph_hor_advance(glyph).unwrap_or(0));
-        u16::try_from(advance.saturating_mul(1000).checked_div(units).unwrap_or(0)).unwrap_or(0)
+    /// Width of a glyph in thousandths of the size.
+    fn advance(&self, glyph: u16) -> u16 {
+        let advance = self.face.hmtx().ok().and_then(|t| t.advance(u32::from(glyph).into())).unwrap_or(0);
+        u16::try_from(u32::from(advance).saturating_mul(1000).checked_div(self.units).unwrap_or(0)).unwrap_or(0)
     }
 
     fn width(&self, text: &str, size: i32) -> i32 {
@@ -285,21 +294,24 @@ impl Sheet {
         cid.cid_to_gid_map_predefined(Name(b"Identity"));
         let mut widths = cid.widths();
         for glyph in self.used.keys() {
-            widths.consecutive(*glyph, [f32::from(self.advance(GlyphId(*glyph)))]);
+            widths.consecutive(*glyph, [f32::from(self.advance(*glyph))]);
         }
         widths.finish();
         cid.finish();
 
-        let bbox = self.face.global_bounding_box();
-        let corners = Rect::new(f32::from(bbox.x_min), f32::from(bbox.y_min), f32::from(bbox.x_max), f32::from(bbox.y_max));
+        let head = self.face.head().map_err(|e| broken(e.to_string()))?;
+        let hhea = self.face.hhea().map_err(|e| broken(e.to_string()))?;
+        let cap_height = self.face.os2().ok().and_then(|t| t.s_cap_height()).unwrap_or(714);
+        let corners =
+            Rect::new(f32::from(head.x_min()), f32::from(head.y_min()), f32::from(head.x_max()), f32::from(head.y_max()));
         pdf.font_descriptor(descriptor)
             .name(base)
             .flags(FontFlags::NON_SYMBOLIC)
             .bbox(corners)
             .italic_angle(0.0)
-            .ascent(f32::from(self.face.ascender()))
-            .descent(f32::from(self.face.descender()))
-            .cap_height(f32::from(self.face.capital_height().unwrap_or(714)))
+            .ascent(f32::from(hhea.ascender().to_i16()))
+            .descent(f32::from(hhea.descender().to_i16()))
+            .cap_height(f32::from(cap_height))
             .stem_v(80.0)
             .font_file2(file);
         let length = i32::try_from(FONT.len()).map_err(|e| broken(e.to_string()))?;
