@@ -55,6 +55,10 @@ fn parse(xml: &str) -> Result<Document<'_>, Fail> {
 }
 
 /// Reads the answer to the message that carried `sent`. A record that it does not mention has no result.
+///
+/// Per `contracts/aeat/RespuestaSuministro.xsd`, `IDFactura` (issuer NIF, series+number, issue date) and
+/// `Operacion/TipoOperacion` (`Alta` or `Anulacion`) are mandatory on every `RespuestaLinea`; `RefExterna` is optional.
+/// A line counts only when all of those match the record. Contradictory matching lines for one record go to `NeedsReview`.
 pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
     let doc = parse(xml)?;
     let root = doc
@@ -65,13 +69,34 @@ pub(crate) fn read(xml: &str, sent: &[&Entry]) -> Result<Answer, Fail> {
     let results = sent
         .iter()
         .filter_map(|entry| {
-            // No message carries two records of one invoice. The reference is optional in the answer.
             let seq = entry.record.seq.to_string();
-            let same = |l: &&Node<'_, '_>| {
-                child(**l, "IDFactura").and_then(|id| text(id, "NumSerieFactura")) == Some(entry.record.number.as_str())
-                    && text(**l, "RefExterna").is_none_or(|r| r == seq)
+            let date = Date::parse("issueDate", &entry.record.issue_date).ok()?.to_string();
+            let op = match entry.record.operation {
+                Operation::Alta => "Alta",
+                Operation::Cancel => "Anulacion",
             };
-            lines.iter().find(same).map(|line| result(*line, entry))
+            let same = |l: &&Node<'_, '_>| {
+                let id_matches = child(**l, "IDFactura").is_some_and(|id| {
+                    text(id, "IDEmisorFactura") == Some(entry.record.issuer.as_str())
+                        && text(id, "NumSerieFactura") == Some(entry.record.number.as_str())
+                        && text(id, "FechaExpedicionFactura") == Some(date.as_str())
+                });
+                let op_matches = child(**l, "Operacion").and_then(|o| text(o, "TipoOperacion")) == Some(op);
+                let ref_matches = text(**l, "RefExterna").is_none_or(|r| r == seq);
+                id_matches && op_matches && ref_matches
+            };
+            let mut matched = lines.iter().filter(same).map(|line| result(*line, entry));
+            let first = matched.next()?;
+            if matched.any(|other| other.status != first.status || other.code != first.code) {
+                Some(RecordResult {
+                    seq: entry.record.seq,
+                    status: Status::NeedsReview,
+                    code: None,
+                    message: Some("la AEAT devolvió respuestas contradictorias para este registro".to_owned()),
+                })
+            } else {
+                Some(first)
+            }
         })
         .collect();
     Ok(Answer {

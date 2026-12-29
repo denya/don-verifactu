@@ -133,11 +133,14 @@ impl Transport for Pretend {
         }
         let mut lines = String::new();
         for record in doc.descendants().filter(|n| n.tag_name().name() == "RegistroFactura") {
+            let issuer = find(record, &["IDEmisorFactura", "IDEmisorFacturaAnulada"]);
             let number = find(record, &["NumSerieFactura", "NumSerieFacturaAnulada"]);
+            let date = find(record, &["FechaExpedicionFactura", "FechaExpedicionFacturaAnulada"]);
+            let op = if record.descendants().any(|n| n.tag_name().name() == "RegistroAnulacion") { "Anulacion" } else { "Alta" };
             let reference = find(record, &["RefExterna"]);
             write!(
                 lines,
-                "<R:RespuestaLinea><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura></R:IDFactura><R:RefExterna>{reference}</R:RefExterna>{verdict}</R:RespuestaLinea>"
+                "<R:RespuestaLinea><R:IDFactura><f:IDEmisorFactura>{issuer}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:Operacion><f:TipoOperacion>{op}</f:TipoOperacion></R:Operacion><R:RefExterna>{reference}</R:RefExterna>{verdict}</R:RespuestaLinea>"
             )
             .unwrap();
         }
@@ -372,13 +375,43 @@ fn a_record_left_out_of_the_answer_is_sent_again() {
     };
     let line = |reference: &str| {
         format!(
-            "<R:RespuestaLinea><R:IDFactura><R:NumSerieFactura>F-1</R:NumSerieFactura></R:IDFactura>{reference}{OK}</R:RespuestaLinea>"
+            "<R:RespuestaLinea><R:IDFactura><R:IDEmisorFactura>89890001K</R:IDEmisorFactura><R:NumSerieFactura>F-1</R:NumSerieFactura><R:FechaExpedicionFactura>29-12-2026</R:FechaExpedicionFactura></R:IDFactura><R:Operacion><R:TipoOperacion>Alta</R:TipoOperacion></R:Operacion>{reference}{OK}</R:RespuestaLinea>"
         )
     };
     assert_eq!(answer("").results, []);
     assert_eq!(answer("").wait_seconds, 86_400);
     assert_eq!(answer(&line("")).results[0].status, Status::Accepted, "the reference is optional");
     assert_eq!(answer(&line("<R:RefExterna>7</R:RefExterna>")).results, []);
+}
+
+#[test]
+fn an_answer_matches_only_same_issuer_number_date_and_operation() {
+    let t = Temp::new("answer-match");
+    issue(&t.0, "F-1");
+    let entries = Journal::open(&t.0).unwrap().entries;
+    let answer = |lines: &str| {
+        let xml = format!(
+            "<R:RespuestaRegFactuSistemaFacturacion xmlns:R=\"r\" xmlns:f=\"f\"><R:TiempoEsperaEnvio>60</R:TiempoEsperaEnvio>{lines}</R:RespuestaRegFactuSistemaFacturacion>"
+        );
+        read(&xml, &[&entries[0]]).unwrap()
+    };
+    let line = |nif: &str, number: &str, date: &str, op: &str, verdict: &str| {
+        format!(
+            "<R:RespuestaLinea><R:IDFactura><f:IDEmisorFactura>{nif}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:Operacion><f:TipoOperacion>{op}</f:TipoOperacion></R:Operacion>{verdict}</R:RespuestaLinea>"
+        )
+    };
+    // Exact match is accepted.
+    let exact = line("89890001K", "F-1", "29-12-2026", "Alta", OK);
+    assert_eq!(answer(&exact).results[0].status, Status::Accepted);
+    // Wrong issuer NIF, wrong date, wrong operation (Anulacion vs Alta), or missing Operacion must NOT match.
+    assert_eq!(answer(&line("12345678Z", "F-1", "29-12-2026", "Alta", OK)).results, []);
+    assert_eq!(answer(&line("89890001K", "F-1", "28-12-2026", "Alta", OK)).results, []);
+    assert_eq!(answer(&line("89890001K", "F-1", "29-12-2026", "Anulacion", OK)).results, []);
+    let missing_op = "<R:RespuestaLinea><R:IDFactura><f:IDEmisorFactura>89890001K</f:IDEmisorFactura><f:NumSerieFactura>F-1</f:NumSerieFactura><f:FechaExpedicionFactura>29-12-2026</f:FechaExpedicionFactura></R:IDFactura><R:EstadoRegistro>Correcto</R:EstadoRegistro></R:RespuestaLinea>";
+    assert_eq!(answer(missing_op).results, []);
+    // Contradictory lines for the same record go to NeedsReview.
+    let both = format!("{exact}{}", line("89890001K", "F-1", "29-12-2026", "Alta", REJECTED));
+    assert_eq!(answer(&both).results[0].status, Status::NeedsReview);
 }
 
 /// Says that it has read the message and nothing about its records.
