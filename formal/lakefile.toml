@@ -1,0 +1,17 @@
+name = "verifactu-formal"
+version = "0.1.0"
+defaultTargets = ["Verifactu", "verifactu-oracle"]
+
+# Lean 4 core only: no Mathlib, no batteries.
+
+[[lean_lib]]
+name = "Verifactu"
+roots = ["Verifactu"]
+
+[[lean_lib]]
+name = "Oracle"
+roots = ["Oracle.Sha256"]
+
+[[lean_exe]]
+name = "verifactu-oracle"
+root = "Oracle.Main"
