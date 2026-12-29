@@ -63,11 +63,20 @@ def blockers (test : Journal) (live : Option String) (kept : Option (String × S
   (if declared.isNone then ["declaration"] else []) ++ (if tested test version then [] else ["test"]) ++
     (if accepted live kept declared version then [] else ["go-live"])
 
-def isOpen (s : State) (version : String) : Prop := blockers s.test.journal s.live s.kept (s.declared version) version = []
+inductive Shut where
+  | notLive | left
+deriving DecidableEq, Repr
+
+/-- `Config::admits` and `still_here`: what keeps a new record out of the real service, if anything does. -/
+def gate (test real : Journal) (live : Option String) (kept : Option (String × String)) (declared : Option String)
+    (version : String) (year : Int) : Option Shut :=
+  if blockers test live kept declared version ≠ [] then some .notLive
+  else if gone real year then some .left else none
 
 /-- What each step of the real environment needs; `version` is that of the program that takes it. -/
 def Allowed (s : State) (version : String) : Label → Prop
-  | .sealed r => r.version = version ∧ isOpen s version ∧ gone s.real.journal s.year = false
+  | .sealed r => r.version = version ∧
+      gate s.test.journal s.real.journal s.live s.kept (s.declared version) version s.year = none
   | .chose year => year = s.year
   -- The question may have waited into a later year.
   | .noticed year => year ≤ s.year
@@ -90,6 +99,11 @@ inductive Step (H : String → String) : State → State → Prop where
   | yes (s : State) (y : Yes) (t : Queue.State) :
       y ∈ s.asked → s.declared y.version = some y.digest → Queue.Step H s.real (.resumed y.year) t →
       Step H s { s with real := t, live := some y.version, kept := some (y.version, y.digest), said := y :: s.said }
+  /-- The program dies between keeping the yes and forgetting the notices, or in the middle of keeping it. -/
+  | yesCut (s : State) (y : Yes) (saved : Bool) :
+      y ∈ s.asked → s.declared y.version = some y.digest →
+      Step H s { s with live := if saved then some y.version else s.live, kept := some (y.version, y.digest),
+                        said := y :: s.said }
   | year (s : State) (year : Int) : s.year ≤ year → Step H s { s with year }
 
 inductive Reachable (H : String → String) : State → Prop where
@@ -124,6 +138,7 @@ private theorem kept_was_said {H : String → String} {s : State} (h : Reachable
       exact ih (Option.filter_eq_some_iff.mp hk).1
     | yes y t _ _ st =>
       cases hk; exact ⟨y, by simp, rfl, rfl⟩
+    | yesCut y _ _ _ => cases hk; exact ⟨y, by simp, rfl, rfl⟩
     | _ => exact ih hk
 
 /-- What was so when a real record went in. -/
@@ -139,30 +154,42 @@ structure Opened (s : State) (r : Record) : Prop where
   /-- No notice of a year that was over had left. -/
   staying : gone s.real.journal s.year = false
 
-private theorem isOpen_iff {s : State} {v : String} : isOpen s v ↔
-    (∃ d, s.declared v = some d) ∧ tested s.test.journal v = true ∧
-      accepted s.live s.kept (s.declared v) v = true := by
-  unfold isOpen blockers
+/-- `blockers` says nothing exactly when all three are there. -/
+theorem blockers_none_iff {test : Journal} {live : Option String} {kept : Option (String × String)}
+    {declared : Option String} {v : String} : blockers test live kept declared v = [] ↔
+      (∃ d, declared = some d) ∧ tested test v = true ∧ accepted live kept declared v = true := by
+  unfold blockers
   simp only [List.append_eq_nil_iff]
   constructor
   · rintro ⟨⟨h1, h2⟩, h3⟩
     refine ⟨?_, ?_, ?_⟩
-    · cases h : s.declared v
+    · cases h : declared
       · rw [h] at h1; cases h1
       · exact ⟨_, rfl⟩
-    · by_cases h : tested s.test.journal v = true
+    · by_cases h : tested test v = true
       · exact h
       · simp [h] at h2
-    · by_cases h : accepted s.live s.kept (s.declared v) v = true
+    · by_cases h : accepted live kept declared v = true
       · exact h
       · simp [h] at h3
   · rintro ⟨⟨d, h1⟩, h2, h3⟩
-    simp [h1, h2, h1 ▸ h3]
+    subst h1; simp [h2, h3]
+
+private theorem gate_none {test real : Journal} {live : Option String} {kept : Option (String × String)}
+    {declared : Option String} {v : String} {year : Int} (h : gate test real live kept declared v year = none) :
+    blockers test live kept declared v = [] ∧ gone real year = false := by
+  unfold gate at h
+  split at h
+  · cases h
+  · rename_i h1
+    split at h
+    · cases h
+    · rename_i h2; exact ⟨by simpa using h1, by simpa using h2⟩
 
 private theorem opened {H : String → String} {s : State} (h : Reachable H s) {t : Queue.State} {r : Record}
     (st : Queue.Step H s.real (.sealed r) t) (ha : Allowed s r.version (.sealed r)) : Opened s r := by
-  obtain ⟨_, hopen, hgone⟩ := ha
-  obtain ⟨_, h2, h3⟩ := isOpen_iff.mp hopen
+  obtain ⟨hopen, hgone⟩ := gate_none ha.2
+  obtain ⟨_, h2, h3⟩ := blockers_none_iff.mp hopen
   refine ⟨?_, ?_, ?_, hgone⟩
   · intro hr
     have hin := each_environment h
@@ -220,6 +247,7 @@ theorem every_real_record_was_let_in {H : String → String} {s : State} (h : Re
     | forget => exact same hr
     | ask => exact same hr
     | year => exact same hr
+    | yesCut => exact same hr
     | yes y q _ _ sq => exact same (old sq (by simp) hr)
     | real v l q sq ha =>
       by_cases hl : ∃ x, l = .sealed x
@@ -315,6 +343,7 @@ private theorem told_or_yes {H : String → String} {s t : State} (l : Later H s
       by_cases hx : y < x.year
       · exact Or.inr ⟨x, by simp, hx⟩
       · exact h2.imp (fun h => told_step sq h (by intro _ e; cases e; omega)) fun ⟨z, hz, h⟩ => ⟨z, by simp [hz], h⟩
+    | yesCut x _ _ _ => exact ⟨x :: new, by simp [h1], h2.imp id fun ⟨z, hz, h⟩ => ⟨z, by simp [hz], h⟩⟩
     | _ => exact ⟨new, h1, h2⟩
 
 /-- **After the last day (arts. 17.1 and 17.3).** The person has given notice for a year, and in that year a message is
@@ -338,7 +367,7 @@ theorem nothing_real_after_leaving {H : String → String} {s s' t : State} {yea
   refine ⟨new, by rw [h1, hs'], ?_⟩
   rcases h2 with h2 | h2
   · have := gone_of_told h2 over
-    rw [allowed.2.2] at this; cases this
+    rw [(gate_none allowed.2).2] at this; cases this
   · exact h2
 
 end Verifactu.Installation

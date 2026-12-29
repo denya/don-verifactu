@@ -3,91 +3,61 @@ import Verifactu
 import Oracle.Sha256
 
 /-!
-# Executable Lean 4 Oracle for VERI*FACTU Differential Testing
+# The model, running
 
-Reads one JSON request per line on stdin and writes one JSON response per line on stdout.
-Supported `"op"` values:
-- `"alta_hash"`: computes `altaCanonical` and its uppercase SHA-256 digest.
-- `"cancel_hash"`: computes `cancelCanonical` and its uppercase SHA-256 digest.
-- `"verify_chain"`: runs `Verifactu.Chain.verifyChain Oracle.Sha256.sha256HexUpper` on a list of records.
-- `"queue_replay"`: replays a list of `Verifactu.Queue.Event`s from `Journal.empty`, returning final
-  entry statuses, `stated` flags, `batch`, `setAside`, `refused`, and `selectedBatch` seqs.
-- `"go_live"`: evaluates `admits` (test & production) and `attemptGoLive`.
+`agent/src/oracle_diff.rs` makes the program and this one take the same steps and compares what they decide and what their
+journals then hold. One JSON request for each line of the input, one JSON answer for each line of the output. The functions
+that decide are those of `Verifactu.*`, about which the theorems speak; here they only get a real SHA-256 and a memory.
 -/
 
 open Lean
-open Verifactu.Hash
-open Verifactu.Chain
-open Verifactu.Queue
-open Verifactu.Store
-open Verifactu.GoLive
-open Oracle.Sha256
+open Verifactu Verifactu.Journal Verifactu.Installation
 
-private def getStr (j : Json) (k : String) : Except String String :=
-  j.getObjValAs? String k
+namespace Oracle
 
-private def getOptStr (j : Json) (k : String) : Except String (Option String) :=
+def H : String → String := Sha256.sha256HexUpper
+
+structure Memory where
+  test : Journal := .empty
+  real : Journal := .empty
+  live : Option String := none
+  kept : Option (String × String) := none
+
+def Memory.journal (m : Memory) (env : String) : Journal := if env = "production" then m.real else m.test
+
+def Memory.put (m : Memory) (env : String) (j : Journal) : Memory :=
+  if env = "production" then { m with real := j } else { m with test := j }
+
+abbrev Read := Except String
+
+def str (j : Json) (k : String) : Read String := j.getObjValAs? String k
+def int (j : Json) (k : String) : Read Int := j.getObjValAs? Int k
+def nat (j : Json) (k : String) : Read Nat := j.getObjValAs? Nat k
+def bool (j : Json) (k : String) : Read Bool := j.getObjValAs? Bool k
+
+def opt {α : Type} [FromJson α] (j : Json) (k : String) : Read (Option α) :=
   match j.getObjVal? k with
-  | .error _ => .ok none
-  | .ok Json.null => .ok none
-  | .ok v => v.getStr?.map some
+  | .error _ | .ok .null => .ok none
+  | .ok v => some <$> fromJson? v
 
-private def getInt (j : Json) (k : String) : Except String Int :=
-  j.getObjValAs? Int k
+def list {α : Type} (j : Json) (k : String) (f : Json → Read α) : Read (List α) := do
+  (← (← j.getObjVal? k).getArr?).toList.mapM f
 
-private def getNat (j : Json) (k : String) : Except String Nat :=
-  j.getObjValAs? Nat k
+def ofOpt {α : Type} [ToJson α] : Option α → Json
+  | none => .null
+  | some a => toJson a
 
-private def getBool (j : Json) (k : String) : Except String Bool :=
-  j.getObjValAs? Bool k
-
-private def parseAltaFields (j : Json) : Except String AltaFields := do
-  return {
-    issuer      := ← getStr j "issuer"
-    number      := ← getStr j "number"
-    date        := ← getStr j "date"
-    kind        := ← getStr j "kind"
-    tax         := ← getStr j "tax"
-    total       := ← getStr j "total"
-    previous    := ← getStr j "previous"
-    generatedAt := ← getStr j "at"
-  }
-
-private def parseCancelFields (j : Json) : Except String CancelFields := do
-  return {
-    issuer      := ← getStr j "issuer"
-    number      := ← getStr j "number"
-    date        := ← getStr j "date"
-    previous    := ← getStr j "previous"
-    generatedAt := ← getStr j "at"
-  }
-
-private def parseChainRecord (j : Json) : Except String ChainRecord := do
-  let op ← getStr j "recordKind"
-  let body ← match op with
-    | "alta" => RecordBody.alta <$> parseAltaFields j
-    | "cancel" => RecordBody.cancel <$> parseCancelFields j
-    | other => .error s!"unknown recordKind: {other}"
-  let storedHash ← getStr j "storedHash"
-  return { body, storedHash }
-
-private def parseOperation (s : String) : Except String Operation :=
+def op (s : String) : Read Op :=
   match s with
   | "alta" => .ok .alta
   | "cancel" => .ok .cancel
-  | other => .error s!"unknown operation: {other}"
+  | other => .error s!"op {other}"
 
-private def parseStatus (s : String) : Except String Status :=
-  match s with
-  | "queued" => .ok .queued
-  | "unknown" => .ok .unknown
-  | "accepted" => .ok .accepted
-  | "accepted_with_errors" => .ok .acceptedWithErrors
-  | "rejected" => .ok .rejected
-  | "needs_review" => .ok .needsReview
-  | other => .error s!"unknown status: {other}"
+def opName : Op → String
+  | .alta => "alta"
+  | .cancel => "cancel"
 
-private def statusToStr : Status → String
+def statusName : Status → String
   | .queued => "queued"
   | .unknown => "unknown"
   | .accepted => "accepted"
@@ -95,169 +65,204 @@ private def statusToStr : Status → String
   | .rejected => "rejected"
   | .needsReview => "needs_review"
 
-private def parseRecordResult (j : Json) : Except String RecordResult := do
-  let seq ← getNat j "seq"
-  let statusStr ← getStr j "status"
-  let status ← parseStatus statusStr
-  let code ← getOptStr j "code"
-  let message ← getOptStr j "message"
-  return { seq, status, code, message }
+def refusalName : Refusal → String
+  | .requestChanged => "request_changed"
+  | .numberUsed => "number_used"
+  | .unknownInvoice => "unknown_invoice"
+  | .notSettled => "not_settled"
+  | .cancelled => "cancelled"
+  | .clock => "clock"
+  | .series => "series"
 
-private def parseSealedRecord (j : Json) : Except String SealedRecord := do
-  let seq ← getNat j "seq"
-  let requestId ← getStr j "requestId"
-  let requestSha256 ← getStr j "requestSha256"
-  let opStr ← getStr j "operation"
-  let operation ← parseOperation opStr
-  let issuer ← getStr j "issuer"
-  let number ← getStr j "number"
-  let issueDate ← getStr j "issueDate"
-  let sealedAt ← getInt j "sealedAt"
-  let hash ← getStr j "hash"
-  let xml ← getStr j "xml"
-  return { seq, requestId, requestSha256, operation, issuer, number, issueDate, sealedAt, hash, xml }
+/-- The flags of the record: `Subsanacion`, `RechazoPrevio`, `SinRegistroPrevio`. -/
+def flags : Mark → List String
+  | .first => []
+  | .correctsHeld => ["Subsanacion=S", "RechazoPrevio=N"]
+  | .correctsNotHeld => ["Subsanacion=S", "RechazoPrevio=X"]
+  | .correctsAgain => ["Subsanacion=S", "RechazoPrevio=S"]
+  | .cancels held again =>
+      (if held then [] else ["SinRegistroPrevio=S"]) ++ (if again then ["RechazoPrevio=S"] else [])
 
-private def parseEvent (j : Json) : Except String Event := do
-  let ty ← getStr j "type"
-  match ty with
-  | "sealed" =>
-    let recJson ← j.getObjVal? "record"
-    return .sealed (← parseSealedRecord recJson)
-  | "sending" =>
-    let ts ← getInt j "at"
-    let recsJson ← j.getObjValAs? (Array Nat) "records"
-    let incident ← getBool j "incident"
-    return .sending ts recsJson.toList incident
-  | "failed" =>
-    let ts ← getInt j "at"
-    let code ← getStr j "code"
-    let detail ← getStr j "detail"
-    return .failed ts code detail
-  | "setAside" =>
-    let ts ← getInt j "at"
-    let sha ← getStr j "answerSha256"
-    let resJson ← j.getObjVal? "result"
-    return .setAside ts sha (← parseRecordResult resJson)
-  | "stated" =>
-    let ts ← getInt j "at"
-    let resJson ← j.getObjVal? "result"
-    return .stated ts (← parseRecordResult resJson)
-  | "looked" =>
-    let ts ← getInt j "at"
-    let sha ← getStr j "answerSha256"
-    let resJson ← j.getObjVal? "result"
-    return .looked ts sha (← parseRecordResult resJson)
-  | "answered" =>
-    let ts ← getInt j "at"
-    let waitSeconds ← getInt j "waitSeconds"
-    let csv ← getOptStr j "csv"
-    let sha ← getStr j "answerSha256"
-    let resArr ← j.getObjValAs? (Array Json) "results"
-    let results ← resArr.toList.mapM parseRecordResult
-    return .answered ts waitSeconds csv sha results
-  | other => .error s!"unknown event type: {other}"
+def kind (j : Json) : Read Chain.Kind := do
+  match ← op (← str j "op") with
+  | .alta => return .alta (← str j "kind") (← str j "tax") (← str j "total")
+  | .cancel => return .cancel
 
-private def handleRequest (j : Json) : Except String Json := do
-  let op ← getStr j "op"
-  match op with
-  | "alta_hash" =>
-    let f ← parseAltaFields j
-    let canon := altaCanonical f
-    let hash := sha256HexUpper canon
-    return Json.mkObj [("canonical", Json.str canon), ("hash", Json.str hash)]
-  | "cancel_hash" =>
-    let f ← parseCancelFields j
-    let canon := cancelCanonical f
-    let hash := sha256HexUpper canon
-    return Json.mkObj [("canonical", Json.str canon), ("hash", Json.str hash)]
-  | "verify_chain" =>
-    let arr ← j.getObjValAs? (Array Json) "records"
-    let recs ← arr.toList.mapM parseChainRecord
-    let valid := verifyChain sha256HexUpper recs
-    return Json.mkObj [("valid", Json.bool valid)]
-  | "queue_replay" =>
-    let arr ← j.getObjValAs? (Array Json) "events"
-    let evs ← arr.toList.mapM parseEvent
-    let rec go (st : Journal) : List Event → Option Journal
-      | [] => some st
-      | e :: es =>
-        match applyEvent st e with
-        | none => none
-        | some st' => go st' es
-    match go Journal.empty evs with
-    | none => return Json.mkObj [("ok", Json.bool false)]
-    | some final =>
-      let entriesJson := final.entries.map fun e =>
-        Json.mkObj [
-          ("seq", Json.num e.record.seq),
-          ("status", Json.str (statusToStr e.status)),
-          ("stated", Json.bool e.stated),
-          ("hash", Json.str e.record.hash)
-        ]
-      let selected := (selectBatch final).map fun e => Json.num e.record.seq
-      let refusedJson := match final.refused with
-        | none => Json.null
-        | some n => Json.num n
-      return Json.mkObj [
-        ("ok", Json.bool true),
-        ("entries", Json.arr entriesJson.toArray),
-        ("batch", Json.num final.batch),
-        ("setAside", Json.num final.setAside),
-        ("refused", refusedJson),
-        ("selectedBatch", Json.arr selected.toArray)
-      ]
-  | "go_live" =>
-    let currentVersion ← getStr j "currentVersion"
-    let declJson ← j.getObjVal? "declaration"
-    let decl : Declaration := {
-      nif           := ← getOptStr declJson "nif"
-      address       := ← getOptStr declJson "address"
-      signedOn      := ← getOptStr declJson "signedOn"
-      place         := ← getOptStr declJson "place"
-      signedVersion := ← getOptStr declJson "signedVersion"
-    }
-    let testEventsArr ← j.getObjValAs? (Array Json) "testEvents"
-    let testEvents ← testEventsArr.toList.mapM parseEvent
-    let rec replay (st : Journal) : List Event → Option Journal
-      | [] => some st
-      | e :: es => (applyEvent st e).bind (replay · es)
-    let testJournal ← match replay Journal.empty testEvents with
-      | some tj => .ok tj
-      | none => .error "invalid testEvents"
-    let live ← getOptStr j "live"
-    let accepted ← getBool j "accepted"
-    let st : InstallState := { currentVersion, declaration := decl, testJournal, live }
-    let admitsTest := admits st .test
-    let admitsProd := admits st .production
-    let goLiveRes := attemptGoLive st accepted
-    let (goLiveOk, liveAfter) := match goLiveRes with
-      | none => (false, st.live)
-      | some st' => (true, st'.live)
-    let liveAfterJson := match liveAfter with
-      | none => Json.null
-      | some v => Json.str v
-    return Json.mkObj [
-      ("admitsTest", Json.bool admitsTest),
-      ("admitsProduction", Json.bool admitsProd),
-      ("goLiveOk", Json.bool goLiveOk),
-      ("liveAfter", liveAfterJson)
-    ]
-  | other => .error s!"unknown op: {other}"
+/-- The state of a journal, as far as the program shows it. -/
+def shown (j : Journal) : Json :=
+  let entry (e : Entry) : Json := .mkObj [
+    ("seq", toJson e.record.seq), ("requestId", e.record.requestId), ("op", opName e.record.op),
+    ("flags", toJson (flags e.record.mark)), ("sealedAt", toJson e.record.sealedAt), ("series", ofOpt e.record.series),
+    ("issuer", e.record.body.issuer), ("number", e.record.body.number), ("date", e.record.body.date),
+    ("time", e.record.body.time), ("version", e.record.version),
+    ("link", match e.record.body.link with
+      | none => .null
+      | some n => toJson [n.issuer, n.number, n.date, n.digest]),
+    ("digest", e.record.body.digest), ("status", statusName e.status), ("prior", statusName e.prior),
+    ("csv", ofOpt e.csv), ("code", ofOpt e.code), ("stated", toJson e.stated)]
+  .mkObj [
+    ("entries", toJson (j.entries.map entry)), ("lastSent", ofOpt j.lastSent), ("wait", toJson j.wait),
+    ("batch", toJson j.batch), ("aside", toJson j.asideCount), ("refused", ofOpt j.refused),
+    ("notices", toJson (j.notices.map fun n => Json.mkObj [
+      ("year", toJson n.year), ("carried", toJson n.carried), ("confirmed", toJson n.confirmed)])),
+    ("problems", toJson (Chain.problems H (j.entries.map (·.record.body))))]
 
-def main : IO Unit := do
-  let stdin ← IO.getStdin
-  let stdout ← IO.getStdout
-  repeat do
-    let line ← stdin.getLine
-    if line.isEmpty then break
-    let trimmed := line.trimAscii.toString
-    if trimmed.isEmpty then continue
-    let response : Json :=
-      match Json.parse trimmed with
-      | .error e => Json.mkObj [("error", Json.str s!"json parse error: {e}")]
-      | .ok req =>
-        match handleRequest req with
-        | .error e => Json.mkObj [("error", Json.str e)]
-        | .ok res => res
-    stdout.putStrLn response.compress
-    stdout.flush
+/-- The gate as the program sees it: under the lock of the real journal a yes for something else is forgotten first. -/
+def enter (m : Memory) (env : String) (declared : Option String) (version : String) : Memory :=
+  if env = "production" then { m with kept := forget m.kept declared version } else m
+
+def sealRecord (m : Memory) (j : Json) : Read (Memory × Json) := do
+  let env ← str j "env"
+  let (version, declared, year) := (← str j "version", ← opt (α := String) j "declared", ← int j "year")
+  let m := enter m env declared version
+  let journal := m.journal env
+  let now ← int j "now"
+  -- How a time is written is not in the model: the caller says it for each time that the record may take.
+  let clock ← list j "clock" fun p => return (← int p "at", ← str p "text")
+  let time := ((stamp journal now).bind fun t => (clock.find? (·.1 == t)).map (·.2)).getD "?"
+  let q : Request := {
+    requestId := ← str j "requestId", request := ← str j "request", op := ← op (← str j "op"),
+    corrects := ← bool j "corrects", version, series := ← opt j "series",
+    content := { issuer := ← str j "issuer", number := ← str j "number", date := ← str j "date", kind := ← kind j, time,
+                 rest := "" } }
+  let says (s : String) := Json.mkObj [("says", s)]
+  let shut := if env = "production" then gate m.test m.real m.live m.kept declared version year else none
+  match judge H journal q now, shut with
+  | .done r, _ => return (m, .mkObj [("says", "done"), ("seq", toJson r.seq)])
+  | .refuse .requestChanged, _ => return (m, says "request_changed")
+  | _, some .notLive => return (m, says "not_live")
+  | _, some .left => return (m, says "left")
+  | .refuse why, none => return (m, says (refusalName why))
+  | .new r, none => return (m.put env (apply journal (.sealed r)), .mkObj [("says", "new"), ("seq", toJson r.seq)])
+
+/-- The first half of a turn. -/
+def choose (m : Memory) (j : Json) : Read (Memory × Json) := do
+  let env ← str j "env"
+  let (journal, now, year) := (m.journal env, ← int j "now", ← int j "year")
+  match next journal now with
+  | .idle => return (m, .mkObj [("says", "idle")])
+  | .wait s => return (m, .mkObj [("says", "wait"), ("seconds", toJson s)])
+  | .send recs incident =>
+      let leaving := carried journal year
+      return (m.put env (apply journal (.sending now recs incident leaving)),
+        .mkObj [("says", "send"), ("records", toJson recs), ("incident", toJson incident), ("leaving", ofOpt leaving)])
+
+def line (j : Json) : Read Line := do
+  let verdict : Verdict := match ← str j "verdict" with
+    | "Correcto" => .correct
+    | "AceptadoConErrores" => .correctWithErrors
+    | "Incorrecto" => .incorrect
+    | _ => .other
+  let operation := match ← str j "operation" with
+    | "Alta" => some Op.alta
+    | "Anulacion" => some Op.cancel
+    | _ => none
+  return { issuer := ← str j "issuer", number := ← str j "number", date := ← str j "date", op := operation,
+           ref := ← opt j "ref", verdict, code := ← opt j "code" }
+
+def answer (j : Json) : Read Answer := do
+  match ← str j "answer" with
+  | "lines" => return .lines (← opt j "wait") (← opt j "csv") (← list j "lines" line)
+  | "unreadable" => return .fault (.unreadable (← str j "code"))
+  | "message" => return .fault .refusedMessage
+  | "certificate" => return .fault .refusedCertificate
+  | "none" => return .fault .noAnswer
+  | other => .error s!"answer {other}"
+
+def found (j : Json) : Read Found := do
+  let state : Held := match ← str j "state" with
+    | "Correcto" => .correct
+    | "AceptadoConErrores" => .withErrors
+    | "Anulado" => .cancelled
+    | _ => .other
+  return { issuer := ← str j "issuer", number := ← str j "number", date := ← str j "date", digest := ← opt j "digest",
+           state, code := ← opt j "code" }
+
+def entryOf (j : Journal) (requestId : String) : Read Entry :=
+  match j.entries.find? (·.record.requestId == requestId) with
+  | some e => .ok e
+  | none => .error s!"no request {requestId}"
+
+def number (m : Memory) (j : Json) : Read Json := do
+  let ks := ledger (m.journal (← str j "env"))
+  match Series.number ks (← str j "usual") (← opt j "series") (← opt j "number") with
+  | .ok (n, s) => return .mkObj [("says", "ok"), ("number", n), ("series", s)]
+  | .error .number => return .mkObj [("says", "number")]
+  | .error .numberUsed => return .mkObj [("says", "number_used")]
+  | .error .notNext => return .mkObj [("says", "not_next")]
+
+def chainRecord (j : Json) : Read Chain.Rec := do
+  let link : Option Chain.Named ← match j.getObjVal? "link" with
+    | .error _ | .ok .null => pure none
+    | .ok l => some <$> (return { issuer := ← str l "issuer", number := ← str l "number", date := ← str l "date",
+                                  digest := ← str l "digest" })
+  return { issuer := ← str j "issuer", number := ← str j "number", date := ← str j "date", kind := ← kind j,
+           time := ← str j "time", link, digest := ← str j "digest", rest := "" }
+
+def step (m : Memory) (j : Json) : Read (Memory × Json) := do
+  let ok (m : Memory) : Read (Memory × Json) := return (m, .mkObj [("says", "ok")])
+  match ← str j "do" with
+  | "reset" => ok {}
+  | "seal" => sealRecord m j
+  | "turn" => choose m j
+  | "answered" => do
+      let env ← str j "env"
+      let recs ← list j "records" fun n => n.getNat?
+      let a ← answer j
+      ok (m.put env (apply (m.journal env) (conclude (m.journal env) recs a)))
+  | "look" => do
+      let env ← str j "env"
+      let e ← entryOf (m.journal env) (← str j "requestId")
+      let months ← list j "months" fun month => do (← month.getArr?).toList.mapM found
+      match look e months true with
+      | some r => return (m.put env (apply (m.journal env) (.looked r)), .mkObj [("says", "known")])
+      | none => return (m, .mkObj [("says", "unclear")])
+  | "person" => do
+      let env ← str j "env"
+      let e ← entryOf (m.journal env) (← str j "requestId")
+      if e.status != .needsReview then return (m, .mkObj [("says", "not_in_review")])
+      let status := if ← bool j "held" then Status.accepted else .rejected
+      ok (m.put env (apply (m.journal env) (.stated { seq := e.record.seq, status, code := e.code })))
+  | "leave" => do
+      let year ← int j "year"
+      if gone m.real year then return (m, .mkObj [("says", "left")])
+      if m.real.entries.isEmpty then return (m, .mkObj [("says", "nothing_to_leave")])
+      ok { m with real := apply m.real (.leaving year) }
+  | "blockers" => do
+      let version ← str j "version"
+      return (m, .mkObj [("says", toJson (blockers m.test m.live m.kept (← opt j "declared") version))])
+  | "forget" => do ok { m with kept := forget m.kept (← opt j "declared") (← str j "version") }
+  | "keep" => do
+      -- Files that another version left there.
+      let kept ← match ← opt (α := String) j "keptVersion" with
+        | none => pure none
+        | some v => pure (some (v, ← str j "keptDigest"))
+      ok { m with live := ← opt j "live", kept }
+  | "yes" => do
+      let (version, declared) := (← str j "version", ← opt (α := String) j "declared")
+      match (blockers m.test m.live m.kept declared version).filter (· != "go-live"), declared with
+      | [], some digest =>
+          ok { m with live := some version, kept := some (version, digest), real := apply m.real (.resumed (← int j "year")) }
+      | _, _ => return (m, .mkObj [("says", "not_ready")])
+  | "number" => return (m, ← number m j)
+  | "state" => return (m, .mkObj [("test", shown m.test), ("production", shown m.real), ("live", ofOpt m.live),
+      ("kept", match m.kept with | none => .null | some (v, d) => toJson [v, d])])
+  | "chain" => return (m, .mkObj [("problems", toJson (Chain.problems H (← list j "records" chainRecord)))])
+  | "text" => do
+      let r ← chainRecord j
+      return (m, .mkObj [("text", Chain.text r), ("digest", H (Chain.text r))])
+  | other => .error s!"do {other}"
+
+end Oracle
+
+partial def serve (input output : IO.FS.Stream) (m : Oracle.Memory) : IO Unit := do
+  let request ← input.getLine
+  if request.isEmpty then return
+  let (m, out) := match Json.parse request >>= Oracle.step m with
+    | .ok r => r
+    | .error e => (m, .mkObj [("error", e)])
+  output.putStrLn out.compress
+  output.flush
+  serve input output m
+
+def main : IO Unit := do serve (← IO.getStdin) (← IO.getStdout) {}

@@ -27,6 +27,7 @@ use crate::{cert, seal};
 
 mod declare;
 mod issue;
+mod model;
 
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
 
