@@ -20,3 +20,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
       - run: cargo kani -p verifactu-core
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install 1.89 --profile minimal && rustup default 1.89
+      - run: ./formal/scripts/check-axioms.sh
+      - run: ./formal/scripts/diff-test.sh

@@ -47,6 +47,7 @@ After an update, rehearse and `go-live --accept` again: each version needs its o
 | Hash | The AEAT's three official examples |
 | XML | Each kind of record and the whole message against the AEAT's schemas (`contracts/aeat`) |
 | Amounts, dates, tax ids | [Kani](https://github.com/model-checking/kani) proofs of sums, of the 21 % tax, of dates from 1970 to 9999 and of tax id parsing (`core/src/proofs.rs`); tests for the rest |
+| Canonical text, chain, queue, go-live gate | [Lean 4](formal/README.md) proofs of the model (no `sorry`, no extra axioms) plus a differential test against the real Rust code (`./formal/scripts/check-axioms.sh`, `./formal/scripts/diff-test.sh`) |
 | Lost answers, duplicates, unreadable records | A pretend AEAT. The real one has not been tried yet |
 | Power cuts, altered files, several writers | Tests that cut the journal at many bytes, alter it and write from eight threads |
 | Certificate and TLS | A test server that demands the client certificate |
@@ -55,9 +56,16 @@ After an update, rehearse and `go-live --accept` again: each version needs its o
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test
 cargo kani -p verifactu-core
+./formal/scripts/check-axioms.sh && ./formal/scripts/diff-test.sh
 ```
 
 `xmllint` and `openssl` are needed for the tests.
+
+### What the Lean 4 model covers (and does not)
+
+- **Proved about the model:** canonical hash-text unambiguity and Alta/Cancel domain separation; chain tamper detection (modify, remove, insert, reorder) under an explicit collision-resistance hypothesis; test/production isolation and seal idempotency/conflict rules; queue invariants over every event sequence (no lost records, immutable sealed bytes, no acceptance without an AEAT answer or a person's word, generation-order sending apart from the documented set-aside rotation); production admission requires a complete declaration, an AEAT-accepted test, and explicit go-live acceptance for the running version.
+- **Checked between model and program:** an executable Lean oracle (`verifactu-oracle`) cross-checks the real Rust code on the AEAT's official vectors, generated hashes, valid and tampered chains, multi-step queue traces, and negative controls.
+- **Not provable:** that our reading of the law is right, that the AEAT's servers will accept a message, SHA-256 collision resistance, TLS, the operating system, or the compilers. See [formal/README.md](formal/README.md) for the full list.
 
 - [CONFORMITY.md](CONFORMITY.md): each legal requirement and where it is met (in Spanish; it is part of the declaration).
 - [SECURITY.md](SECURITY.md): what is protected, and what is not.
