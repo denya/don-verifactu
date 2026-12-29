@@ -409,6 +409,48 @@ fn within_art_4(total: i64, activity: Option<&str>) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Art. 4.4 RD 1619/2012 keeps some operations out of a simplified invoice; a record with N2 does not say which it is.
+const NOT_PLACED_HERE: &str = "simplificada con operaciones no sujetas por localización (N2): no cabe si la operación tributa \
+                               en otro Estado miembro con inversión del sujeto pasivo o se entiende fuera de la Comunidad \
+                               (art. 4.4.d y 2.3.b b') RD 1619/2012) ni en ventas a distancia (art. 4.4.b). Compruébelo o \
+                               expida una completa";
+/// Art. 15.2, second paragraph, of RD 1619/2012.
+const NEGATIVE: &str = "total negativo en una factura que no es rectificativa: solo cabe al restar, en la factura de un \
+                        suministro posterior al mismo destinatario, las mercancías o envases que devuelve y ya se \
+                        facturaron, al mismo tipo (art. 15.2 RD 1619/2012)";
+
+/// What is doubtful in an invoice that its own program numbers and prints: it is told, not stopped.
+pub(crate) fn doubts(invoice: &Invoice) -> Vec<&'static str> {
+    let mut said = Vec::new();
+    if invoice.kind == InvoiceType::F2 {
+        if invoice.total_cents > 300_000 {
+            said.push("una factura simplificada no pasa de 3.000 euros con IVA (art. 4.2 RD 1619/2012)");
+        } else if invoice.total_cents > 40_000 {
+            said.push("una simplificada de más de 400 euros solo cabe en las actividades del art. 4.2 RD 1619/2012 (art. 4.1.a)");
+        }
+        if invoice.lines.iter().any(|l| l.treatment == Treatment::N2) {
+            said.push(NOT_PLACED_HERE);
+        }
+    }
+    if invoice.total_cents < 0 && matches!(invoice.kind, InvoiceType::F1 | InvoiceType::F2) {
+        said.push(NEGATIVE);
+    }
+    said
+}
+
+/// Why a customer cannot be on a simplified invoice, and what art. 4.4 says where the lines show it too.
+fn no_customer(customer: &Customer, lines: &[Item]) -> Fail {
+    let abroad = customer.foreign.as_ref().is_some_and(|f| f.country != "ES");
+    let excluded = lines.iter().any(|l| matches!(l.treatment, Some(Treatment::N2 | Treatment::E5)));
+    let message = if abroad && excluded {
+        "esta operación con un cliente extranjero no admite factura simplificada (art. 4.4 y 2.3 RD 1619/2012): expida una \
+         completa, sin «simplified»"
+    } else {
+        "el registro de una simplificada no lleva destinatario: emita una completa"
+    };
+    invalid("customer", message)
+}
+
 /// The record and the document that the request makes today.
 fn draft(
     journal: &Journal,
@@ -432,9 +474,7 @@ fn draft(
 
     let seller_address = address.map(|a| printed::<250>("address", a)).transpose()?;
     let (recipient, customer_address) = match &request.customer {
-        Some(_) if simplified => {
-            return Err(invalid("customer", "el registro de una simplificada no lleva destinatario: emita una completa"));
-        }
+        Some(c) if simplified => return Err(no_customer(c, &request.lines)),
         None if simplified => (None, None),
         None => return Err(invalid("customer", "falta; para una factura simplificada diga «simplified»: true")),
         Some(c) => {
@@ -461,7 +501,15 @@ fn draft(
         within_art_4(total, request.simplified_activity.as_deref())?;
     }
     if total < 0 && request.corrects.is_none() {
-        warnings.push("total negativo en una factura que no es rectificativa (art. 15 RD 1619/2012)".to_owned());
+        if !items.iter().any(|i| i.base_cents > 0) {
+            let message = "sin ningún suministro, un importe negativo es una rectificación: expida una factura rectificativa \
+                           con «corrects» (art. 15.1, 15.2 y 15.6 RD 1619/2012)";
+            return Err(invalid("total", message));
+        }
+        warnings.push(NEGATIVE.to_owned());
+    }
+    if kind == InvoiceType::F2 && lines.iter().any(|l| l.treatment == Treatment::N2) {
+        warnings.push(NOT_PLACED_HERE.to_owned());
     }
     let rate = request.irpf_rate_bps.filter(|r| *r != 0);
     if rate.is_some_and(|r| r > 10_000) {

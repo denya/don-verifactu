@@ -768,3 +768,76 @@ fn a_customer_outside_the_census_is_identified_as_07() {
     }
     assert_eq!(try_issue(&t.0, &outside(order("b"), "FR"), NOW).unwrap_err().code, "recipient");
 }
+
+fn said(warnings: &[String], article: &str) -> bool {
+    warnings.iter().any(|w| w.contains(article))
+}
+
+/// Review round 3: what arts. 2.3 and 4.4 keep out of a simplified invoice passed without a word.
+#[test]
+fn a_simplified_invoice_that_art_4_4_may_exclude_is_refused_or_told() {
+    let t = Temp::new("art-4-4");
+    let lines = |treatment: &str| json!([{ "description": "Diseño", "unitPriceCents": 10_000, "treatment": treatment }]);
+    // To a business abroad the request shows it, and it is refused.
+    let mut abroad = order("a");
+    abroad["simplified"] = true.into();
+    abroad["lines"] = lines("N2");
+    abroad["customer"] = json!({ "name": "CLIENT", "foreign": { "country": "FR", "kind": "vat", "id": "FR00000000000" } });
+    let refused = try_issue(&t.0, &abroad, NOW).unwrap_err();
+    assert!(refused.message.contains("4.4"), "{}", refused.message);
+    // Without a customer the program cannot know: it says what to look at.
+    let mut unknown = simple("b");
+    unknown["lines"] = lines("N2");
+    let warnings = made(&t.0, &unknown).1.warnings;
+    assert!(said(&warnings, "4.4"), "{warnings:?}");
+    let mut intra = simple("c");
+    intra["lines"] = lines("E5");
+    let refused = try_issue(&t.0, &intra, NOW).unwrap_err();
+    assert!(refused.message.contains("4.4"), "{}", refused.message);
+}
+
+/// Review round 3: a simplified invoice of minus 4,000 euros that corrects nothing passed.
+#[test]
+fn a_negative_invoice_without_a_supply_is_a_corrective_one() {
+    let t = Temp::new("negative");
+    for mut request in [simple("a"), order("b")] {
+        request["lines"][0]["unitPriceCents"] = (-400_000).into();
+        let refused = try_issue(&t.0, &request, NOW).unwrap_err();
+        assert!(refused.message.contains("art. 15") && refused.message.contains("rectificativa"), "{}", refused.message);
+    }
+    // Returns netted against a new supply are the case of art. 15.2.
+    let mut netted = order("c");
+    netted["lines"] = json!([
+        { "description": "Botellas", "unitPriceCents": 1000, "rateBps": 2100 },
+        { "description": "Envases devueltos", "unitPriceCents": -3000, "rateBps": 2100 },
+    ]);
+    let warnings = made(&t.0, &netted).1.warnings;
+    assert!(said(&warnings, "15.2"), "{warnings:?}");
+}
+
+/// A program that numbers and prints by itself is told, not stopped.
+#[test]
+fn a_record_of_a_doubtful_simplified_invoice_carries_warnings() {
+    let t = Temp::new("seal-doubts");
+    config().save(&t.0).unwrap();
+    let check = |treatment: &str, cents: i64| {
+        let rate = (treatment == "S1").then_some(0);
+        let tax = (treatment == "S1").then_some(0);
+        let request = json!({
+            "requestId": "x", "environment": "test",
+            "invoice": {
+                "issuerNif": "89890001K", "number": "U-1", "issueDate": "2026-12-29", "type": "F2", "description": "Venta",
+                "lines": [{ "treatment": treatment, "baseCents": cents, "rateBps": rate, "taxCents": tax }],
+                "totalCents": cents,
+            },
+        });
+        let told = crate::check_record(&t.0, serde_json::from_value(request).unwrap()).unwrap();
+        assert_eq!(told["valid"], true);
+        told["warnings"].to_string()
+    };
+    assert!(check("S1", 300_100).contains("3.000"));
+    assert!(check("S1", 40_001).contains("400"));
+    assert!(check("N2", 400).contains("4.4"));
+    assert!(check("S1", -400_000).contains("15"));
+    assert_eq!(check("S1", 400), "[]");
+}

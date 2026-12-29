@@ -249,6 +249,10 @@ impl Alta {
                     return fail("lines", "E2 y E3 no van con el régimen 01");
                 }
                 (_, Tax::Reverse) if simplified => return fail("lines", "S2 no cabe en una factura simplificada"),
+                (_, Tax::Exempt(Exemption::Art25)) if simplified => {
+                    let reason = "una entrega intracomunitaria no admite factura simplificada (art. 4.4.a RD 1619/2012)";
+                    return fail("lines", reason);
+                }
                 (_, Tax::Exempt(Exemption::Art25)) if !foreign => {
                     return fail("lines", "E5 necesita un destinatario con identificación extranjera");
                 }

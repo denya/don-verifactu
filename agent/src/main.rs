@@ -398,6 +398,14 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
     Ok(told)
 }
 
+/// `seal --check`.
+fn check_record(home: &Path, request: input::SealRequest) -> Result<Value, Fail> {
+    let (journal, config) = locked(home, request.environment)?;
+    let warnings = issue::doubts(&request.invoice);
+    seal::check(&journal, &config, request, unix()?)?;
+    Ok(json!({ "valid": true, "warnings": warnings }))
+}
+
 /// A made-up invoice without a customer, all the way to the AEAT's test service.
 fn rehearse(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
@@ -580,15 +588,16 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["invoices", name] => invoices(&home, env(name)?),
         ["show", name, number] => show(&home, env(name)?, number),
         ["rehearse"] => rehearse(&home),
-        ["seal", "--check"] => {
-            let request: input::SealRequest = read_input()?;
-            let (journal, config) = locked(&home, request.environment)?;
-            seal::check(&journal, &config, request, unix()?).map(|()| json!({ "valid": true }))
-        }
+        ["seal", "--check"] => check_record(&home, read_input()?),
         ["seal"] => {
             let request: input::SealRequest = read_input()?;
             let (mut journal, config) = locked(&home, request.environment)?;
-            sealed(&seal::alta(&mut journal, &config, request, unix()?)?)
+            let warnings = issue::doubts(&request.invoice);
+            let mut told = sealed(&seal::alta(&mut journal, &config, request, unix()?)?)?;
+            if let Value::Object(told) = &mut told {
+                told.insert("warnings".to_owned(), json!(warnings));
+            }
+            Ok(told)
         }
         ["cancel"] => {
             let request: input::CancelRequest = read_input()?;

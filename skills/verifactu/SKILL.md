@@ -64,13 +64,15 @@ Every command reads at most one JSON object from standard input and writes one: 
 | `lines` | `description`, `unitPriceCents`, `quantity` (1; `"2.5"`), `discountCents`, `rateBps`, `treatment`. Prices are without VAT. If the person gives a price with VAT, compute the price without it, run `--check`, and tell them if the total is a cent off. Do not adjust a line silently |
 | `treatment` | `S1` taxed (default, needs `rateBps`); `S2` reverse charge; `N1` not subject; `N2` not subject by place of supply (services to businesses abroad); `E1`–`E6` exempt (art. 20, 21, 22, 23-24, 25 LIVA, other). Ask the person or their adviser which; do not pick one to make a total come out |
 | `irpfRateBps` | Withholding, only if the person says they apply it (`1500` is 15 %). On the paper, not in the record |
-| `simplified` | `true` for a factura simplificada: no `customer`. Art. 4 RD 1619/2012 limits it to 400 euros with VAT, and excludes some sales |
+| `simplified` | `true` for a factura simplificada: no `customer`. Art. 4 RD 1619/2012 limits it to 400 euros with VAT. It is not allowed for intra-EU deliveries (`E5`), nor for operations taxed in another member state by reverse charge or placed outside the EU (art. 4.4 and 2.3): ask when a line is `N2`, the program can only warn. A negative total without anything sold is a corrective invoice, not this |
 | `simplifiedActivity` | Up to 3000 euros in the activities of art. 4.2: `a` retail, `b` ambulance, `c` at the consumer's home, `d` passenger transport, `e` restaurants and bars, `f` dance halls and discos, `g` phone booths, `h` hairdressing and beauty, `i` sports facilities, `j` photo studios, `k` parking, `l` film rental, `m` dry cleaning and laundry, `n` toll roads. Ask which is theirs; never pick one so that the invoice passes |
 | `issueDate`, `operationDate` | `AAAA-MM-DD`; today when left out |
 | `series` or `number` | By default `F2026-0001` (`S…` simplified, `R…` corrective, `RS…` corrective of a simplified one). Numbers run one after another within a series: a `number` given by hand may start an empty series, afterwards only the next one passes. If they already issued invoices this year elsewhere, ask: give the next number of that series as `number`, or use a new `series` |
 | `notes`, `description` | Printed at the foot (payment, due date); what the record says the invoice is for |
 
 `verifactu issue --check` computes number and totals and records nothing: show them to the person before a real invoice. `--no-send` records and queues; `--wait` waits out the AEAT's pause.
+
+`warnings`, in this answer and in that of `seal` and `seal --check`, are for the person: show them.
 
 The answer has `number`, `totals` (`payableCents` is the total less withholding), `file` (the PDF: copy it out for the person; do not move it), `qrUrl`, `status` and `sending`. **The invoice exists even if sending failed**: do not issue it again under another `requestId`. `status` `queued` goes with the next `flush`; `accepted` is in the AEAT.
 
