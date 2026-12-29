@@ -92,6 +92,19 @@ fn open(home: &Path, env: Env) -> Result<Journal, Fail> {
     Journal::open(&dir(home, env))
 }
 
+/// The journal of an environment, locked, and the settings as they are while it is locked: what lets a new record in is
+/// what is on the disk when it goes in, not what was there before a wait.
+fn locked(home: &Path, env: Env) -> Result<(Journal, Config), Fail> {
+    // A folder that is not set up gets no journal.
+    Config::load(home)?;
+    let journal = open(home, env)?;
+    let config = Config::load(home)?;
+    if env == Env::Production {
+        config.forget_stale_yes()?;
+    }
+    Ok((journal, config))
+}
+
 /// The code as one SVG path in units of one module, so that any PDF library can draw it.
 fn qr(url: &str) -> Result<Value, Fail> {
     let code = QrCode::encode_text(url, QrCodeEcc::Medium).map_err(|e| Fail::new(Class::InvalidInput, "qr", e.to_string()))?;
@@ -303,19 +316,20 @@ fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file
 
 fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Value, Fail> {
     let request: IssueRequest = read_input()?;
-    let config = Config::load(home)?;
-    let address = config::address(home)?;
     let env = request.environment;
+    // The journal is free again before the network is used.
+    let (mut journal, config) = locked(home, env)?;
+    let address = config::address(home)?;
     if check {
-        let document = issue::preview(&open(home, env)?, &config, address.as_deref(), &request, unix()?)?;
+        let document = issue::preview(&journal, &config, address.as_deref(), &request, unix()?)?;
         let mut told = printed(&document);
         if let Value::Object(told) = &mut told {
             told.insert("valid".to_owned(), json!(true));
         }
         return Ok(told);
     }
-    // The journal is free again before the network is used.
-    let entry = issue::issue(&mut open(home, env)?, &config, address.as_deref(), &request, unix()?)?;
+    let entry = issue::issue(&mut journal, &config, address.as_deref(), &request, unix()?)?;
+    drop(journal);
     let other = || Fail::new(Class::Conflict, "request_changed", "esa petición se registró con «seal», no con «issue»");
     let document = Document::load(&entry)?.ok_or_else(other)?;
     let file = document_file(home, env, &entry, &document)?;
@@ -475,7 +489,7 @@ fn next_step(missing: &str) -> Value {
 }
 
 fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
-    let mut config = Config::load(home)?;
+    let config = Config::load(home)?;
     let blockers: Vec<_> = config.blockers().into_iter().filter(|b| !b.starts_with("go-live")).collect();
     if !blockers.is_empty() {
         return Err(Fail::new(Class::Setup, "not_ready", blockers.join("; ")));
@@ -495,6 +509,13 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
         env!("CARGO_PKG_VERSION")
     );
     ask(&question, "Abrir el entorno real")?;
+    // The question may have waited: the yes is kept only for what it was asked about, and no record goes in meanwhile.
+    let asked = config.declared.map(|d| d.digest);
+    let (_journal, mut config) = locked(home, Env::Production)?;
+    if config.declared.as_ref().map(|d| &d.digest) != asked.as_ref() {
+        let text = "la declaración ha cambiado mientras se preguntaba: repita el comando";
+        return Err(Fail::new(Class::Setup, "not_ready", text));
+    }
     config.accept_real_service()?;
     Ok(json!({ "live": config.live }))
 }
@@ -514,6 +535,8 @@ fn declare(home: &Path, signer: Signer, accepted: bool, ask: &Ask<'_>) -> Result
     let (text, warnings) = (signer.text(now)?, signer.warnings());
     let file = if accepted {
         ask(&signer.question(), "Firmar")?;
+        // Not while a real record goes in under the declaration that this one replaces.
+        let _journal = open(home, Env::Production)?;
         Some(declaration::sign(home, signer, now)?)
     } else {
         None
@@ -540,17 +563,19 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["show", name, number] => show(&home, env(name)?, number),
         ["rehearse"] => rehearse(&home),
         ["seal", "--check"] => {
-            let (request, config): (input::SealRequest, _) = (read_input()?, Config::load(&home)?);
-            let journal = open(&home, request.environment)?;
+            let request: input::SealRequest = read_input()?;
+            let (journal, config) = locked(&home, request.environment)?;
             seal::check(&journal, &config, request, unix()?).map(|()| json!({ "valid": true }))
         }
         ["seal"] => {
-            let (request, config): (input::SealRequest, _) = (read_input()?, Config::load(&home)?);
-            sealed(&seal::alta(&mut open(&home, request.environment)?, &config, request, unix()?)?)
+            let request: input::SealRequest = read_input()?;
+            let (mut journal, config) = locked(&home, request.environment)?;
+            sealed(&seal::alta(&mut journal, &config, request, unix()?)?)
         }
         ["cancel"] => {
-            let (request, config): (input::CancelRequest, _) = (read_input()?, Config::load(&home)?);
-            sealed(&seal::cancel(&mut open(&home, request.environment)?, &config, request, unix()?)?)
+            let request: input::CancelRequest = read_input()?;
+            let (mut journal, config) = locked(&home, request.environment)?;
+            sealed(&seal::cancel(&mut journal, &config, request, unix()?)?)
         }
         ["state"] => {
             Config::load(&home)?;

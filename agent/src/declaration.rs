@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use verifactu_core::{Nif, Stamp, Text};
 
-use crate::config::write;
+use crate::config::{keep_yes_only_for, write};
 use crate::fail::{Class, Fail};
 use crate::journal::sha256;
 
@@ -289,6 +289,8 @@ pub(crate) fn sign(home: &Path, signer: Signer, now: i64) -> Result<PathBuf, Fai
     File::open(home)?.sync_all()?;
     File::open(&dir)?.sync_all()?;
     keep(&dir.join("kept"), &bytes)?;
+    // Before the new one counts: the yes to the real service was given under the old one.
+    keep_yes_only_for(home, Some(&stored.digest))?;
     write(&dir, &format!("{VERSION}.json"), &bytes)?;
     Ok(file_of(home))
 }

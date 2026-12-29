@@ -220,6 +220,50 @@ fn another_signer_has_to_accept_the_real_service_anew() {
     assert!(open_for_real(&t.0));
 }
 
+fn real(home: &Path, number: &str) -> Result<(), Fail> {
+    let (mut journal, config) = crate::locked(home, Env::Production)?;
+    let mut request = invoice(number);
+    request["environment"] = "production".into();
+    seal::alta(&mut journal, &config, serde_json::from_value(request)?, NOW).map(drop)
+}
+
+/// Review round 3: the settings were read before the journal was locked, so a request that had to wait was let in by what
+/// no longer held.
+#[test]
+fn what_changes_while_a_request_waits_for_the_journal_counts() {
+    let t = gone_live("race");
+    let held = Journal::open(&t.0.join("production")).unwrap();
+    let home = t.0.clone();
+    let waiting = std::thread::spawn(move || real(&home, "F-2"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut other = person();
+    other["name"] = "OTRA PERSONA DE PRUEBA".into();
+    sign(&t.0, signer(other), NOW).unwrap();
+    drop(held);
+    assert_eq!(waiting.join().unwrap().unwrap_err().code, "not_live");
+}
+
+/// Review round 3: putting the old signature back brought the old yes back with it.
+#[test]
+fn a_change_of_signer_or_declaration_ends_the_yes_for_good() {
+    let t = gone_live("put-back");
+    let mut other = person();
+    other["name"] = "OTRA PERSONA DE PRUEBA".into();
+    sign(&t.0, signer(other), NOW).unwrap();
+    sign(&t.0, signer(person()), NOW).unwrap();
+    assert!(!open_for_real(&t.0));
+    crate::go_live(&t.0, true, &YES).unwrap();
+    real(&t.0, "F-2").unwrap();
+
+    // By hand, and seen by the program when a record was to go in.
+    let file = t.0.join(format!("declarations/{VERSION}.json"));
+    let signed = fs::read(&file).unwrap();
+    fs::write(&file, "{").unwrap();
+    assert_eq!(real(&t.0, "F-3").unwrap_err().code, "not_live");
+    fs::write(&file, signed).unwrap();
+    assert_eq!(real(&t.0, "F-3").unwrap_err().code, "not_live");
+}
+
 /// Review finding 6: a name that looks like a field of the template was filled with that field.
 #[test]
 fn what_the_signer_writes_stays_as_written() {

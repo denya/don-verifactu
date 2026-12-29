@@ -42,6 +42,23 @@ pub(crate) fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Forgets the person's yes to the real service unless it was given to this version and to the declaration of this digest.
+/// Once either has changed, putting the old one back does not bring the yes back.
+pub(crate) fn keep_yes_only_for(home: &Path, digest: Option<&str>) -> Result<(), Fail> {
+    let file = home.join("go-live.json");
+    let kept = match fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice::<GoLive>(&bytes).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if kept.is_some_and(|k| k.version == env!("CARGO_PKG_VERSION") && digest == Some(k.declaration.as_str())) {
+        return Ok(());
+    }
+    fs::remove_file(file)?;
+    File::open(home)?.sync_all()?;
+    Ok(())
+}
+
 /// The taxpayer whose invoices this installation records.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +123,12 @@ impl Config {
         write(&self.home, "go-live.json", &serde_json::to_vec_pretty(&accepted)?)?;
         self.live = Some(accepted.version);
         self.save(&self.home)
+    }
+
+    /// Ends for good a yes that was given to another version or another declaration than the ones seen now. Only under the
+    /// lock of the real journal.
+    pub(crate) fn forget_stale_yes(&self) -> Result<(), Fail> {
+        keep_yes_only_for(&self.home, self.declared.as_ref().map(|d| d.digest.as_str()))
     }
 
     /// Whether the yes that is kept was given to this version and to the declaration that counts now.
