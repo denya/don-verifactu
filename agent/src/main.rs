@@ -10,6 +10,7 @@ mod content;
 mod declaration;
 mod fail;
 mod files;
+mod fonts;
 mod input;
 mod issue;
 mod journal;
@@ -61,7 +62,7 @@ verifactu <comando>
   issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
                    (contracts/issue.example.json); con --check solo la comprueba y calcula, y da «approved», que una
                    factura real tiene que llevar
-  style            lee {\"logo\",\"accent\",\"iban\",\"email\",\"phone\"} y con ello viste las facturas que se expidan desde ahora
+  style            lee {\"logo\",\"accent\",\"iban\",\"email\",\"phone\",\"fonts\"} y con ello viste las facturas que se expidan desde ahora
                    (sustituye lo anterior; {} lo quita todo). Nada de esto entra en el registro VERI*FACTU
   invoices <test|production>         las facturas expedidas con «issue»
   show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
@@ -183,9 +184,7 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     verifactu_core::Text::<120>::new("name", &name)?;
     if let Some(address) = &address {
         verifactu_core::Text::<250>::new("address", address)?;
-        if !address.chars().all(pdf::printable) {
-            return Err(Fail::new(Class::InvalidInput, "address", "tiene caracteres que la fuente de la factura no tiene"));
-        }
+        style::fonts(home)?.require("address", address)?;
     }
     match Config::load(home) {
         Ok(old) if old.issuer.nif == nif && old.issuer.name == name && address.is_some() => {

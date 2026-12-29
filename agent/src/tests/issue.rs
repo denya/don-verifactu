@@ -1,6 +1,7 @@
 //! An invoice from end to end: numbers, sums, interruptions and the paper itself.
 use super::*;
 use crate::files::pdf_file as document_file;
+use crate::fonts::Fonts;
 use crate::issue::{Document, IssueRequest, issue as run, preview};
 use crate::{content, pdf, seal};
 
@@ -263,7 +264,7 @@ fn paper(t: &Temp, request: &Value, env: Env) -> (std::path::PathBuf, String) {
     let (entry, document) = made(&t.0, request);
     let url = entry.record.qr_url.unwrap();
     let file = t.0.join("invoice.pdf");
-    fs::write(&file, pdf::render(&document, &url, env, None).unwrap()).unwrap();
+    fs::write(&file, pdf::render(&document, &url, env, None, &Fonts::default()).unwrap()).unwrap();
     (file, url)
 }
 
@@ -637,7 +638,8 @@ fn the_longest_number_and_the_largest_amounts_fit_on_the_page() {
     let (entry, document) = made(&t.0, &request);
     let file = t.0.join("extreme.pdf");
     for env in [Env::Test, Env::Production] {
-        fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), env, None).unwrap()).unwrap();
+        fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), env, None, &Fonts::default()).unwrap())
+            .unwrap();
         for page in words(&file) {
             let wrong = misplaced(&page);
             assert!(wrong.is_empty(), "{env:?}: {wrong:#?}");
@@ -771,7 +773,11 @@ fn a_customer_outside_the_census_is_identified_as_07() {
     let xml = &entry.record.xml;
     assert!(xml.contains("<sf:CodigoPais>ES</sf:CodigoPais><sf:IDType>07</sf:IDType>"), "{xml}");
     let file = t.0.join("invoice.pdf");
-    fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test, None).unwrap()).unwrap();
+    fs::write(
+        &file,
+        pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test, None, &Fonts::default()).unwrap(),
+    )
+    .unwrap();
     let text = text_of(&file);
     assert!(text.contains("NIF 00000000T"), "{text}");
     send(&t.0, &Pretend::says(OK), NOW).unwrap();
@@ -1398,7 +1404,8 @@ fn a_pdf_is_compared_with_its_record() {
     let other = t.0.join("other.pdf");
     let mut changed = document.clone();
     changed.irpf_rate_bps = None;
-    fs::write(&other, pdf::render(&changed, "https://example.invalid/other", Env::Test, None).unwrap()).unwrap();
+    fs::write(&other, pdf::render(&changed, "https://example.invalid/other", Env::Test, None, &Fonts::default()).unwrap())
+        .unwrap();
     let report = read(&right, &other);
     assert_eq!(report.verdict, Verdict::Differs);
     assert!(report.differences.iter().any(|d| d.what == "qr" && d.found.as_deref() == Some("https://example.invalid/other")));
@@ -1408,4 +1415,62 @@ fn a_pdf_is_compared_with_its_record() {
     let report = read(&right, &other);
     assert_eq!((report.verdict, report.differences.len(), report.unreadable.len()), (Verdict::Unreadable, 0, 2));
     assert_eq!(check(&right, &t.0.join("missing.pdf")).unwrap_err().code, "file");
+}
+
+const CHINESE: &[u8] = include_bytes!("fixtures/fonts/chinese.ttf");
+
+#[test]
+fn a_script_that_needs_no_shaping_is_drawn_with_a_font_of_the_person() {
+    let t = Temp::new("chinese");
+    let home = t.0.as_path();
+    let font = home.join("chinese.ttf");
+    fs::write(&font, CHINESE).unwrap();
+    let mut request = order("a");
+    request["customer"]["name"] = "示例工作室".into();
+    request["lines"][0]["description"] = "设计 · diseño · 漢字".into();
+    let config = Config { home: home.to_owned(), ..config() };
+    let try_make = |request: &Value| {
+        let request: IssueRequest = serde_json::from_value(request.clone()).unwrap();
+        run(&mut Journal::open(&home.join("test")).unwrap(), &config, Some(ADDRESS), &request, NOW)
+    };
+    let refused = try_make(&request).unwrap_err();
+    assert!(refused.message.contains("«fonts»"), "{}", refused.message);
+
+    request["print"] = json!({ "fonts": [font] });
+    let (entry, document) = made_in(home, &request);
+    let file = document_file(home, Env::Test, &entry, &document).unwrap();
+    let path = file.to_str().unwrap();
+    let text = String::from_utf8(poppler("pdftotext", &["-raw", path, "-"])).unwrap();
+    assert!(["示例工作室", "设计 · diseño · 漢字"].iter().all(|s| text.contains(s)), "{text}");
+    // Only what is drawn goes in, as a part of the font.
+    let listed = String::from_utf8(poppler("pdffonts", &[path])).unwrap();
+    assert!(listed.contains("DVAAAA+Fuente"), "{listed}");
+    let report = crate::check::check(&content::of(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test), &file).unwrap();
+    assert_eq!(report.verdict, crate::check::Verdict::Ok, "{}", serde_json::to_string(&report).unwrap());
+
+    // The person's file may go: the copy draws the same bytes again.
+    let printed = fs::read(&file).unwrap();
+    fs::remove_file(&font).unwrap();
+    fs::remove_file(&file).unwrap();
+    document_file(home, Env::Test, &entry, &document).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), printed);
+}
+
+#[test]
+fn what_cannot_be_drawn_can_still_be_issued_without_a_pdf() {
+    let t = Temp::new("hebrew");
+    let mut request = order("a");
+    request["customer"]["name"] = "סטודיו לדוגמה".into();
+    let refused = try_issue(&t.0, &request, NOW).unwrap_err();
+    assert!(refused.code == "customer.name" && refused.message.contains("de derecha a izquierda"), "{}", refused.message);
+    request["pdf"] = false.into();
+    assert_eq!(made(&t.0, &request).1.invoice.recipient.unwrap().name, "סטודיו לדוגמה");
+
+    // A font that says it must not be put into documents is not.
+    let mut forbidden = CHINESE.to_vec();
+    let at = forbidden.windows(4).position(|tag| tag == b"OS/2").unwrap() + 8;
+    let table = usize::try_from(u32::from_be_bytes(forbidden[at..at + 4].try_into().unwrap())).unwrap();
+    forbidden[table + 8..table + 10].copy_from_slice(&2_u16.to_be_bytes());
+    assert!(crate::fonts::check(CHINESE).is_ok());
+    assert!(crate::fonts::check(&forbidden).unwrap_err().message.contains("no permite"));
 }

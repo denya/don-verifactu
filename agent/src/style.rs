@@ -9,9 +9,9 @@ use verifactu_core::{Date, Text};
 
 use crate::config::write;
 use crate::fail::{Class, Fail};
+use crate::fonts::{self, Fonts};
 use crate::journal::sha256;
 use crate::logo;
-use crate::pdf::printable;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -28,6 +28,9 @@ pub(crate) struct Style {
     pub(crate) email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) phone: Option<String>,
+    /// Font files for scripts that the built-in font does not have; files or names of copies, as with the logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fonts: Option<Vec<String>>,
     /// Of one invoice only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) due_date: Option<String>,
@@ -36,10 +39,17 @@ pub(crate) struct Style {
     pub(crate) reference: Option<String>,
 }
 
-/// A style that was checked, the copy of its logo that is still to be written, and what to tell the person.
+/// A copy of a file of the person that is still to be written: its folder, its name and its bytes.
+pub(crate) struct Copied {
+    folder: &'static str,
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// A style that was checked, the copies that are still to be written, and what to tell the person.
 pub(crate) struct Chosen {
     pub(crate) style: Style,
-    pub(crate) logo: Option<Vec<u8>>,
+    pub(crate) copies: Vec<Copied>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -56,6 +66,23 @@ pub(crate) fn logo_file(home: &Path, name: &str) -> PathBuf {
     home.join("logos").join(name)
 }
 
+/// The fonts of a style, from the copies that were kept of them or are about to be.
+pub(crate) fn loaded(home: &Path, style: &Style, copies: &[Copied]) -> Result<Fonts, Fail> {
+    let read = |name: &String| {
+        if let Some(copy) = copies.iter().find(|c| c.name == *name) {
+            return Ok(copy.bytes.clone());
+        }
+        let file = home.join("fonts").join(name);
+        fs::read(&file).map_err(|e| Fail::new(Class::Store, "font", format!("falta «{}»: {e}", file.display())))
+    };
+    Ok(Fonts(style.fonts.iter().flatten().map(read).collect::<Result<_, _>>()?))
+}
+
+/// The fonts that the settings name.
+pub(crate) fn fonts(home: &Path) -> Result<Fonts, Fail> {
+    loaded(home, &settings(home)?, &[])
+}
+
 fn settings(home: &Path) -> Result<Style, Fail> {
     match fs::read(kept_file(home)) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -64,12 +91,10 @@ fn settings(home: &Path) -> Result<Style, Fail> {
     }
 }
 
-fn text<const MAX: usize>(field: &'static str, value: &str) -> Result<String, Fail> {
+fn text<const MAX: usize>(field: &'static str, value: &str, fonts: &Fonts) -> Result<String, Fail> {
     let value = Text::<MAX>::new(field, value)?.as_str().to_owned();
-    match value.chars().find(|c| !printable(*c)) {
-        Some(c) => Err(invalid(field, format!("la fuente de la factura no tiene el carácter «{c}»"))),
-        None => Ok(value),
-    }
+    fonts.require(field, &value)?;
+    Ok(value)
 }
 
 /// An IBAN in groups of four, if its check digits are right (ISO 13616).
@@ -114,22 +139,38 @@ fn accent(value: &str, warnings: &mut Vec<String>) -> Result<Option<String>, Fai
     Ok(Some(value.to_ascii_lowercase()))
 }
 
-/// The logo of a file: the name that its copy takes, and its bytes.
-fn take(path: &str) -> Result<(String, Vec<u8>), Fail> {
-    let bytes = fs::read(path).map_err(|e| invalid("logo", format!("no se puede leer «{path}»: {e}")))?;
-    let (_, extension) = logo::read(&bytes)?;
-    Ok((format!("{}.{extension}", sha256(&bytes)), bytes))
+/// A file of the person, checked by `kind`, with the name that its copy takes.
+fn take(
+    folder: &'static str,
+    field: &'static str,
+    path: &str,
+    kind: impl Fn(&[u8]) -> Result<&'static str, Fail>,
+) -> Result<Copied, Fail> {
+    let bytes = fs::read(path).map_err(|e| invalid(field, format!("no se puede leer «{path}»: {e}")))?;
+    let extension = kind(&bytes)?;
+    Ok(Copied { folder, name: format!("{}.{extension}", sha256(&bytes)), bytes })
 }
 
 /// Checks what a person said. An empty text takes a thing away.
-fn check(said: &Style, mut base: Style) -> Result<Chosen, Fail> {
-    let (mut warnings, mut logo) = (Vec::new(), None);
+fn check(home: &Path, said: &Style, mut base: Style) -> Result<Chosen, Fail> {
+    let (mut warnings, mut copies) = (Vec::new(), Vec::new());
     let given = |value: &Option<String>| value.as_deref().filter(|v| !v.is_empty()).map(str::to_owned);
+    if let Some(paths) = &said.fonts {
+        if paths.len() > fonts::MOST {
+            return Err(invalid("fonts", format!("hasta {}", fonts::MOST)));
+        }
+        for path in paths {
+            copies.push(take("fonts", "fonts", path, fonts::check)?);
+        }
+        base.fonts = Some(copies.iter().map(|c| c.name.clone()).collect()).filter(|names: &Vec<_>| !names.is_empty());
+    }
+    let drawn = loaded(home, &base, &copies)?;
     if let Some(path) = &said.logo {
         base.logo = match given(&said.logo) {
             Some(_) => {
-                let (name, bytes) = take(path)?;
-                logo = Some(bytes);
+                let copy = take("logos", "logo", path, |bytes| Ok(logo::read(bytes)?.1))?;
+                let name = copy.name.clone();
+                copies.push(copy);
                 Some(name)
             }
             None => None,
@@ -142,30 +183,33 @@ fn check(said: &Style, mut base: Style) -> Result<Chosen, Fail> {
         base.iban = given(&said.iban).map(|_| iban(value)).transpose()?;
     }
     if let Some(value) = &said.email {
-        base.email = given(&said.email).map(|_| text::<100>("email", value)).transpose()?;
+        base.email = given(&said.email).map(|_| text::<100>("email", value, &drawn)).transpose()?;
     }
     if let Some(value) = &said.phone {
-        base.phone = given(&said.phone).map(|_| text::<30>("phone", value)).transpose()?;
+        base.phone = given(&said.phone).map(|_| text::<30>("phone", value, &drawn)).transpose()?;
     }
     if let Some(value) = &said.due_date {
         base.due_date = given(&said.due_date).map(|_| Date::parse("dueDate", value).map(Date::iso)).transpose()?;
     }
     if let Some(value) = &said.reference {
-        base.reference = given(&said.reference).map(|_| text::<70>("reference", value)).transpose()?;
+        base.reference = given(&said.reference).map(|_| text::<70>("reference", value, &drawn)).transpose()?;
     }
-    Ok(Chosen { style: base, logo, warnings })
+    Ok(Chosen { style: base, copies, warnings })
 }
 
 /// What one invoice is printed with: the settings, and over them what its request says.
 pub(crate) fn of(home: &Path, said: Option<&Style>) -> Result<Chosen, Fail> {
-    check(said.unwrap_or(&Style::default()), settings(home)?)
+    check(home, said.unwrap_or(&Style::default()), settings(home)?)
 }
 
-/// Keeps the copy of a logo, under the name of its content.
-pub(crate) fn keep_logo(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
-    let dir = home.join("logos");
-    fs::create_dir_all(&dir)?;
-    write(&dir, name, bytes)
+/// Keeps the copies, each under the name of its content.
+pub(crate) fn keep(home: &Path, copies: &[Copied]) -> Result<(), Fail> {
+    for copy in copies {
+        let dir = home.join(copy.folder);
+        fs::create_dir_all(&dir)?;
+        write(&dir, &copy.name, &copy.bytes)?;
+    }
+    Ok(())
 }
 
 /// `verifactu style`: replaces the settings by what is said, checked.
@@ -173,10 +217,8 @@ pub(crate) fn set(home: &Path, said: &Style) -> Result<Chosen, Fail> {
     if said.due_date.is_some() || said.reference.is_some() {
         return Err(invalid("print", "«dueDate» y «reference» son de una factura: van en «print» de su petición"));
     }
-    let chosen = check(said, Style::default())?;
-    if let (Some(name), Some(bytes)) = (&chosen.style.logo, &chosen.logo) {
-        keep_logo(home, name, bytes)?;
-    }
+    let chosen = check(home, said, Style::default())?;
+    keep(home, &chosen.copies)?;
     write(home, "style.json", &serde_json::to_vec_pretty(&chosen.style)?)?;
     Ok(chosen)
 }

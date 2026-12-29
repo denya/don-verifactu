@@ -8,13 +8,14 @@ use verifactu_core::{Cents, Date, Text};
 
 use crate::config::Config;
 use crate::fail::{Class, Fail};
+use crate::fonts::Fonts;
 use crate::input::{
     Env, Foreign, ForeignKind, InputLine, Invoice, InvoiceType, Recipient, Rectifies, Reference, SealRequest, Treatment,
 };
 use crate::journal::{Entry, Journal, Operation, Status, sha256};
+use crate::seal;
 use crate::series::{Sort, number};
-use crate::style::{self, Style};
-use crate::{pdf, seal};
+use crate::style::{self, Copied, Style};
 
 /// Limits of this program, not of the law: they keep the document readable.
 const MAX_ITEMS: usize = 100;
@@ -178,13 +179,14 @@ fn invalid(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::InvalidInput, code, message)
 }
 
-/// Text that goes on paper: within its length, and with a glyph for every character, so that printing cannot fail after sealing.
-fn printed<const MAX: usize>(field: &'static str, value: &str) -> Result<String, Fail> {
+/// Text that goes on paper: within its length, and with a glyph for every character where this program draws the paper, so
+/// that printing cannot fail after sealing.
+fn printed<const MAX: usize>(drawn: Option<&Fonts>, field: &'static str, value: &str) -> Result<String, Fail> {
     let value = Text::<MAX>::new(field, value)?.as_str().to_owned();
-    match value.chars().find(|c| !pdf::printable(*c)) {
-        Some(c) => Err(invalid(field, format!("la fuente de la factura no tiene el carácter «{c}» (U+{:04X})", u32::from(c)))),
-        None => Ok(value),
+    if let Some(fonts) = drawn {
+        fonts.require(field, &value)?;
     }
+    Ok(value)
 }
 
 /// Thousandths, from a whole number or a string with up to three decimals.
@@ -215,7 +217,7 @@ struct Computed {
 }
 
 /// Each line without tax, rounded to the cent; then the tax once on the sum of each treatment and rate.
-fn compute(request: &[Item]) -> Result<Computed, Fail> {
+fn compute(drawn: Option<&Fonts>, request: &[Item]) -> Result<Computed, Fail> {
     if request.is_empty() || request.len() > MAX_ITEMS {
         return Err(invalid("lines", format!("entre 1 y {MAX_ITEMS} líneas")));
     }
@@ -232,7 +234,7 @@ fn compute(request: &[Item]) -> Result<Computed, Fail> {
         let base = Cents::sum([gross, Cents::new(discount.checked_neg().ok_or_else(|| invalid("discountCents", "rango"))?)?])?;
         let base = base.get();
         items.push(PrintItem {
-            description: printed::<500>("lines.description", &item.description)?,
+            description: printed::<500>(drawn, "lines.description", &item.description)?,
             quantity: shown,
             unit_price_cents: item.unit_price_cents,
             discount_cents: discount,
@@ -371,6 +373,37 @@ fn no_customer(customer: &Customer, lines: &[Item]) -> Fail {
     invalid("customer", message)
 }
 
+/// The customer of a complete invoice, with the address that goes on it; a simplified one has none.
+fn customer(
+    drawn: Option<&Fonts>,
+    request: &IssueRequest,
+    simplified: bool,
+    has_address: bool,
+) -> Result<(Option<Recipient>, Option<String>), Fail> {
+    Ok(match &request.customer {
+        Some(c) if simplified => return Err(no_customer(c, &request.lines)),
+        None if simplified => (None, None),
+        None => return Err(invalid("customer", "falta; para una factura simplificada diga «simplified»: true")),
+        Some(c) => {
+            // Art. 6.1.e RD 1619/2012: a complete invoice has the address of both.
+            if !has_address {
+                let message = "una factura completa lleva su domicilio (art. 6.1.e RD 1619/2012): repita «verifactu setup» con «nif», «name» y «address»";
+                return Err(Fail::new(Class::Setup, "no_issuer_address", message));
+            }
+            let address = c.address.as_deref().ok_or_else(|| {
+                invalid("customer.address", "una factura completa lleva el domicilio del cliente (art. 6.1.e RD 1619/2012)")
+            })?;
+            let name = printed::<120>(drawn, "customer.name", &c.name)?;
+            let foreign = c.foreign.clone();
+            if let Some(f) = &foreign {
+                printed::<20>(drawn, "customer.id", &f.id)?;
+            }
+            let recipient = Recipient { name, nif: c.nif.clone(), foreign };
+            (Some(recipient), Some(printed::<250>(drawn, "customer.address", address)?))
+        }
+    })
+}
+
 /// The record and the document that the request makes today.
 fn draft(
     journal: &Journal,
@@ -378,7 +411,7 @@ fn draft(
     address: Option<&str>,
     request: &IssueRequest,
     now: i64,
-) -> Result<(SealRequest, Document, Option<Vec<u8>>), Fail> {
+) -> Result<(SealRequest, Document, Vec<Copied>), Fail> {
     let original = request.corrects.as_ref().map(|c| original(journal, c)).transpose()?;
     let (kind, sort) = kind(request, original.as_ref())?;
     let simplified = matches!(kind, InvoiceType::F2 | InvoiceType::R5);
@@ -391,31 +424,14 @@ fn draft(
     let mut warnings = Vec::new();
     let asked = (request.series.as_deref(), request.number.as_deref());
     let (number, series) = number(journal, asked, sort, date, &mut warnings)?;
-    let Computed { items, lines, total } = compute(&request.lines)?;
+    let look = style::of(&config.home, request.print.as_ref())?;
+    let fonts = style::loaded(&config.home, &look.style, &look.copies)?;
+    // Where another program draws the paper, its fonts are its own affair.
+    let drawn = (request.pdf != Some(false)).then_some(&fonts);
+    let Computed { items, lines, total } = compute(drawn, &request.lines)?;
 
-    let seller_address = address.map(|a| printed::<250>("address", a)).transpose()?;
-    let (recipient, customer_address) = match &request.customer {
-        Some(c) if simplified => return Err(no_customer(c, &request.lines)),
-        None if simplified => (None, None),
-        None => return Err(invalid("customer", "falta; para una factura simplificada diga «simplified»: true")),
-        Some(c) => {
-            // Art. 6.1.e RD 1619/2012: a complete invoice has the address of both.
-            if seller_address.is_none() {
-                let message = "una factura completa lleva su domicilio (art. 6.1.e RD 1619/2012): repita «verifactu setup» con «nif», «name» y «address»";
-                return Err(Fail::new(Class::Setup, "no_issuer_address", message));
-            }
-            let address = c.address.as_deref().ok_or_else(|| {
-                invalid("customer.address", "una factura completa lleva el domicilio del cliente (art. 6.1.e RD 1619/2012)")
-            })?;
-            let name = printed::<120>("customer.name", &c.name)?;
-            let foreign = c.foreign.clone();
-            if let Some(f) = &foreign {
-                printed::<20>("customer.id", &f.id)?;
-            }
-            let recipient = Recipient { name, nif: c.nif.clone(), foreign };
-            (Some(recipient), Some(printed::<250>("customer.address", address)?))
-        }
-    };
+    let seller_address = address.map(|a| printed::<250>(drawn, "address", a)).transpose()?;
+    let (recipient, customer_address) = customer(drawn, request, simplified, seller_address.is_some())?;
 
     // A corrective invoice may be simplified whatever its amount (art. 4.1.b).
     if kind == InvoiceType::F2 {
@@ -442,10 +458,10 @@ fn draft(
     let notes = if request.notes.len() > MAX_NOTES {
         return Err(invalid("notes", format!("hasta {MAX_NOTES}")));
     } else {
-        request.notes.iter().map(|n| printed::<500>("notes", n)).collect::<Result<Vec<_>, _>>()?
+        request.notes.iter().map(|n| printed::<500>(drawn, "notes", n)).collect::<Result<Vec<_>, _>>()?
     };
     let explanation = request.corrects.as_ref().and_then(|c| c.explanation.as_deref());
-    let explanation = explanation.map(|e| printed::<500>("corrects.explanation", e)).transpose()?;
+    let explanation = explanation.map(|e| printed::<500>(drawn, "corrects.explanation", e)).transpose()?;
     let description = request.description.clone().unwrap_or_else(|| {
         items.iter().map(|i| i.description.as_str()).collect::<Vec<_>>().join("; ").chars().take(500).collect()
     });
@@ -461,8 +477,7 @@ fn draft(
         total_cents: total,
         rectifies: original.map(|o| Rectifies { invoices: vec![o.reference], replaces: None }),
     };
-    let seller_name = printed::<120>("issuerName", &config.issuer.name)?;
-    let look = style::of(&config.home, request.print.as_ref())?;
+    let seller_name = printed::<120>(drawn, "issuerName", &config.issuer.name)?;
     warnings.extend(look.warnings);
     let document = Document {
         invoice: invoice.clone(),
@@ -483,7 +498,7 @@ fn draft(
     let request_id = request.request_id.clone();
     let series = document.series.clone();
     let record = SealRequest { request_id, environment: request.environment, corrects_record: false, series, invoice };
-    Ok((record, document, look.logo))
+    Ok((record, document, look.copies))
 }
 
 /// The request without the person's yes: the same invoice is asked for, approved or not.
@@ -532,12 +547,10 @@ pub(crate) fn issue(
         return Ok(done.clone());
     }
     config.admits(request.environment)?;
-    let (record, document, logo) = draft(journal, config, address, request, now)?;
+    let (record, document, copies) = draft(journal, config, address, request, now)?;
     as_approved(request, &document)?;
-    // The copy of the logo is there before the record that names it.
-    if let (Some(name), Some(bytes)) = (document.style.as_ref().and_then(|s| s.logo.as_deref()), logo) {
-        style::keep_logo(&config.home, name, &bytes)?;
-    }
+    // The copies of the logo and the fonts are there before the record that names them.
+    style::keep(&config.home, &copies)?;
     seal::issued(journal, config, record, digest, serde_json::to_value(document)?, now)
 }
 

@@ -42,7 +42,11 @@ pub(crate) fn pdf_file(home: &Path, env: Env, entry: &Entry, document: &Document
         return Ok(path);
     }
     let url = entry.record.qr_url.as_deref().unwrap_or_default();
-    let written = drawing(home, document).and_then(|logo| pdf::render(document, url, env, logo.as_ref())).and_then(|bytes| {
+    let looks = drawing(home, document).and_then(|logo| {
+        let extra = document.style.as_ref().map(|s| style::loaded(home, s, &[])).transpose()?.unwrap_or_default();
+        Ok((logo, extra))
+    });
+    let written = looks.and_then(|(logo, extra)| pdf::render(document, url, env, logo.as_ref(), &extra)).and_then(|bytes| {
         pdf::put(&path, &bytes)?;
         replace(&mark, mark_of(entry, &bytes).as_bytes())
     });

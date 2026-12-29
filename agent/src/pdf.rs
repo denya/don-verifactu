@@ -3,6 +3,7 @@
 //!
 //! All places and sizes are whole tenths of a point, `x` from the left and `y` from the top. The page is scaled by 0.1 once,
 //! so nothing here needs fractions. The same content always gives the same bytes.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -12,9 +13,11 @@ use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content as Canvas, Filter, Finish as _, Name, Pdf, Rect, Ref, Str, TextStr};
 use qrcodegen::{QrCode, QrCodeEcc};
 use read_fonts::{FontRef, TableProvider as _};
+use subsetter::GlyphRemapper;
 
 use crate::content::{Content, Party, Row, Sum, of};
 use crate::fail::{Class, Fail};
+use crate::fonts::{self, Fonts};
 use crate::input::Env;
 use crate::issue::Document;
 use crate::journal::sha256;
@@ -56,7 +59,7 @@ fn face(data: &'static [u8]) -> Result<FontRef<'static>, Fail> {
 }
 
 /// The number of the glyph that draws a character. The embedded fonts have far fewer than 65 536.
-fn glyph_of(font: &FontRef<'_>, c: char) -> Option<u16> {
+pub(crate) fn glyph_of(font: &FontRef<'_>, c: char) -> Option<u16> {
     font.cmap().ok()?.map_codepoint(c).and_then(|g| u16::try_from(g.to_u32()).ok())
 }
 
@@ -109,20 +112,22 @@ const fn bold(size: i32, colour: Colour) -> Type {
     Type { weight: Weight::Bold, size, colour }
 }
 
-struct Font {
-    data: &'static [u8],
-    face: FontRef<'static>,
+struct Font<'a> {
+    data: &'a [u8],
+    face: FontRef<'a>,
     /// Font units in one em, for widths in thousandths.
     units: u32,
-    /// The glyphs drawn, with the character of each, for the widths and for copying the text out.
-    used: BTreeMap<u16, char>,
+    /// The glyphs drawn, by their code in the pages: the character of each, for copying the text out, and its width.
+    used: BTreeMap<u16, (char, u16)>,
+    /// A font of the person goes into the PDF cut down to what is drawn, its glyphs numbered anew.
+    cut: Option<GlyphRemapper>,
 }
 
-impl Font {
-    fn new(data: &'static [u8]) -> Result<Self, Fail> {
-        let face = face(data)?;
+impl<'a> Font<'a> {
+    fn new(data: &'a [u8], cut: Option<GlyphRemapper>) -> Result<Self, Fail> {
+        let face = FontRef::from_index(data, 0).map_err(|e| broken(e.to_string()))?;
         let units = u32::from(face.head().map_err(|e| broken(e.to_string()))?.units_per_em()).max(1);
-        Ok(Self { data, face, units, used: BTreeMap::new() })
+        Ok(Self { data, face, units, used: BTreeMap::new(), cut })
     }
 
     fn glyph(&self, c: char) -> u16 {
@@ -132,24 +137,29 @@ impl Font {
     fn encode(&mut self, text: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
         for c in text.chars() {
-            let glyph = self.glyph(c);
-            self.used.entry(glyph).or_insert(c);
-            bytes.extend_from_slice(&glyph.to_be_bytes());
+            let (glyph, width) = (self.glyph(c), self.advance(c));
+            let code = self.cut.as_mut().map_or(glyph, |cut| cut.remap(glyph));
+            self.used.entry(code).or_insert((c, width));
+            bytes.extend_from_slice(&code.to_be_bytes());
         }
         bytes
     }
 
-    /// Width of a glyph in thousandths of the size.
-    fn advance(&self, glyph: u16) -> u16 {
-        let advance = self.face.hmtx().ok().and_then(|t| t.advance(u32::from(glyph).into())).unwrap_or(0);
+    /// Width of a character in thousandths of the size.
+    fn advance(&self, c: char) -> u16 {
+        let glyph = u32::from(self.glyph(c));
+        let advance = self.face.hmtx().ok().and_then(|t| t.advance(glyph.into())).unwrap_or(0);
         u16::try_from(u32::from(advance).saturating_mul(1000).checked_div(self.units).unwrap_or(0)).unwrap_or(0)
     }
 }
 
+/// The names of the fonts in the resources of a page: the two weights, then those of the person.
+const NAMES: [&[u8]; 2 + fonts::MOST] = [b"F", b"B", b"X0", b"X1", b"X2"];
+
 struct Sheet<'a> {
     content: &'a Content,
-    regular: Font,
-    bold: Font,
+    /// Regular, semibold and then the fonts of the person for what those two do not have.
+    fonts: Vec<Font<'a>>,
     pages: Vec<Canvas>,
     /// Where the page ends for the text: higher when the foot takes more than a line.
     bottom: i32,
@@ -159,10 +169,14 @@ struct Sheet<'a> {
 }
 
 impl<'a> Sheet<'a> {
-    fn new(content: &'a Content, logo: Option<&'a Drawing>) -> Result<Self, Fail> {
-        let (regular, bold, pages) = (Font::new(REGULAR)?, Font::new(SEMIBOLD)?, Vec::new());
+    fn new(content: &'a Content, logo: Option<&'a Drawing>, extra: &'a Fonts) -> Result<Self, Fail> {
+        let mut fonts = vec![Font::new(REGULAR, None)?, Font::new(SEMIBOLD, None)?];
+        for data in extra.0.iter().take(fonts::MOST) {
+            fonts.push(Font::new(data, Some(GlyphRemapper::new()))?);
+        }
+        let pages = Vec::new();
         let accent = logo::colour(&content.accent).ok_or_else(|| broken("color desconocido"))?;
-        let mut sheet = Self { content, regular, bold, pages, bottom: BOTTOM, accent, logo };
+        let mut sheet = Self { content, fonts, pages, bottom: BOTTOM, accent, logo };
         let foot = sheet.wrap(regular_foot(), &content.footer, FOOT_WIDTH).len();
         sheet.bottom = less(BOTTOM, times(120, foot.saturating_sub(1)));
         sheet.page();
@@ -175,7 +189,7 @@ impl<'a> Sheet<'a> {
         canvas.transform([0.1, 0.0, 0.0, 0.1, 0.0, 0.0]);
         if let Some(marks) = &self.content.test_marks {
             // The empty «ActualText» keeps its letters out of the text that a program copies from the page.
-            let glyphs = self.bold.encode(marks.watermark);
+            let glyphs = self.fonts.get_mut(1).map(|bold| bold.encode(marks.watermark)).unwrap_or_default();
             canvas.begin_marked_content_with_properties(Name(b"Span")).properties().actual_text(TextStr(""));
             canvas.set_fill_rgb(PINK[0], PINK[1], PINK[2]).begin_text().set_font(Name(b"B"), 440.0);
             // It rises at 60 degrees.
@@ -186,29 +200,56 @@ impl<'a> Sheet<'a> {
         self.pages.push(canvas);
     }
 
-    fn font(&self, weight: Weight) -> &Font {
-        match weight {
-            Weight::Regular => &self.regular,
-            Weight::Bold => &self.bold,
+    /// Which font draws a character in this weight: that of the weight if it has it, else one of the person.
+    fn pick(&self, weight: Weight, c: char) -> usize {
+        let own = match weight {
+            Weight::Regular => 0,
+            Weight::Bold => 1,
+        };
+        let has = |font: &Font<'_>| glyph_of(&font.face, c).is_some();
+        if self.fonts.get(own).is_some_and(has) {
+            return own;
         }
+        self.fonts.iter().skip(2).position(has).map_or(own, |i| i.saturating_add(2))
+    }
+
+    /// The text in pieces that one font draws each.
+    fn runs<'t>(&self, weight: Weight, text: &'t str) -> Vec<(usize, &'t str)> {
+        let mut runs = Vec::new();
+        let (mut start, mut font) = (0, None);
+        for (at, c) in text.char_indices() {
+            let next = self.pick(weight, c);
+            if let Some(font) = font.filter(|f| *f != next) {
+                runs.push((font, text.get(start..at).unwrap_or_default()));
+                start = at;
+            }
+            font = Some(next);
+        }
+        runs.extend(font.map(|font| (font, text.get(start..).unwrap_or_default())));
+        runs
     }
 
     fn width(&self, set: Type, text: &str) -> i32 {
-        let font = self.font(set.weight);
-        let thousandths = text.chars().fold(0_i32, |w, c| add(w, i32::from(font.advance(font.glyph(c)))));
+        let width = |c: char| self.fonts.get(self.pick(set.weight, c)).map_or(0, |font| font.advance(c));
+        let thousandths = text.chars().fold(0_i32, |sum, c| add(sum, i32::from(width(c))));
         thousandths.saturating_mul(set.size) / 1000
     }
 
     /// Text that starts at `x` with its baseline at `y`.
     fn text(&mut self, set: Type, x: i32, y: i32, text: &str) {
-        let (font, name) = match set.weight {
-            Weight::Regular => (&mut self.regular, Name(b"F")),
-            Weight::Bold => (&mut self.bold, Name(b"B")),
-        };
-        let glyphs = font.encode(text);
+        let glyphs: Vec<(usize, Vec<u8>)> = self
+            .runs(set.weight, text)
+            .into_iter()
+            .filter_map(|(font, run)| Some((font, self.fonts.get_mut(font)?.encode(run))))
+            .collect();
         if let Some(c) = self.pages.last_mut() {
-            c.set_fill_rgb(set.colour[0], set.colour[1], set.colour[2]).begin_text().set_font(name, at(set.size));
-            c.next_line(at(x), at(less(HEIGHT, y))).show(Str(&glyphs)).end_text();
+            c.set_fill_rgb(set.colour[0], set.colour[1], set.colour[2]).begin_text();
+            c.next_line(at(x), at(less(HEIGHT, y)));
+            for (font, run) in glyphs {
+                let name = NAMES.get(font).copied().unwrap_or(b"F");
+                c.set_font(Name(name), at(set.size)).show(Str(&run));
+            }
+            c.end_text();
         }
     }
 
@@ -375,12 +416,22 @@ impl<'a> Sheet<'a> {
         // After the fonts and the pages, so that an invoice without a picture is the same file as before.
         let picture = Ref::new(add(times(2, count), 14));
         let pictured = matches!(self.logo, Some(Drawing::Image { .. }));
+        // Five numbers for each font of the person that drew something, after the picture and its mask.
+        let extra: Vec<(usize, Ref)> = (2..self.fonts.len())
+            .filter(|i| self.fonts.get(*i).is_some_and(|f| !f.used.is_empty()))
+            .map(|i| (i, Ref::new(add(picture.get(), add(2, times(5, i.saturating_sub(2)))))))
+            .collect();
         for (i, canvas) in std::mem::take(&mut self.pages).into_iter().enumerate() {
             let (page_ref, content_ref) = refs(i);
             let mut page = pdf.page(page_ref);
             page.media_box(Rect::new(0.0, 0.0, 595.3, 841.9)).parent(tree).contents(content_ref);
             let mut resources = page.resources();
-            resources.fonts().pair(Name(b"F"), regular).pair(Name(b"B"), bold);
+            let mut named = resources.fonts();
+            named.pair(Name(b"F"), regular).pair(Name(b"B"), bold);
+            for (i, font) in &extra {
+                named.pair(Name(NAMES.get(*i).copied().unwrap_or(b"F")), *font);
+            }
+            named.finish();
             // The logo is on the first page alone.
             if pictured && i == 0 {
                 resources.x_objects().pair(Name(b"L"), picture);
@@ -389,8 +440,14 @@ impl<'a> Sheet<'a> {
             page.finish();
             pdf.stream(content_ref, &canvas.finish());
         }
-        embed(&mut pdf, regular, Name(b"NotoSans"), &self.regular)?;
-        embed(&mut pdf, bold, Name(b"NotoSans-SemiBold"), &self.bold)?;
+        let own = [(0, regular, "NotoSans".to_owned()), (1, bold, "NotoSans-SemiBold".to_owned())];
+        // Six capitals and «+» are how a PDF says that a font is a part of one.
+        let theirs =
+            extra.iter().zip(["DVAAAA", "DVAAAB", "DVAAAC"]).map(|((i, font), tag)| (*i, *font, format!("{tag}+Fuente")));
+        for (i, font, name) in own.into_iter().chain(theirs) {
+            let embedded = self.fonts.get(i).ok_or_else(|| broken("sin fuente"))?;
+            embed(&mut pdf, font, Name(name.as_bytes()), embedded)?;
+        }
         if let Some(Drawing::Image { width, height, colours, alpha }) = self.logo {
             let mask = Ref::new(picture.get().saturating_add(1));
             let (width, height) = (i32::from(*width), i32::from(*height));
@@ -705,17 +762,26 @@ impl Sheet<'_> {
 }
 
 /// One font of the file. It takes the object `font` and the four after it.
-fn embed(pdf: &mut Pdf, font: Ref, base: Name<'_>, embedded: &Font) -> Result<(), Fail> {
+fn embed(pdf: &mut Pdf, font: Ref, base: Name<'_>, embedded: &Font<'_>) -> Result<(), Fail> {
+    let data = match &embedded.cut {
+        Some(cut) => Cow::Owned(subsetter::subset(embedded.data, 0, cut).map_err(|e| broken(e.to_string()))?),
+        None => Cow::Borrowed(embedded.data),
+    };
+    // Outlines of the PostScript kind go into a PDF in another way than those of TrueType.
+    let postscript = data.starts_with(b"OTTO");
     let after = |n: i32| Ref::new(font.get().saturating_add(n));
     let (descendant, descriptor, file, cmap) = (after(1), after(2), after(3), after(4));
     let system = SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"Identity"), supplement: 0 };
     pdf.type0_font(font).base_font(base).encoding_predefined(Name(b"Identity-H")).descendant_font(descendant).to_unicode(cmap);
     let mut cid = pdf.cid_font(descendant);
-    cid.subtype(CidFontType::Type2).base_font(base).system_info(system).font_descriptor(descriptor);
-    cid.cid_to_gid_map_predefined(Name(b"Identity"));
+    let kind = if postscript { CidFontType::Type0 } else { CidFontType::Type2 };
+    cid.subtype(kind).base_font(base).system_info(system).font_descriptor(descriptor);
+    if !postscript {
+        cid.cid_to_gid_map_predefined(Name(b"Identity"));
+    }
     let mut widths = cid.widths();
-    for glyph in embedded.used.keys() {
-        widths.consecutive(*glyph, [f32::from(embedded.advance(*glyph))]);
+    for (code, (_, width)) in &embedded.used {
+        widths.consecutive(*code, [f32::from(*width)]);
     }
     widths.finish();
     cid.finish();
@@ -724,7 +790,8 @@ fn embed(pdf: &mut Pdf, font: Ref, base: Name<'_>, embedded: &Font) -> Result<()
     let hhea = embedded.face.hhea().map_err(|e| broken(e.to_string()))?;
     let cap_height = embedded.face.os2().ok().and_then(|t| t.s_cap_height()).unwrap_or(714);
     let corners = Rect::new(f32::from(head.x_min()), f32::from(head.y_min()), f32::from(head.x_max()), f32::from(head.y_max()));
-    pdf.font_descriptor(descriptor)
+    let mut described = pdf.font_descriptor(descriptor);
+    described
         .name(base)
         .flags(FontFlags::NON_SYMBOLIC)
         .bbox(corners)
@@ -732,13 +799,20 @@ fn embed(pdf: &mut Pdf, font: Ref, base: Name<'_>, embedded: &Font) -> Result<()
         .ascent(f32::from(hhea.ascender().to_i16()))
         .descent(f32::from(hhea.descender().to_i16()))
         .cap_height(f32::from(cap_height))
-        .stem_v(80.0)
-        .font_file2(file);
-    let length = i32::try_from(embedded.data.len()).map_err(|e| broken(e.to_string()))?;
-    pdf.stream(file, embedded.data).pair(Name(b"Length1"), length);
+        .stem_v(80.0);
+    if postscript {
+        described.font_file3(file);
+        described.finish();
+        pdf.stream(file, &data).pair(Name(b"Subtype"), Name(b"OpenType"));
+    } else {
+        described.font_file2(file);
+        described.finish();
+        let length = i32::try_from(data.len()).map_err(|e| broken(e.to_string()))?;
+        pdf.stream(file, &data).pair(Name(b"Length1"), length);
+    }
     let mut map = UnicodeCmap::new(Name(b"Custom"), system);
-    for (glyph, c) in &embedded.used {
-        map.pair(*glyph, *c);
+    for (code, (c, _)) in &embedded.used {
+        map.pair(*code, *c);
     }
     pdf.cmap(cmap, &map.finish());
     Ok(())
@@ -798,8 +872,8 @@ fn place(canvas: &mut Canvas, view: [f32; 4], paths: &[logo::Path]) {
 }
 
 /// The pages of this content.
-fn paint(content: &Content, logo: Option<&Drawing>) -> Result<Vec<u8>, Fail> {
-    let mut sheet = Sheet::new(content, logo)?;
+fn paint(content: &Content, logo: Option<&Drawing>, extra: &Fonts) -> Result<Vec<u8>, Fail> {
+    let mut sheet = Sheet::new(content, logo, extra)?;
     sheet.mark();
     sheet.code()?;
     let dated = sheet.heading();
@@ -817,9 +891,15 @@ fn paint(content: &Content, logo: Option<&Drawing>) -> Result<Vec<u8>, Fail> {
     sheet.finish()
 }
 
-/// The PDF of an invoice. `qr_url` is that of its record, and `logo` the one that its document names.
-pub(crate) fn render(document: &Document, qr_url: &str, env: Env, logo: Option<&Drawing>) -> Result<Vec<u8>, Fail> {
-    paint(&of(document, qr_url, env), logo)
+/// The PDF of an invoice. `qr_url` is that of its record, `logo` and `extra` the ones that its document names.
+pub(crate) fn render(
+    document: &Document,
+    qr_url: &str,
+    env: Env,
+    logo: Option<&Drawing>,
+    extra: &Fonts,
+) -> Result<Vec<u8>, Fail> {
+    paint(&of(document, qr_url, env), logo, extra)
 }
 
 /// Makes the file hold these bytes: it appears whole or not at all. What it held before, if anything else, is kept in
