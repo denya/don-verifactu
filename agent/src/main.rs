@@ -419,9 +419,11 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
 fn said_of(journal: &Journal, request: &input::SealRequest) -> Vec<String> {
     let mut said: Vec<String> = issue::doubts(&request.invoice).into_iter().map(str::to_owned).collect();
     let number = &request.invoice.number;
-    if !journal.entries.iter().any(|e| &e.record.number == number) {
+    if let Ok(date) = verifactu_core::Date::parse("issueDate", &request.invoice.issue_date)
+        && !journal.entries.iter().any(|e| &e.record.number == number)
+    {
         // A series that does not fit is refused by the sealing itself.
-        series::of_number(journal, request.series.as_deref(), number, &mut said).map(drop).unwrap_or_default();
+        series::of_number(journal, request.series.as_deref(), number, date.year(), &mut said).map(drop).unwrap_or_default();
     }
     said
 }

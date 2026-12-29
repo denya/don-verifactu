@@ -24,11 +24,13 @@ use crate::journal::{Event, Journal};
 struct Filed {
     year: i64,
     accepted_at: i64,
-    /// When the first message that gave the date was answered, whatever the answer said.
-    sent_at: Option<i64>,
+    /// When a message that gave the date was first answered. The answer may have refused it: it settles nothing.
+    #[serde(rename = "sentAt")]
+    _sent_at: Option<i64>,
 }
 
 /// Takes the notice of an earlier version into the journal, once: one event, so that a cut leaves all of it or nothing.
+/// The file does not tell whether the AEAT took the notice, so it is kept as one whose outcome is unknown.
 pub(crate) fn take_in(journal: &mut Journal, dir: &Path) -> Result<(), Fail> {
     if journal.notice_taken_in {
         return Ok(());
@@ -39,19 +41,11 @@ pub(crate) fn take_in(journal: &mut Journal, dir: &Path) -> Result<(), Fail> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => None,
     };
-    let Some(Filed { year, accepted_at, sent_at }) = filed else {
+    let Some(Filed { year, accepted_at, .. }) = filed else {
         journal.unreadable_notice = Some(file);
         return Ok(());
     };
-    // Every message of that year that left after the person's yes gave the date.
-    let gave: Vec<bool> = journal
-        .messages
-        .iter()
-        .filter(|(at, _)| *at >= accepted_at && year_of(*at) == year)
-        .map(|(_, accepted)| *accepted)
-        .collect();
-    let carried = sent_at.is_some() || !gave.is_empty();
-    journal.append(Event::LeaveFile { year, accepted_at, carried, confirmed: gave.contains(&true) })
+    journal.append(Event::LeaveFile { year, accepted_at })
 }
 
 /// Refuses while the notice of an earlier version cannot be understood: it may have closed the real service.

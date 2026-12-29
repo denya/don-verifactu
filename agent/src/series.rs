@@ -1,10 +1,13 @@
 //! Series and running numbers (arts. 6.1.a and 7.1.a of RD 1619/2012).
 //!
-//! The series of an invoice is that of its first record, and only that record moves the count of the series: corrections
-//! and cancellations of it move nothing. The series is what the person named in «series», or else what goes before the
-//! digits at the end of a number, decided once, when the invoice is recorded. Records of earlier versions of this program
-//! may not keep it: where the number of one reads two ways and later invoices do not tell which, no number is given until
-//! the person says one. Numbers are compared as strings of digits, so none is too long to be followed.
+//! Every record keeps the series that its invoice was issued in, and only a new invoice moves the count of a series: a
+//! correction of a record and a cancellation carry the series of the first one. The series is what the person named in
+//! «series», or else what goes before the digits at the end of a number, decided once, when the invoice is recorded.
+//! Numbers are compared as strings of digits, so none is too long to be followed.
+//!
+//! Nothing is read from the number of an invoice that keeps no series: one of an earlier version of this program, or one
+//! whose number does not end in digits. It moves no count. A series that its number begins with is numbered again only once
+//! the person has said both the series and the number.
 use std::collections::HashSet;
 
 use verifactu_core::Date;
@@ -67,108 +70,24 @@ fn kept(entry: &Entry) -> Option<&str> {
     entry.record.series.as_deref().or_else(in_document)
 }
 
-/// The first record of each invoice.
-fn originals(journal: &Journal) -> Vec<&Entry> {
-    let mut seen = HashSet::new();
-    let alta = journal.entries.iter().filter(|e| e.record.operation == Operation::Alta);
-    alta.filter(|e| seen.insert(e.record.number.as_str())).collect()
-}
-
-/// Every series that a number can be of: what goes before its last digits and, unless those begin with a zero, what ends
-/// among them in a year or before a run of zeros. «B20260017» is 20260017 of «B» or 0017 of «B2026».
-fn readings(number: &str) -> Vec<&str> {
-    let base = series_of(number);
-    let mut found = vec![base];
-    let rest = number.strip_prefix(base).unwrap_or_default();
-    if rest.starts_with('0') {
-        return found;
+/// The digits that follow a series in the number of an invoice that keeps it. Only a record that registers one counts.
+fn counter<'a>(entry: &'a Entry, series: &str) -> Option<&'a str> {
+    if entry.record.operation != Operation::Alta || kept(entry) != Some(series) {
+        return None;
     }
-    for (at, next) in rest.char_indices().skip(1) {
-        let head = rest.get(..at).unwrap_or_default();
-        let year = at == 4 && (head.starts_with("19") || head.starts_with("20"));
-        let filled = at > 1 && next == '0' && !head.ends_with('0') && rest.len().saturating_sub(at) > 2;
-        if year || filled {
-            found.extend(number.get(..base.len().saturating_add(at)));
-        }
-    }
-    found
+    entry.record.number.strip_prefix(series).filter(|rest| digits(rest))
 }
 
-/// The series that an invoice whose records keep none can be of, as far as the invoices after it tell: one that was given
-/// the number following it settles it, and one that was given a number not after it rules that series out.
-fn possible<'a>(old: &'a Entry, later: &[&Entry]) -> Vec<&'a str> {
-    let number = old.record.number.as_str();
-    let (mut open, mut followed) = (Vec::new(), Vec::new());
-    for series in readings(number) {
-        let Some(own) = number.strip_prefix(series).filter(|rest| digits(rest)) else {
-            continue;
-        };
-        let theirs: Vec<&str> = later
-            .iter()
-            .filter(|e| kept(e) == Some(series))
-            .filter_map(|e| e.record.number.strip_prefix(series).filter(|rest| digits(rest)))
-            .collect();
-        let next = after(own);
-        if theirs.iter().any(|c| value(c) == value(&next)) {
-            followed.push(series);
-        }
-        if !theirs.iter().any(|c| value(c) <= value(own)) {
-            open.push(series);
-        }
-    }
-    if followed.is_empty() { open } else { followed }
+/// The year and more digits can be read as a series that ends in the year: «B20260017» is 20260017 of «B» or 0017 of «B2026».
+fn also_read_as(number: &str, year: i64) -> Option<String> {
+    let series = series_of(number);
+    let year = year.to_string();
+    let rest = number.strip_prefix(series)?.strip_prefix(&year)?;
+    (!rest.is_empty()).then(|| format!("{series}{year}"))
 }
 
-/// An old invoice that may or may not be of a series.
-struct Doubt<'a> {
-    number: &'a str,
-    other: &'a str,
-}
-
-/// The invoices of a series, by their digits: the last one that is of it for certain, and those that may be and would
-/// come after it.
-struct Count<'a> {
-    members: HashSet<&'a str>,
-    last: Option<&'a str>,
-    doubts: Vec<Doubt<'a>>,
-}
-
-fn count<'a>(journal: &'a Journal, series: &str) -> Count<'a> {
-    let originals = originals(journal);
-    let mut count = Count { members: HashSet::new(), last: None, doubts: Vec::new() };
-    for (place, entry) in originals.iter().enumerate() {
-        let number = entry.record.number.as_str();
-        let mut other = None;
-        match kept(entry) {
-            Some(own) if own != series => continue,
-            Some(_) => {}
-            None => {
-                let later = originals.get(place.saturating_add(1)..).unwrap_or_default();
-                let among = possible(entry, later);
-                if !among.contains(&series) {
-                    continue;
-                }
-                other = among.into_iter().find(|one| *one != series);
-            }
-        }
-        count.members.insert(number);
-        let Some(rest) = number.strip_prefix(series).filter(|rest| digits(rest)) else {
-            continue;
-        };
-        match other {
-            Some(other) => count.doubts.push(Doubt { number, other }),
-            None if count.last.is_none_or(|last| value(rest) > value(last)) => count.last = Some(rest),
-            None => {}
-        }
-    }
-    let last = count.last.map(value);
-    let beyond = |d: &Doubt| d.number.strip_prefix(series).is_some_and(|rest| last.is_none_or(|last| value(rest) > last));
-    count.doubts.retain(beyond);
-    count
-}
-
-fn guessed(number: &str, series: &str) -> Option<String> {
-    let other = readings(number).into_iter().find(|other| *other != series)?;
+fn guessed(number: &str, series: &str, year: i64) -> Option<String> {
+    let other = also_read_as(number, year).filter(|other| other != series)?;
     Some(format!(
         "sin «series», «{number}» se ha leído como de la serie «{series}»: si es de la serie «{other}», dígalo en «series»"
     ))
@@ -180,6 +99,7 @@ pub(crate) fn of_number(
     journal: &Journal,
     stated: Option<&str>,
     number: &str,
+    year: i64,
     warnings: &mut Vec<String>,
 ) -> Result<String, Fail> {
     let series = match stated {
@@ -196,7 +116,7 @@ pub(crate) fn of_number(
         return Err(Fail::new(Class::InvalidInput, "series", "«number» es la serie seguida de las cifras de su numeración"));
     }
     if stated.is_none() {
-        warnings.extend(guessed(number, series));
+        warnings.extend(guessed(number, series, year));
     }
     Ok(series.to_owned())
 }
@@ -233,6 +153,37 @@ fn after(counter: &str) -> String {
     next.into_iter().rev().collect()
 }
 
+fn next_in(journal: &Journal, series: &str) -> Option<String> {
+    journal.entries.iter().filter_map(|e| counter(e, series)).max_by_key(|c| value(c)).map(after)
+}
+
+/// An invoice without a series whose number begins like this one, with no invoice of the series issued after it.
+fn unsettled<'a>(journal: &'a Journal, series: &str) -> Option<&'a str> {
+    let (mut seen, mut open) = (HashSet::new(), None);
+    // The first record of each invoice: what is recorded about it later says nothing of where its series stands.
+    for entry in journal.entries.iter().filter(|e| e.record.operation == Operation::Alta) {
+        let number = entry.record.number.as_str();
+        if !seen.insert(number) {
+            continue;
+        }
+        match kept(entry) {
+            Some(own) if own == series => open = None,
+            None if number.starts_with(series) => open = Some(number),
+            _ => {}
+        }
+    }
+    open
+}
+
+fn ask_for_both(old: &str, series: &str) -> Fail {
+    let message = format!(
+        "«{old}» no tiene serie guardada (es de una versión anterior de este programa, o su número no acaba en cifras) y \
+         empieza como la serie «{series}»: no se sabe por qué número va. Pregunte a la persona cuál es el último número usado \
+         en esa serie y repita con «series»: «{series}» y «number»: el siguiente a ese"
+    );
+    taken("ambiguous_series", message)
+}
+
 fn taken(code: &'static str, message: String) -> Fail {
     Fail::new(Class::Conflict, code, message)
 }
@@ -242,57 +193,45 @@ fn bad_number(message: &str) -> Fail {
 }
 
 /// A number that the person gives, and its series.
-fn by_hand(journal: &Journal, series: Option<&str>, number: &str, warnings: &mut Vec<String>) -> Result<(String, String), Fail> {
+fn by_hand(
+    journal: &Journal,
+    series: Option<&str>,
+    number: &str,
+    year: i64,
+    warnings: &mut Vec<String>,
+) -> Result<(String, String), Fail> {
     let wrong =
         || bad_number("«number» es la serie seguida de las cifras de su numeración correlativa (art. 6.1.a RD 1619/2012)");
-    let series = of_number(journal, series, number, warnings).map_err(|_| wrong())?;
+    let stated = series.is_some();
+    let series = of_number(journal, series, number, year, warnings).map_err(|_| wrong())?;
     let series = series.as_str();
     let asked = number.strip_prefix(series).filter(|rest| digits(rest)).ok_or_else(wrong)?;
     // A series with nothing here starts where the issuer says; after that only the next one follows. A number that is
     // already there is refused as used, further down and by the journal.
     let used = journal.entries.iter().any(|e| e.record.number.eq_ignore_ascii_case(number));
-    let count = count(journal, series);
-    let doubtful = count.doubts.iter().filter_map(|d| d.number.strip_prefix(series));
-    let next: Vec<String> = count.last.into_iter().chain(doubtful).map(after).collect();
-    if count.last.is_some() && !used && next.iter().all(|next| value(asked) != value(next)) {
-        let next: Vec<String> = next.iter().map(|next| format!("{series}{next}")).collect();
+    let old = unsettled(journal, series);
+    if let Some(old) = old.filter(|_| !stated) {
+        return Err(ask_for_both(old, series));
+    }
+    if let Some(next) = next_in(journal, series).filter(|_| old.is_none())
+        && value(asked) != value(&next)
+        && !used
+    {
         let message = format!(
-            "en la serie «{series}» sigue la {}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD \
-             1619/2012). Si la suya es otra serie, dígala en «series»",
-            next.join(" o la ")
+            "en la serie «{series}» sigue la {next}: la numeración es correlativa dentro de cada serie (art. 6.1.a RD \
+             1619/2012). Si la suya es otra serie, dígala en «series»"
         );
         return Err(taken("not_next", message));
     }
     Ok((number.to_owned(), series.to_owned()))
 }
 
-/// The next number of a series, unless a record of it has a number that cannot be read.
+/// The next number of a series.
 fn automatic(journal: &Journal, series: String) -> Result<(String, String), Fail> {
-    let unreadable = |e: &&Entry| {
-        kept(e).is_none()
-            && e.record.number.strip_prefix(&series).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_digit()) && !rest.ends_with(|c: char| c.is_ascii_digit())
-            })
-    };
-    if let Some(e) = journal.entries.iter().find(unreadable) {
-        let message = format!(
-            "el registro «{}» empieza como la serie «{series}», pero su número no se puede leer: diga «number»",
-            e.record.number
-        );
-        return Err(taken("not_next", message));
+    if let Some(old) = unsettled(journal, &series) {
+        return Err(ask_for_both(old, &series));
     }
-    let count = count(journal, &series);
-    if let Some(Doubt { number, other }) = count.doubts.last() {
-        let as_of = |series: &str| format!("el {} de la serie «{series}»", number.strip_prefix(series).unwrap_or_default());
-        let message = format!(
-            "«{number}» es de una versión de este programa que no guardaba la serie: puede ser {} o {}. Para no saltar ni \
-             repetir un número, diga «number» (el número completo) esta vez",
-            as_of(&series),
-            as_of(other)
-        );
-        return Err(taken("ambiguous_series", message));
-    }
-    let next = count.last.map_or_else(|| "0001".to_owned(), after);
+    let next = next_in(journal, &series).unwrap_or_else(|| "0001".to_owned());
     let number = format!("{series}{next}");
     if let Some(e) = journal.entries.iter().find(|e| e.record.number == number) {
         let other = kept(e).map_or_else(String::new, |own| format!(" en la serie «{own}»"));
@@ -315,7 +254,7 @@ pub(crate) fn number(
 ) -> Result<(String, String), Fail> {
     let year = date.year();
     let (number, series) = match number {
-        Some(number) => by_hand(journal, series, number, warnings)?,
+        Some(number) => by_hand(journal, series, number, year, warnings)?,
         None => automatic(journal, series.map_or_else(|| format!("{}{year}-", sort.letter()), str::to_owned))?,
     };
     // The documents are files, and the file system may not tell capitals from small letters.
@@ -324,8 +263,7 @@ pub(crate) fn number(
         return Err(taken("number_used", message));
     }
     let this_year = |e: &Entry| e.record.issue_date.starts_with(&format!("{year:04}-"));
-    let members = count(journal, &series).members;
-    let same: Vec<&Entry> = journal.entries.iter().filter(|e| members.contains(e.record.number.as_str())).collect();
+    let same: Vec<&Entry> = journal.entries.iter().filter(|e| kept(e) == Some(series.as_str())).collect();
     let others =
         |wanted: &dyn Fn(Sort, &Entry) -> bool| same.iter().any(|e| sort_of(&e.record.xml).is_some_and(|s| wanted(s, e)));
     // Art. 6.1.a: corrective invoices made under it have series of their own. Art. 7.1.a: in one year, those made under
@@ -353,8 +291,8 @@ pub(crate) fn number(
         ));
     }
     let elsewhere =
-        |e: &&Entry| kept(e).is_some_and(|own| own != series) && readings(&e.record.number).contains(&series.as_str());
-    if let Some(e) = originals(journal).into_iter().find(|e| elsewhere(e) && same.is_empty()) {
+        |e: &&Entry| kept(e).is_some_and(|own| own != series) && also_read_as(&e.record.number, year) == Some(series.clone());
+    if let Some(e) = journal.entries.iter().find(|e| elsewhere(e) && same.is_empty()) {
         warnings.push(format!(
             "«{}», de la serie «{}», también se lee como de la serie «{series}»: si «{series}» sigue esa numeración, diga «number»",
             e.record.number,
