@@ -85,7 +85,7 @@ fn ask_password() -> Result<String, Fail> {
         return Ok(rpassword::prompt_password("Contraseña del certificado: ")?);
     }
     if !cfg!(target_os = "macos") {
-        return Err(fail("no_terminal", "ejecute este mandato en un terminal para escribir la contraseña"));
+        return Err(fail("no_terminal", "ejecute este comando en un terminal para escribir la contraseña"));
     }
     let script = "text returned of (display dialog \"Contraseña del certificado para VERI*FACTU. \
                   Se guarda en el Llavero de este Mac; el asistente no la ve.\" default answer \"\" \

@@ -17,12 +17,16 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 use crate::answer::read;
-use crate::config::{Config, Issuer, Producer};
+use crate::config::{Config, Issuer};
+use crate::declaration;
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Entry, Journal, Status};
 use crate::send::{Transport, Turn, http_date, message, question, settle, turn};
-use crate::{cert, go_live_blockers, seal};
+use crate::{cert, seal};
+
+mod declare;
+mod issue;
 
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
 
@@ -48,6 +52,8 @@ fn config() -> Config {
         installation: "1".into(),
         certificate: None,
         live: None,
+        declared: None,
+        home: PathBuf::new(),
     }
 }
 
@@ -56,7 +62,7 @@ fn invoice(number: &str) -> Value {
         "requestId": number, "environment": "test",
         "invoice": {
             "issuerNif": "89890001K", "number": number, "issueDate": "2026-12-29", "type": "F1",
-            "description": "Servicios", "recipient": { "name": "CLIENTE", "nif": "A28015865" },
+            "description": "Servicios", "recipient": { "name": "CLIENTE", "nif": "89890002E" },
             "lines": [{ "treatment": "S1", "baseCents": 10_000, "rateBps": 2100, "taxCents": 2100 }],
             "totalCents": 12_100
         }
@@ -198,7 +204,7 @@ fn wrong_requests_leave_no_trace() {
         seal_at(&t.0, r, NOW).unwrap_err()
     };
     assert_eq!(with("/invoice/totalCents", 12_101.into()).code, "totalCents");
-    assert_eq!(with("/invoice/issuerNif", "A28015865".into()).code, "issuerNif");
+    assert_eq!(with("/invoice/issuerNif", "89890002E".into()).code, "issuerNif");
     assert_eq!(with("/invoice/issueDate", "2026-12-30".into()).code, "issueDate");
     assert_eq!(with("/invoice/lines/0/rateBps", 1900.into()).code, "rateBps");
     let mut unknown = invoice("F-1");
@@ -214,9 +220,9 @@ fn records_chain_across_series_and_a_clock_set_back() {
     let t = Temp::new("chain");
     issue(&t.0, "F-1");
     issue(&t.0, "R-1");
-    // A few seconds keep the order; after a real correction the record says the true time.
+    // A minute keeps the order; a clock that lags more seals nothing, rather than a time before the last one.
     assert_eq!(seal_at(&t.0, invoice("F-2"), NOW - 60).unwrap().record.sealed_at, NOW);
-    assert_eq!(seal_at(&t.0, invoice("F-3"), NOW - 3600).unwrap().record.sealed_at, NOW - 3600);
+    assert_eq!(seal_at(&t.0, invoice("F-3"), NOW - 3600).unwrap_err().code, "clock");
     let journal = Journal::open(&t.0).unwrap();
     assert!(journal.entries[0].record.xml.contains("<sf:PrimerRegistro>S</sf:PrimerRegistro>"));
     assert!(journal.entries[2].record.xml.contains(&journal.entries[1].record.hash));
@@ -591,7 +597,7 @@ fn the_pause_is_the_one_that_the_aeat_asks_for() {
 fn the_word_of_a_person_does_not_open_the_real_service() {
     let t = Temp::new("gate");
     let dir = t.0.join("test");
-    let blocked = || go_live_blockers(&t.0, &config()).unwrap().iter().any(|b| b.starts_with("test:"));
+    let blocked = || Config { home: t.0.clone(), ..config() }.blockers().iter().any(|b| b.starts_with("test:"));
     issue(&dir, "F-1");
     assert!(blocked());
     send(&dir, &Pretend::says(DUPLICATE), NOW).unwrap();
@@ -663,12 +669,25 @@ fn a_refused_certificate_keeps_the_queue() {
 
 #[test]
 fn each_version_opens_the_real_service_anew() {
-    let live = |version: &str| Config { live: Some(version.to_owned()), ..config() };
-    assert_eq!(live("0.0.1").admits(Env::Production).unwrap_err().code, "not_live");
-    assert!(live("0.0.1").admits(Env::Test).is_ok());
-    // This version also needs the producer's signature.
-    let signed = Producer::load().unwrap().missing().is_empty();
-    assert_eq!(live(env!("CARGO_PKG_VERSION")).admits(Env::Production).is_ok(), signed);
+    let t = Temp::new("versions");
+    config().save(&t.0).unwrap();
+    declaration::sign(&t.0, serde_json::from_value(person()).unwrap(), NOW).unwrap();
+    issue(&t.0.join("test"), "F-1");
+    send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
+    Config::load(&t.0).unwrap().accept_real_service().unwrap();
+    let live = Config::load(&t.0).unwrap();
+    assert!(live.admits(Env::Production).is_ok());
+    let older = Config { live: Some("0.0.1".to_owned()), ..live };
+    assert_eq!(older.admits(Env::Production).unwrap_err().code, "not_live");
+    assert!(older.admits(Env::Test).is_ok());
+}
+
+/// Made-up data of who signs the declaración responsable.
+fn person() -> Value {
+    json!({
+        "name": "PERSONA DE PRUEBA", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona",
+        "place": "Barcelona, España", "role": "integrator",
+    })
 }
 
 #[test]
@@ -742,7 +761,7 @@ fn satisfies(envelope: &str, schema: &str) {
 fn the_messages_satisfy_the_schemas() {
     let t = Temp::new("schema");
     let entries = vec![issue(&t.0, "F-1"), issue(&t.0, "F-2")];
-    satisfies(&message(&config().issuer, true, &entries).unwrap(), "SuministroLR.xsd");
+    satisfies(&message(&config().issuer, None, true, &entries).unwrap(), "SuministroLR.xsd");
     satisfies(&question(&config().issuer, "F-1", "2026", "12").unwrap(), "ConsultaLR.xsd");
 }
 

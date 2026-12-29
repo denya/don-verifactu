@@ -337,6 +337,7 @@ fn build_valid_chain(len: usize, seed: u64) -> Vec<SealedItem> {
             hash: sealed.link.hash.to_string(),
             qr_url: None,
             xml: sealed.xml,
+            document: None,
         };
         prev_link = Some(sealed.link);
         items.push(SealedItem { record, lean_json });
@@ -467,6 +468,7 @@ fn dummy_record(seq: usize) -> Record {
         hash: format!("{seq:064X}"),
         qr_url: None,
         xml: format!("<sf:RegistroAlta><sf:Version>0.1.0</sf:Version><seq>{seq}</seq></sf:RegistroAlta>"),
+        document: None,
     }
 }
 

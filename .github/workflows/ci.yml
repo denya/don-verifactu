@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-utils poppler-utils
       - run: rustup toolchain install 1.89 --profile minimal -c clippy,rustfmt && rustup default 1.89
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets

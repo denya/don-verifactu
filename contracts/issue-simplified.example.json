@@ -1,0 +1,6 @@
+{
+  "requestId": "order-1002",
+  "environment": "test",
+  "simplified": true,
+  "lines": [{ "description": "Manual impreso", "quantity": 2, "unitPriceCents": 1999, "rateBps": 400 }]
+}

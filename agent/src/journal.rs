@@ -39,6 +39,10 @@ pub(crate) struct Record {
     pub(crate) hash: String,
     pub(crate) qr_url: Option<String>,
     pub(crate) xml: String,
+    /// What the printed invoice says, for those that this program numbered and prints («issue»). Kept as it was written, so
+    /// that a version of another shape still reads the journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) document: Option<serde_json::Value>,
 }
 
 impl Record {

@@ -1,4 +1,4 @@
-//! Settings of this installation and the producer's declaration.
+//! Settings of this installation.
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -6,11 +6,58 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use verifactu_core::{Nif, Software, Text};
 
+use crate::declaration::{self, Declaration, Release};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
+use crate::journal::{Journal, Status};
 
-const PRODUCER: &str = include_str!("../../declarations/producer.json");
-const TEMPLATE: &str = include_str!("../../declarations/template.txt");
+/// What only the printed invoice needs. Apart from `config.json`, which an older version of the program must still read.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Printed {
+    address: String,
+}
+
+/// The issuer's address, when the person has given it.
+pub(crate) fn address(home: &Path) -> Result<Option<String>, Fail> {
+    match fs::read(home.join("issuer.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice::<Printed>(&bytes)?.address)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) fn save_address(home: &Path, address: &str) -> Result<(), Fail> {
+    write(home, "issuer.json", &serde_json::to_vec_pretty(&Printed { address: address.to_owned() })?)
+}
+
+/// Replaces a file of the installation: it is there whole or as it was.
+pub(crate) fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
+    let next = home.join(format!("{name}.new"));
+    let mut file = File::create(&next)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(next, home.join(name))?;
+    File::open(home)?.sync_all()?;
+    Ok(())
+}
+
+/// Forgets the person's yes to the real service unless it was given to this version and to the declaration of this digest.
+/// Once either has changed, putting the old one back does not bring the yes back.
+pub(crate) fn keep_yes_only_for(home: &Path, digest: Option<&str>) -> Result<(), Fail> {
+    let file = home.join("go-live.json");
+    let kept = match fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice::<GoLive>(&bytes).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if kept.is_some_and(|k| k.version == env!("CARGO_PKG_VERSION") && digest == Some(k.declaration.as_str())) {
+        return Ok(());
+    }
+    fs::remove_file(file)?;
+    File::open(home)?.sync_all()?;
+    Ok(())
+}
 
 /// The taxpayer whose invoices this installation records.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -30,12 +77,30 @@ pub(crate) struct Config {
     pub(crate) certificate: Option<PathBuf>,
     /// Version of this program with which the person accepted to go live.
     pub(crate) live: Option<String>,
+    /// The producer's declaration for this version, if somebody has signed one. It is not part of `config.json`.
+    #[serde(skip)]
+    pub(crate) declared: Option<Declaration>,
+    /// The folder that this was read from.
+    #[serde(skip)]
+    pub(crate) home: PathBuf,
+}
+
+/// What the person accepted when going live, apart from `config.json`, which an older version must still read.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GoLive {
+    version: String,
+    /// Digest of the declaration under which the person said yes.
+    declaration: String,
 }
 
 impl Config {
     pub(crate) fn load(home: &Path) -> Result<Self, Fail> {
         match fs::read(home.join("config.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let declared = declaration::current(home)?;
+                Ok(Self { declared, home: home.to_owned(), ..serde_json::from_slice(&bytes)? })
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(Fail::new(Class::Setup, "not_set_up", "ejecute primero «verifactu setup»"))
             }
@@ -48,23 +113,68 @@ impl Config {
         // The journals name the taxpayer's customers: nobody else on this computer reads them.
         #[cfg(unix)]
         fs::set_permissions(home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        let next = home.join("config.json.new");
-        let mut file = File::create(&next)?;
-        file.write_all(&serde_json::to_vec_pretty(self)?)?;
-        file.sync_all()?;
-        fs::rename(next, home.join("config.json"))?;
-        File::open(home)?.sync_all()?;
-        Ok(())
+        write(home, "config.json", &serde_json::to_vec_pretty(self)?)
     }
 
-    /// Whether the person accepted to go live with this very version, and the producer signed for it.
-    pub(crate) fn is_live(&self) -> Result<bool, Fail> {
-        Ok(self.live.as_deref() == Some(env!("CARGO_PKG_VERSION")) && Producer::load()?.missing().is_empty())
+    /// Keeps the person's yes to the real service: to this version, under this declaration.
+    pub(crate) fn accept_real_service(&mut self) -> Result<(), Fail> {
+        let declared = self.declared.as_ref().ok_or_else(|| Fail::new(Class::Setup, "not_ready", "falta la declaración"))?;
+        let accepted = GoLive { version: env!("CARGO_PKG_VERSION").to_owned(), declaration: declared.digest.clone() };
+        write(&self.home, "go-live.json", &serde_json::to_vec_pretty(&accepted)?)?;
+        self.live = Some(accepted.version);
+        self.save(&self.home)
+    }
+
+    /// Ends for good a yes that was given to another version or another declaration than the ones seen now. Only under the
+    /// lock of the real journal.
+    pub(crate) fn forget_stale_yes(&self) -> Result<(), Fail> {
+        keep_yes_only_for(&self.home, self.declared.as_ref().map(|d| d.digest.as_str()))
+    }
+
+    /// Whether the yes that is kept was given to this version and to the declaration that counts now.
+    fn accepted(&self) -> bool {
+        let kept = fs::read(self.home.join("go-live.json")).ok();
+        let kept: Option<GoLive> = kept.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let declared = self.declared.as_ref().map(|d| d.digest.as_str());
+        let version = env!("CARGO_PKG_VERSION");
+        self.live.as_deref() == Some(version)
+            && kept.is_some_and(|k| k.version == version && declared == Some(k.declaration.as_str()))
+    }
+
+    /// Whether the test service has itself accepted a record of this version. The word of a person is not a test.
+    fn tested(&self) -> bool {
+        let dir = self.home.join("test");
+        let version = format!("<sf:Version>{}</sf:Version>", env!("CARGO_PKG_VERSION"));
+        // Looking does not make the journal.
+        dir.join("journal.jsonl").is_file()
+            && Journal::open(&dir).is_ok_and(|journal| {
+                journal.entries.iter().any(|e| e.status == Status::Accepted && !e.stated && e.record.xml.contains(&version))
+            })
+    }
+
+    /// What stands between this installation and the real service, read anew from the disk.
+    pub(crate) fn blockers(&self) -> Vec<String> {
+        let mut missing = Vec::new();
+        if self.declared.is_none() {
+            missing.push("declaration: no hay una declaración responsable de esta versión firmada y sin cambios".to_owned());
+        }
+        if !self.tested() {
+            missing.push("test: ningún registro de esta versión aceptado por el entorno de pruebas de la AEAT".to_owned());
+        }
+        if !self.accepted() {
+            missing.push("go-live: la persona aún no ha aceptado con esta versión y esta declaración".to_owned());
+        }
+        missing
+    }
+
+    /// Whether the real service is open: nothing is missing, whatever was so before.
+    pub(crate) fn is_live(&self) -> bool {
+        self.blockers().is_empty()
     }
 
     /// Lets a new record through to the real service, or not. Tests are always open.
     pub(crate) fn admits(&self, env: Env) -> Result<(), Fail> {
-        if env == Env::Test || self.is_live()? {
+        if env == Env::Test || self.is_live() {
             Ok(())
         } else {
             Err(Fail::new(Class::Setup, "not_live", "el entorno real está cerrado: vea «verifactu doctor»"))
@@ -73,17 +183,14 @@ impl Config {
 
     /// The block that identifies this system in every record.
     pub(crate) fn software(&self, env: Env) -> Result<Software, Fail> {
-        let p = Producer::load()?;
-        // The AEAT's test service needs some existing tax id. Until the producer has one, its tests use the taxpayer's.
-        let (name, nif) = match (&p.nif, env) {
-            (Some(nif), _) => (p.name.as_str(), nif.as_str()),
+        let release = Release::load()?;
+        let (system, id) = release.system();
+        // The AEAT's test service needs some existing tax id. Until somebody has signed, its tests use the taxpayer's.
+        let (name, nif) = match (&self.declared, env) {
+            (Some(declared), _) => (declared.name.as_str(), declared.nif.as_str()),
             (None, Env::Test) => (self.issuer.name.as_str(), self.issuer.nif.as_str()),
             (None, Env::Production) => {
-                return Err(Fail::new(
-                    Class::Setup,
-                    "producer_incomplete",
-                    "la declaración responsable no tiene el NIF del productor",
-                ));
+                return Err(Fail::new(Class::Setup, "producer_incomplete", "nadie ha firmado la declaración responsable"));
             }
         };
         let suffix = match env {
@@ -93,61 +200,10 @@ impl Config {
         Ok(Software {
             producer: Text::new("producer", name)?,
             producer_nif: Nif::new(nif)?,
-            name: Text::new("system", &p.system)?,
-            id: Text::new("systemId", &p.id)?,
+            name: Text::new("system", system)?,
+            id: Text::new("systemId", id)?,
             version: Text::new("version", env!("CARGO_PKG_VERSION"))?,
             installation: Text::new("installation", &format!("{}-{suffix}", self.installation))?,
         })
-    }
-}
-
-/// `declarations/producer.json`, compiled into the program: each release carries its own declaration.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Producer {
-    #[serde(rename = "producer")]
-    name: String,
-    nif: Option<String>,
-    address: Option<String>,
-    contact: Option<String>,
-    system: String,
-    id: String,
-    signed_on: Option<String>,
-    signed_version: Option<String>,
-    place: Option<String>,
-}
-
-impl Producer {
-    pub(crate) fn load() -> Result<Self, Fail> {
-        Ok(serde_json::from_str(PRODUCER)?)
-    }
-
-    /// What art. 15.1 of Orden HAC/1177/2024 asks for and is not there yet.
-    pub(crate) fn missing(&self) -> Vec<&'static str> {
-        [("nif", &self.nif), ("address", &self.address), ("signedOn", &self.signed_on), ("place", &self.place)]
-            .into_iter()
-            .filter_map(|(name, value)| value.as_deref().is_none_or(|v| v.trim().is_empty()).then_some(name))
-            .chain((self.signed_version.as_deref() != Some(env!("CARGO_PKG_VERSION"))).then_some("signedVersion"))
-            .collect()
-    }
-
-    /// The declaration, or a draft that says that it is one.
-    pub(crate) fn text(&self) -> String {
-        let or = |v: &Option<String>| v.clone().unwrap_or_else(|| "[PENDIENTE]".to_owned());
-        let body = [
-            ("{system}", self.system.clone()),
-            ("{id}", self.id.clone()),
-            ("{version}", env!("CARGO_PKG_VERSION").to_owned()),
-            ("{producer}", self.name.clone()),
-            ("{nif}", or(&self.nif)),
-            ("{address}", or(&self.address)),
-            ("{contact}", self.contact.clone().unwrap_or_else(|| "Ninguna".to_owned())),
-            ("{signedOn}", or(&self.signed_on)),
-            ("{place}", or(&self.place)),
-            ("{repository}", env!("CARGO_PKG_REPOSITORY").to_owned()),
-        ]
-        .into_iter()
-        .fold(TEMPLATE.to_owned(), |text, (key, value)| text.replace(key, &value));
-        if self.missing().is_empty() { body } else { format!("BORRADOR SIN VALIDEZ: faltan datos del productor\n\n{body}") }
     }
 }

@@ -1,0 +1,10 @@
+{
+  "requestId": "order-1001",
+  "environment": "test",
+  "customer": { "name": "CLIENTE DE PRUEBA", "nif": "89890002E", "address": "Calle del Cliente 2, 28013 Madrid" },
+  "lines": [
+    { "description": "Servicios de consultoría", "quantity": "2.5", "unitPriceCents": 8000, "rateBps": 2100 }
+  ],
+  "irpfRateBps": 1500,
+  "notes": ["Pago por transferencia en 30 días."]
+}

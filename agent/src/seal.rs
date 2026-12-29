@@ -5,8 +5,9 @@ use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text
 use crate::answer::{DUPLICATE, Named, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
-use crate::input::{CancelRequest, SealRequest, StatedRecord, invoice_id};
+use crate::input::{CancelRequest, Env, SealRequest, StatedRecord, invoice_id};
 use crate::journal::{Entry, Event, Journal, Operation, Record, RecordResult, Status, sha256};
+use crate::{leave, paper};
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Conflict, code, message)
@@ -53,7 +54,7 @@ impl History {
 }
 
 /// The record already sealed for this request, if any.
-fn repeated<'a>(journal: &'a Journal, request_id: &str, digest: &str) -> Result<Option<&'a Entry>, Fail> {
+pub(crate) fn repeated<'a>(journal: &'a Journal, request_id: &str, digest: &str) -> Result<Option<&'a Entry>, Fail> {
     match journal.entries.iter().find(|e| e.record.request_id == request_id) {
         Some(e) if e.record.request_sha256 == digest => Ok(Some(e)),
         Some(_) => Err(conflict("request_changed", format!("la petición {request_id} ya se registró con otros datos"))),
@@ -69,6 +70,7 @@ struct New {
     qr_url: Option<String>,
     stamp: Stamp,
     sealed: Sealed,
+    document: Option<serde_json::Value>,
 }
 
 fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
@@ -84,6 +86,7 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
         hash: new.sealed.link.hash.to_string(),
         qr_url: new.qr_url,
         xml: new.sealed.xml,
+        document: new.document,
     };
     // The record is recomputed from its own XML before it is written: what is sent is what was hashed.
     if recompute(&record.xml).map(|(own, _)| own) != Named::of(&record) {
@@ -95,32 +98,70 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
 
 /// The exact time of a new record (art. 7.e of Orden HAC/1177/2024), once the last ones are seen to be in order.
 ///
-/// A clock that is set back a few seconds does not break the order of the records; after a greater correction the true time counts.
-fn stamp(journal: &Journal, now: i64) -> Result<Stamp, Fail> {
+/// A safeguard of this program, not a rule that it quotes: records follow one another in the order in which they are made,
+/// so a clock that lags more than a minute behind the last one stops the sealing until it is right. A smaller lag takes the
+/// time of the last record.
+pub(crate) fn stamp(journal: &Journal, now: i64) -> Result<Stamp, Fail> {
     if let Some(problem) = check_chain(journal.entries.get(journal.entries.len().saturating_sub(2)..).unwrap_or_default()).first()
     {
         return Err(Fail::new(Class::Store, "chain_broken", format!("registro {}: {}", problem.seq, problem.problem)));
     }
     let last = journal.entries.last().map_or(now, |e| e.record.sealed_at);
-    let unix = if last.saturating_sub(now) <= 60 { now.max(last) } else { now };
-    Ok(Stamp::new(unix))
+    let lag = last.saturating_sub(now);
+    if lag > 60 {
+        let message = format!(
+            "el reloj de este equipo va {lag} s por detrás del último registro: corríjalo antes de registrar. Es una \
+             salvaguarda de este programa, para que ningún registro lleve una hora anterior a la del que le precede"
+        );
+        return Err(Fail::new(Class::Setup, "clock", message));
+    }
+    Ok(Stamp::new(now.max(last)))
 }
 
 fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
     Ok(Text::new("reference", &journal.entries.len().to_string())?)
 }
 
+/// Nothing new for real after the last day of which the AEAT was told.
+fn still_here(config: &Config, env: Env, now: i64) -> Result<(), Fail> {
+    match env {
+        Env::Test => Ok(()),
+        Env::Production => leave::admits(&config.home.join("production"), now),
+    }
+}
+
 /// Seals the record of an invoice, or returns the one that this request already sealed.
 pub(crate) fn alta(journal: &mut Journal, config: &Config, request: SealRequest, now: i64) -> Result<Entry, Fail> {
-    match prepare(journal, config, request, now)? {
+    let digest = sha256(&serde_json::to_vec(&request)?);
+    match prepare(journal, config, request, digest, now)? {
         Prepared::Done(entry) => Ok(*entry),
         Prepared::New(fresh) => store(journal, *fresh),
     }
 }
 
+/// `alta` for an invoice that this program prints: the record and its document are one line of the journal, so neither
+/// exists without the other. The digest is that of the request that made the invoice.
+pub(crate) fn issued(
+    journal: &mut Journal,
+    config: &Config,
+    request: SealRequest,
+    digest: String,
+    document: serde_json::Value,
+    now: i64,
+) -> Result<Entry, Fail> {
+    match prepare(journal, config, request, digest, now)? {
+        Prepared::Done(entry) => Ok(*entry),
+        Prepared::New(mut fresh) => {
+            fresh.document = Some(document);
+            store(journal, *fresh)
+        }
+    }
+}
+
 /// Everything that `alta` checks, and nothing written.
 pub(crate) fn check(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<(), Fail> {
-    prepare(journal, config, request, now).map(drop)
+    let digest = sha256(&serde_json::to_vec(&request)?);
+    prepare(journal, config, request, digest, now).map(drop)
 }
 
 enum Prepared {
@@ -128,16 +169,19 @@ enum Prepared {
     New(Box<New>),
 }
 
-fn prepare(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<Prepared, Fail> {
-    let digest = sha256(&serde_json::to_vec(&request)?);
+fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: String, now: i64) -> Result<Prepared, Fail> {
     if let Some(done) = repeated(journal, &request.request_id, &digest)? {
         return Ok(Prepared::Done(Box::new(done.clone())));
     }
     config.admits(request.environment)?;
+    still_here(config, request.environment, now)?;
     let alta = request.invoice.check(&config.issuer)?;
     let stamp = stamp(journal, now)?;
     if alta.id().date > stamp.date() {
         return Err(Fail::new(Class::InvalidInput, "issueDate", "la fecha de expedición es posterior a hoy"));
+    }
+    if request.corrects_record {
+        paper::keeps(journal, &request.invoice, request.environment)?;
     }
     let history = history(journal, alta.id())?;
     let correction = match (request.corrects_record, history.last) {
@@ -154,7 +198,8 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, now: i64) -
     let sealed = seal(&alta, correction, &software, previous.as_ref(), &reference(journal)?, stamp);
     let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
     let request_id = request.request_id;
-    Ok(Prepared::New(Box::new(New { request_id, digest, operation: Operation::Alta, qr_url, stamp, sealed })))
+    let operation = Operation::Alta;
+    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, stamp, sealed, document: None })))
 }
 
 /// Seals the cancellation of an invoice that should not have been issued.
@@ -164,6 +209,7 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
         return Ok(done.clone());
     }
     config.admits(request.environment)?;
+    still_here(config, request.environment, now)?;
     let id = invoice_id(&config.issuer, &request.number, &request.issue_date)?;
     let history = history(journal, &id)?;
     let last = history.settled()?;
@@ -174,7 +220,8 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     let software = config.software(request.environment)?;
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
     let request_id = request.request_id;
-    store(journal, New { request_id, digest, operation: Operation::Cancel, qr_url: None, stamp, sealed })
+    let operation = Operation::Cancel;
+    store(journal, New { request_id, digest, operation, qr_url: None, stamp, sealed, document: None })
 }
 
 /// Settles a record that the program cannot settle, with what a person has seen at the AEAT.

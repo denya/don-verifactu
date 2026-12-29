@@ -12,6 +12,7 @@ use crate::config::Issuer;
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Entry, Event, Journal, REFUSED_CERTIFICATE, REFUSED_MESSAGE, RecordResult, Status, UNREADABLE, sha256};
+use crate::leave;
 
 /// Seconds after which a record leaves late, and the message says so (art. 16.4 of Orden HAC/1177/2024).
 const LATE: i64 = 180;
@@ -109,13 +110,18 @@ pub(crate) fn question(issuer: &Issuer, number: &str, year: &str, month: &str) -
     ))
 }
 
-pub(crate) fn message(issuer: &Issuer, incident: bool, records: &[Entry]) -> Result<String, Fail> {
+/// `end` is the last day as VERI\*FACTU, when the person has given notice of it (art. 17.3 of the Order).
+pub(crate) fn message(issuer: &Issuer, end: Option<&str>, incident: bool, records: &[Entry]) -> Result<String, Fail> {
     let obliged = obliged(issuer)?;
-    let incident = if incident { "<sf:RemisionVoluntaria><sf:Incidencia>S</sf:Incidencia></sf:RemisionVoluntaria>" } else { "" };
+    let end = end.map(|date| format!("<sf:FechaFinVeriFactu>{date}</sf:FechaFinVeriFactu>"));
+    let incident = incident.then_some("<sf:Incidencia>S</sf:Incidencia>");
+    let voluntary: String = end.as_deref().into_iter().chain(incident).collect();
+    let voluntary =
+        if voluntary.is_empty() { voluntary } else { format!("<sf:RemisionVoluntaria>{voluntary}</sf:RemisionVoluntaria>") };
     let records: String =
         records.iter().flat_map(|e| ["<lr:RegistroFactura>", e.record.xml.as_str(), "</lr:RegistroFactura>"]).collect();
     Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:lr=\"{NS}/SuministroLR.xsd\" xmlns:sf=\"{NS}/SuministroInformacion.xsd\"><s:Header/><s:Body><lr:RegFactuSistemaFacturacion><lr:Cabecera>{obliged}{incident}</lr:Cabecera>{records}</lr:RegFactuSistemaFacturacion></s:Body></s:Envelope>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:lr=\"{NS}/SuministroLR.xsd\" xmlns:sf=\"{NS}/SuministroInformacion.xsd\"><s:Header/><s:Body><lr:RegFactuSistemaFacturacion><lr:Cabecera>{obliged}{voluntary}</lr:Cabecera>{records}</lr:RegFactuSistemaFacturacion></s:Body></s:Envelope>"
     ))
 }
 
@@ -215,7 +221,8 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
         return Ok(Turn::Wait(left));
     }
     let incident = sent.iter().any(|e| e.status == Status::Unknown || now.saturating_sub(e.record.sealed_at) > LATE);
-    let body = message(issuer, incident, &sent)?;
+    let end = leave::field(dir, now)?;
+    let body = message(issuer, end.as_deref(), incident, &sent)?;
     let records: Vec<usize> = sent.iter().map(|e| e.record.seq).collect();
     journal.append(Event::Sending { at: now, records: records.clone(), incident })?;
     drop(journal);
@@ -235,6 +242,9 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
             // Records that the answer leaves out go again, but never at once.
             let wait_seconds = if a.results.len() < records.len() { a.wait_seconds.max(60) } else { a.wait_seconds };
             journal.append(Event::Answered { at: now, wait_seconds, csv: a.csv, answer_sha256, results: a.results })?;
+            if end.is_some() {
+                leave::sent(dir, now)?;
+            }
             return Ok(Turn::Answered);
         }
         Err(fail) => fail,

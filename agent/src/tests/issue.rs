@@ -1,0 +1,913 @@
+//! An invoice from end to end: numbers, sums, interruptions and the paper itself.
+use super::*;
+use crate::issue::{Document, IssueRequest, issue as run, preview};
+use crate::{document_file, pdf};
+
+const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
+
+fn order(id: &str) -> Value {
+    json!({
+        "requestId": id, "environment": "test",
+        "customer": { "name": "CLIENTE DE PRUEBA", "nif": "89890002E", "address": "Calle del Cliente 2, 28013 Madrid" },
+        "lines": [{ "description": "Consultoría: señalética del año", "unitPriceCents": 10_000, "rateBps": 2100 }]
+    })
+}
+
+fn simple(id: &str) -> Value {
+    json!({
+        "requestId": id, "environment": "test", "simplified": true,
+        "lines": [{ "description": "Café", "quantity": 2, "unitPriceCents": 150, "rateBps": 1000 }]
+    })
+}
+
+fn credit(id: &str, number: &str, reason: &str) -> Value {
+    let mut request = order(id);
+    request["lines"][0]["unitPriceCents"] = (-10_000).into();
+    request["corrects"] = json!({ "number": number, "reason": reason, "explanation": "Devolución" });
+    request
+}
+
+fn try_issue(dir: &Path, request: &Value, now: i64) -> Result<Entry, Fail> {
+    let request: IssueRequest = serde_json::from_value(request.clone())?;
+    run(&mut Journal::open(dir)?, &config(), Some(ADDRESS), &request, now)
+}
+
+fn made(dir: &Path, request: &Value) -> (Entry, Document) {
+    let entry = try_issue(dir, request, NOW).unwrap();
+    let document = Document::load(&entry).unwrap().unwrap();
+    (entry, document)
+}
+
+fn number(dir: &Path, request: &Value) -> String {
+    try_issue(dir, request, NOW).unwrap().record.number
+}
+
+fn count(dir: &Path) -> usize {
+    Journal::open(dir).unwrap().entries.len()
+}
+
+#[test]
+fn each_sort_of_invoice_has_its_own_running_number() {
+    let t = Temp::new("numbers");
+    assert_eq!(number(&t.0, &order("a")), "F2026-0001");
+    assert_eq!(number(&t.0, &simple("b")), "S2026-0001");
+    assert_eq!(number(&t.0, &order("c")), "F2026-0002");
+    assert_eq!(number(&t.0, &credit("d", "F2026-0001", "R1")), "R2026-0001");
+    // A record sealed for a program that numbers by itself counts too.
+    issue(&t.0, "F2026-0007");
+    assert_eq!(number(&t.0, &order("e")), "F2026-0008");
+    let mut series = order("f");
+    series["series"] = "A/".into();
+    assert_eq!(number(&t.0, &series), "A/0001");
+    let mut own = order("g");
+    own["number"] = "A/0002".into();
+    assert_eq!(number(&t.0, &own), "A/0002");
+    let mut next = order("h");
+    next["series"] = "A/".into();
+    assert_eq!(number(&t.0, &next), "A/0003");
+}
+
+#[test]
+fn a_number_is_never_used_twice_nor_series_mixed() {
+    let t = Temp::new("series");
+    number(&t.0, &order("a"));
+    let with = |id: &str, field: &str, value: &str| {
+        let mut request = order(id);
+        request[field] = value.into();
+        try_issue(&t.0, &request, NOW).map(|e| e.record.number).map_err(|e| e.code)
+    };
+    assert_eq!(with("b", "number", "F2026-0001"), Err("number_used"));
+    assert_eq!(with("c", "number", "f2026-0001"), Err("number_used"), "files do not tell capitals apart");
+    let mut simplified = simple("d");
+    simplified["series"] = "F2026-".into();
+    assert_eq!(try_issue(&t.0, &simplified, NOW).unwrap_err().code, "series_mixed");
+    let mut corrective = credit("e", "F2026-0001", "R1");
+    corrective["series"] = "F2026-".into();
+    assert_eq!(try_issue(&t.0, &corrective, NOW).unwrap_err().code, "series_mixed");
+    assert_eq!(count(&t.0), 1);
+}
+
+#[test]
+fn sums_are_whole_cents_rounded_once_per_rate() {
+    let t = Temp::new("sums");
+    let mut request = order("a");
+    request["lines"] = json!([
+        { "description": "Horas", "quantity": "2.5", "unitPriceCents": 8_000, "rateBps": 2100 },
+        { "description": "Manual", "quantity": 3, "unitPriceCents": 1_999, "discountCents": 100, "rateBps": 400 },
+        // Two halves of a cent of tax make one cent, not two.
+        { "description": "Sello", "unitPriceCents": 50, "rateBps": 2100 },
+        { "description": "Sello", "unitPriceCents": 50, "rateBps": 2100 },
+        { "description": "Exento", "unitPriceCents": 1_000, "treatment": "E1" }
+    ]);
+    request["irpfRateBps"] = 1500.into();
+    let (entry, document) = made(&t.0, &request);
+    let totals = document.totals();
+    assert_eq!((totals.base_cents, totals.tax_cents, totals.total_cents), (20_000 + 5_897 + 100 + 1_000, 4_221 + 236, 31_454));
+    // 15 % of 269.97; the record does not carry the withholding.
+    assert_eq!((totals.irpf_cents, totals.payable_cents), (4_050, 27_404));
+    assert!(entry.record.xml.contains("<sf:ImporteTotal>314.54</sf:ImporteTotal>"));
+    assert_eq!(entry.record.xml.matches("<sf:DetalleDesglose>").count(), 3);
+
+    let mirror = {
+        let mut r = credit("b", "F2026-0001", "R1");
+        r["lines"] = request["lines"].clone();
+        for line in r["lines"].as_array_mut().unwrap() {
+            line["unitPriceCents"] = (-line["unitPriceCents"].as_i64().unwrap()).into();
+            if let Some(d) = line.get("discountCents").and_then(Value::as_i64) {
+                line["discountCents"] = (-d).into();
+            }
+        }
+        r["irpfRateBps"] = 1500.into();
+        r
+    };
+    let credited = made(&t.0, &mirror).1.totals();
+    assert_eq!((credited.total_cents, credited.irpf_cents, credited.payable_cents), (-31_454, -4_050, -27_404));
+}
+
+#[test]
+fn a_request_makes_one_invoice_however_often_it_is_repeated() {
+    let t = Temp::new("issue-repeat");
+    let first = try_issue(&t.0, &order("a"), NOW).unwrap();
+    // The next day too: what the request left out was filled in once.
+    let again = try_issue(&t.0, &order("a"), NOW + 90_000).unwrap();
+    assert_eq!((again.record.number, again.record.xml), (first.record.number.clone(), first.record.xml));
+    assert_eq!(again.record.issue_date, "2026-12-29");
+    let mut changed = order("a");
+    changed["lines"][0]["unitPriceCents"] = 1.into();
+    assert_eq!(try_issue(&t.0, &changed, NOW).unwrap_err().code, "request_changed");
+    // An id that «seal» used is not an id of «issue».
+    issue(&t.0, "X-1");
+    assert_eq!(try_issue(&t.0, &order("X-1"), NOW).unwrap_err().code, "request_changed");
+    assert_eq!(count(&t.0), 2);
+}
+
+#[test]
+fn several_programs_at_once_get_consecutive_numbers() {
+    let t = Temp::new("issue-parallel");
+    std::thread::scope(|s| {
+        for n in 0..6 {
+            let dir = &t.0;
+            s.spawn(move || (0..5).for_each(|i| drop(number(dir, &order(&format!("{n}-{i}"))))));
+        }
+    });
+    let mut numbers: Vec<_> = Journal::open(&t.0).unwrap().entries.into_iter().map(|e| e.record.number).collect();
+    numbers.sort();
+    assert_eq!(numbers, (1..=30).map(|n| format!("F2026-{n:04}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_interruption_at_any_step_neither_burns_nor_doubles_a_number() {
+    let t = Temp::new("issue-cut");
+    let dir = t.0.join("test");
+    number(&dir, &order("a"));
+    let journal = dir.join("journal.jsonl");
+    let before = fs::read(&journal).unwrap();
+    number(&dir, &order("b"));
+    let after = fs::read(&journal).unwrap();
+    // While the record is being written: it was never acknowledged, so its number is free.
+    for cut in (before.len()..after.len()).step_by(211).chain([after.len() - 1]) {
+        fs::write(&journal, &after[..cut]).unwrap();
+        assert_eq!(count(&dir), 1, "cut at {cut}");
+        assert_eq!(number(&dir, &order("b")), "F2026-0002");
+        assert_eq!(seal::verify(&Journal::open(&dir).unwrap()), []);
+    }
+    // After the record and before the document, or half-way through the document.
+    let (entry, document) = made(&dir, &order("b"));
+    let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    let written = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::write(file.with_extension("pdf.1.tmp"), &written[..100]).unwrap();
+    let (entry, document) = made(&dir, &order("b"));
+    assert_eq!(document_file(&t.0, Env::Test, &entry, &document).unwrap(), file);
+    assert_eq!(fs::read(&file).unwrap(), written, "the same line of the journal gives the same file");
+    // After sending, before the answer.
+    send(&dir, &Pretend::fails(Class::Network, "no_answer"), NOW).unwrap_err();
+    assert_eq!(number(&dir, &order("b")), "F2026-0002");
+    assert_eq!(status(&dir, 1), Status::Unknown);
+    assert_eq!(number(&dir, &order("c")), "F2026-0003");
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    assert_eq!(count(&dir), 3);
+    assert_eq!(status(&dir, 2), Status::Accepted);
+}
+
+#[test]
+fn what_is_missing_leaves_no_trace() {
+    let t = Temp::new("issue-wrong");
+    let with = |path: &str, value: Value| {
+        let mut request = order("a");
+        request.pointer_mut(path).map(|v| *v = value).unwrap();
+        try_issue(&t.0, &request, NOW).unwrap_err().code
+    };
+    assert_eq!(with("/customer/address", Value::Null), "customer.address");
+    assert_eq!(with("/customer", Value::Null), "customer");
+    assert_eq!(with("/customer/nif", "89890002A".into()), "nif");
+    assert_eq!(with("/lines/0/rateBps", Value::Null), "rateBps");
+    assert_eq!(with("/lines/0/description", "漢".into()), "lines.description");
+    assert_eq!(with("/lines", json!([])), "lines");
+    let mut request = order("a");
+    request["lines"][0]["quantity"] = json!(1.5);
+    assert_eq!(try_issue(&t.0, &request, NOW).unwrap_err().code, "quantity", "no fractions in binary");
+    let request: IssueRequest = serde_json::from_value(order("a")).unwrap();
+    let no_address = run(&mut Journal::open(&t.0).unwrap(), &config(), None, &request, NOW).unwrap_err();
+    assert_eq!((no_address.class, no_address.code), (Class::Setup, "no_issuer_address"));
+    let mut real = order("a");
+    real["environment"] = "production".into();
+    assert_eq!(try_issue(&t.0, &real, NOW).unwrap_err().code, "not_live");
+    // The preview says what would happen.
+    let previewed = preview(&Journal::open(&t.0).unwrap(), &config(), Some(ADDRESS), &request, NOW).unwrap();
+    assert_eq!((previewed.invoice.number.as_str(), previewed.totals().total_cents), ("F2026-0001", 12_100));
+    assert_eq!(count(&t.0), 0);
+}
+
+#[test]
+fn a_corrective_invoice_names_what_it_corrects() {
+    let t = Temp::new("issue-credit");
+    number(&t.0, &order("a"));
+    number(&t.0, &simple("b"));
+    let (entry, _) = made(&t.0, &credit("c", "F2026-0001", "R1"));
+    for part in ["<sf:TipoFactura>R1</sf:TipoFactura>", "<sf:TipoRectificativa>I</sf:TipoRectificativa>", "F2026-0001", "-121.00"]
+    {
+        assert!(entry.record.xml.contains(part), "{part}");
+    }
+    assert_eq!(try_issue(&t.0, &credit("d", "S2026-0001", "R1"), NOW).unwrap_err().code, "corrects.reason");
+    let mut r5 = simple("e");
+    r5["corrects"] = json!({ "number": "S2026-0001", "reason": "R5", "explanation": "Devolución" });
+    r5["lines"][0]["unitPriceCents"] = (-150).into();
+    assert!(try_issue(&t.0, &r5, NOW).unwrap().record.xml.contains("<sf:TipoFactura>R5</sf:TipoFactura>"));
+    // One issued elsewhere needs its date.
+    assert_eq!(try_issue(&t.0, &credit("f", "OLD-1", "R4"), NOW).unwrap_err().code, "corrects");
+    let mut old = credit("f", "OLD-1", "R4");
+    old["corrects"]["issueDate"] = "2026-11-30".into();
+    assert!(try_issue(&t.0, &old, NOW).unwrap().record.xml.contains("30-11-2026"));
+    cancel(&t.0, "F2026-0001", "x").unwrap_err();
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    cancel(&t.0, "F2026-0001", "x").unwrap();
+    assert_eq!(try_issue(&t.0, &credit("g", "F2026-0001", "R1"), NOW).unwrap_err().code, "cancelled");
+}
+
+/// The document of a request, rendered for the given environment.
+fn paper(t: &Temp, request: &Value, env: Env) -> (std::path::PathBuf, String) {
+    let (entry, document) = made(&t.0, request);
+    let url = entry.record.qr_url.unwrap();
+    let file = t.0.join("invoice.pdf");
+    fs::write(&file, pdf::render(&document, &url, env).unwrap()).unwrap();
+    (file, url)
+}
+
+/// Runs a tool of poppler and gives what it wrote.
+fn poppler(tool: &str, args: &[&str]) -> Vec<u8> {
+    let out = Command::new(tool).args(args).output().unwrap_or_else(|e| panic!("{tool} (poppler) is needed: {e}"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
+}
+
+/// With its lines joined, so that where a paragraph wraps does not matter.
+fn text_of(file: &Path) -> String {
+    let text = String::from_utf8(poppler("pdftotext", &["-raw", file.to_str().unwrap(), "-"])).unwrap();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_text_of_the_invoice_can_be_read_back() {
+    let t = Temp::new("issue-text");
+    let mut request = order("a");
+    request["lines"][0]["description"] = "Señalética, año próximo: ¿cuánto? 1.000 € — Ça, Żółć, Ελλάδα, Счёт".into();
+    request["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "description": "Exportación", "unitPriceCents": 123_456_789, "treatment": "E2" }));
+    request["irpfRateBps"] = 700.into();
+    request["notes"] = json!(["IBAN de prueba"]);
+    let (file, _) = paper(&t, &request, Env::Test);
+    let text = text_of(&file);
+    for part in [
+        "QR tributario:",
+        "VERI*FACTU",
+        "FACTURA DE PRUEBA",
+        "N.º F2026-0001",
+        "29/12/2026",
+        "EMISOR & PRUEBA",
+        "NIF 89890001K",
+        ADDRESS,
+        "CLIENTE DE PRUEBA",
+        "89890002E",
+        "Señalética, año próximo: ¿cuánto? 1.000 €",
+        "Żółć, Ελλάδα, Счёт",
+        "1.234.567,89 €",
+        "Operación exenta de IVA (art. 21",
+        "IVA 21 %",
+        "Retención IRPF 7 %",
+        "Total a pagar",
+        "IBAN de prueba",
+    ] {
+        assert!(text.contains(part), "missing «{part}» in:\n{text}");
+    }
+    let (file, _) = paper(&t, &request, Env::Production);
+    assert!(!text_of(&file).contains("PRUEBA —"), "a real invoice has no test mark");
+}
+
+#[test]
+fn the_mentions_and_titles_follow_the_kind() {
+    let t = Temp::new("issue-mentions");
+    let mut reverse = order("a");
+    reverse["customer"] = json!({
+        "name": "Client GmbH", "address": "Teststr. 1, 10115 Berlin",
+        "foreign": { "country": "DE", "kind": "vat", "id": "DE000000000" }
+    });
+    reverse["lines"] = json!([{ "description": "Consulting", "unitPriceCents": 100, "treatment": "N2" }]);
+    let text = text_of(&paper(&t, &reverse, Env::Test).0);
+    assert!(text.contains("Inversión del sujeto pasivo") && text.contains("NIF-IVA DE000000000 (DE)"), "{text}");
+    let text = text_of(&paper(&t, &simple("b"), Env::Test).0);
+    assert!(text.contains("FACTURA SIMPLIFICADA") && !text.contains("CLIENTE"), "{text}");
+    let text = text_of(&paper(&t, &credit("c", "F2026-0001", "R1"), Env::Test).0);
+    for part in ["FACTURA RECTIFICATIVA", "Rectifica la factura F2026-0001, de fecha 29/12/2026", "Devolución", "-121,00 €"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+#[test]
+fn the_qr_code_of_the_page_reads_back_at_its_legal_size() {
+    let t = Temp::new("issue-qr");
+    let mut request = order("a");
+    // The longest number that the program takes makes the densest code.
+    request["number"] = format!("{}0001", "Z".repeat(56)).into();
+    for request in [order("b"), request] {
+        let (file, url) = paper(&t, &request, Env::Test);
+        let prefix = t.0.join("page");
+        poppler("pdftoppm", &["-gray", "-r", "150", "-singlefile", file.to_str().unwrap(), prefix.to_str().unwrap()]);
+        let image = fs::read(prefix.with_extension("pgm")).unwrap();
+        // «P5», width and height, 255, and then one byte per pixel.
+        let header: Vec<&[u8]> = image.splitn(4, |b| *b == b'\n').collect();
+        let size: Vec<usize> = std::str::from_utf8(header[1]).unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
+        let pixels = header[3];
+        let mut picture = rqrr::PreparedImage::prepare_from_greyscale(size[0], size[1], |x, y| pixels[y * size[0] + x]);
+        let grids = picture.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let (meta, content) = grids[0].decode().unwrap();
+        assert_eq!(content, url);
+        assert_eq!(meta.ecc_level, 0, "level M");
+        let width = f64::from(grids[0].bounds[1].x - grids[0].bounds[0].x) / 150.0 * 25.4;
+        assert!((30.0..=40.0).contains(&width), "{width} mm");
+    }
+}
+
+#[test]
+fn a_long_invoice_takes_more_pages_and_one_code() {
+    let t = Temp::new("issue-long");
+    let mut request = order("a");
+    let line =
+        |i: i32| json!({ "description": format!("Trabajo número {i} ").repeat(12), "unitPriceCents": 100, "rateBps": 2100 });
+    request["lines"] = (1..=100).map(line).collect();
+    request["notes"] = json!(["y".repeat(500)]);
+    let (file, _) = paper(&t, &request, Env::Test);
+    let text = text_of(&file);
+    assert!(text.contains("Trabajo número 100"));
+    assert_eq!(text.matches("QR tributario:").count(), 1);
+    assert!(text.contains("página 1 de") && text.contains("página 2 de"));
+}
+
+#[test]
+fn the_examples_of_the_contracts_work() {
+    let t = Temp::new("examples");
+    let contracts = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts");
+    let example = |name: &str| -> Value { serde_json::from_slice(&fs::read(format!("{contracts}/{name}")).unwrap()).unwrap() };
+    let numbers: Vec<_> = ["issue.example.json", "issue-simplified.example.json", "issue-credit-note.example.json"]
+        .map(|name| number(&t.0, &example(name)))
+        .into();
+    assert_eq!(numbers, ["F2026-0001", "S2026-0001", "R2026-0001"]);
+    assert!(seal_at(&t.0, example("seal.example.json"), NOW).is_ok());
+}
+
+/// Review finding 2: a record corrected to 242 € was accepted while the paper and its QR said 121 €.
+#[test]
+fn a_record_correction_cannot_change_what_the_paper_says() {
+    let t = Temp::new("paper");
+    let (entry, document) = made(&t.0, &order("a"));
+    send(&t.0, &Pretend::says(REJECTED), NOW).unwrap();
+    let again = |change: &dyn Fn(&mut Value)| {
+        let mut invoice = serde_json::to_value(&document.invoice).unwrap();
+        change(&mut invoice);
+        let request = json!({ "requestId": "a-2", "environment": "test", "correctsRecord": true, "invoice": invoice });
+        seal_at(&t.0, request, NOW + 100)
+    };
+    let changes: [&dyn Fn(&mut Value); 4] = [
+        &|i| {
+            i["lines"][0]["baseCents"] = 20_000.into();
+            i["lines"][0]["taxCents"] = 4200.into();
+            i["totalCents"] = 24_200.into();
+        },
+        &|i| i["recipient"]["name"] = "OTRO CLIENTE".into(),
+        &|i| i["recipient"]["nif"] = "00000000T".into(),
+        &|i| i["operationDate"] = "2026-12-01".into(),
+    ];
+    for change in changes {
+        let refused = again(change).unwrap_err();
+        assert_eq!(refused.code, "on_the_invoice");
+        assert!(refused.message.contains("art. 15") && refused.message.contains("rectificativa"), "{}", refused.message);
+    }
+    // What only the record says can be corrected, and the paper and the record still agree.
+    let corrected = again(&|i| i["description"] = "Consultoría de diciembre".into()).unwrap();
+    assert_eq!(corrected.record.qr_url, entry.record.qr_url);
+}
+
+/// Review finding 2: a cancellation that the AEAT had not answered was shown as done.
+#[test]
+fn an_invoice_is_cancelled_only_when_the_aeat_says_so() {
+    let t = Temp::new("cancelling");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let number = number(&dir, &order("a"));
+    send(&dir, &Pretend::says(OK), NOW).unwrap();
+    let state = || {
+        let told = crate::show(&t.0, Env::Test, &number).unwrap();
+        (told["cancelled"].as_bool(), told["cancelling"].as_bool())
+    };
+    assert_eq!(state(), (Some(false), Some(false)));
+    cancel(&dir, &number, "x").unwrap();
+    assert_eq!(state(), (Some(false), Some(true)));
+    send(&dir, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(state(), (Some(false), Some(false)));
+    cancel(&dir, &number, "y").unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 200).unwrap();
+    assert_eq!(state(), (Some(true), Some(false)));
+}
+
+/// Review finding 2: whatever file had the name was taken for the invoice.
+#[test]
+fn a_file_that_is_not_this_invoice_is_not_reused() {
+    let t = Temp::new("stale");
+    let (entry, document) = made(&t.0.join("test"), &order("a"));
+    let file = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    let right = fs::read(&file).unwrap();
+    fs::write(&file, b"another invoice").unwrap();
+    assert_eq!(document_file(&t.0, Env::Test, &entry, &document).unwrap(), file);
+    assert_eq!(fs::read(&file).unwrap(), right);
+    // What was there is put aside, not destroyed.
+    let aside = fs::read_dir(file.parent().unwrap().join("replaced")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::read(aside).unwrap(), b"another invoice");
+}
+
+/// Review finding 3: a corrective invoice of itself, of a later one, or towards whom the AEAT does not take.
+#[test]
+fn the_aeat_and_the_law_refuse_what_they_say_they_refuse() {
+    let t = Temp::new("refused-by-source");
+    made(&t.0, &order("a"));
+    let refused = |request: Value| {
+        let e = try_issue(&t.0, &request, NOW).unwrap_err();
+        assert_eq!((e.class, count(&t.0)), (Class::InvalidInput, 1), "{}", e.message);
+        e.message
+    };
+    let mut itself = credit("b", "CR-1", "R1");
+    itself["number"] = "CR-1".into();
+    itself["corrects"]["issueDate"] = "2026-12-29".into();
+    assert!(refused(itself).contains("art. 15.4"));
+    let mut later = credit("c", "OLD-1", "R1");
+    later["corrects"]["issueDate"] = "2029-01-01".into();
+    assert!(refused(later).contains("art. 15.4"));
+    let passport = json!({ "country": "FR", "kind": "passport", "id": "X123" });
+    for (reason, code) in [("R2", "1192"), ("R3", "1191")] {
+        let mut request = credit("d", "F2026-0001", reason);
+        request["customer"].as_object_mut().unwrap().remove("nif");
+        request["customer"]["foreign"] = passport.clone();
+        assert!(refused(request).contains(code), "{reason}");
+    }
+    let mut own = order("e");
+    own["customer"]["nif"] = "89890001K".into();
+    assert!(refused(own).contains("1193"));
+}
+
+/// Review finding 3: a simplified invoice of 3001 euros passed with a warning.
+#[test]
+fn a_simplified_invoice_stops_at_the_limits_of_art_4() {
+    let t = Temp::new("simplified-limit");
+    let sale = |id: &str, cents: i64, activity: Option<&str>| {
+        let mut request = simple(id);
+        request["lines"] = json!([{ "description": "Venta", "unitPriceCents": cents, "treatment": "E1" }]);
+        if let Some(activity) = activity {
+            request["simplifiedActivity"] = activity.into();
+        }
+        try_issue(&t.0, &request, NOW)
+    };
+    assert!(sale("a", 40_000, None).is_ok());
+    assert!(sale("b", 40_001, None).unwrap_err().message.contains("art. 4"));
+    assert!(sale("c", 300_000, Some("e")).is_ok());
+    assert!(sale("d", 300_001, Some("e")).unwrap_err().message.contains("art. 4.2"));
+    assert!(sale("f", 50_000, Some("z")).is_err());
+    assert_eq!(count(&t.0), 2);
+}
+
+/// Review finding 4: numbers given by hand jumped, repeated a number in another shape, or had no number at all.
+#[test]
+fn a_number_given_by_hand_is_the_next_of_its_series() {
+    let t = Temp::new("by-hand");
+    let given = |id: &str, number: &str| {
+        let mut request = order(id);
+        request["number"] = number.into();
+        try_issue(&t.0, &request, NOW).map(|e| e.record.number)
+    };
+    // An empty series starts wherever the issuer had got to elsewhere.
+    assert_eq!(given("a", "F2026-0017").unwrap(), "F2026-0017");
+    for wrong in ["F2026-0019", "F2026-0016", "F2026-9"] {
+        let e = given("b", wrong).unwrap_err();
+        assert!(e.message.contains("art. 6.1.a") && e.message.contains("18"), "{wrong}: {}", e.message);
+    }
+    assert_eq!(given("c", "F2026-0018").unwrap(), "F2026-0018");
+    assert!(given("d", "../test/ABC").unwrap_err().message.contains("art. 6.1.a"));
+    assert_eq!(count(&t.0), 2);
+}
+
+/// Review finding 4: complete and simplified corrective invoices shared one series.
+#[test]
+fn simplified_corrections_have_a_series_of_their_own() {
+    let t = Temp::new("four-series");
+    made(&t.0, &order("a"));
+    made(&t.0, &simple("b"));
+    let mut of_simple = simple("c");
+    of_simple["corrects"] = json!({ "number": "S2026-0001", "reason": "R5", "explanation": "Devolución" });
+    of_simple["lines"][0]["unitPriceCents"] = (-150).into();
+    assert_eq!(number(&t.0, &credit("d", "F2026-0001", "R1")), "R2026-0001");
+    assert_eq!(number(&t.0, &of_simple), "RS2026-0001");
+    let mut shared = of_simple.clone();
+    shared["requestId"] = "e".into();
+    shared["series"] = "R2026-".into();
+    let refused = try_issue(&t.0, &shared, NOW).unwrap_err();
+    assert!(refused.message.contains("art. 7.1.a"), "{}", refused.message);
+}
+
+/// Review finding 4: with the clock set back, a December invoice carried a January time.
+#[test]
+fn nothing_is_sealed_before_the_time_of_the_last_record() {
+    let t = Temp::new("clock-back");
+    let new_year = 1_798_758_010; // 2027-01-01 00:00:10 in Madrid.
+    try_issue(&t.0, &order("a"), new_year).unwrap();
+    let back = try_issue(&t.0, &order("b"), new_year - 3600).unwrap_err();
+    assert_eq!((back.code, count(&t.0)), ("clock", 1));
+    assert!(back.message.contains("salvaguarda"), "{}", back.message);
+    // Within a minute, the date follows the time of the record, not the clock that lags.
+    let (entry, _) = made_at(&t.0, &order("c"), new_year - 20);
+    assert_eq!((entry.record.sealed_at, entry.record.issue_date.as_str()), (new_year, "2027-01-01"));
+}
+
+fn made_at(dir: &Path, request: &Value, now: i64) -> (Entry, Document) {
+    let entry = try_issue(dir, request, now).unwrap();
+    let document = Document::load(&entry).unwrap().unwrap();
+    (entry, document)
+}
+
+/// A place on the page in thousandths of a point.
+fn milli(points: &str) -> i64 {
+    let (whole, rest) = points.split_once('.').unwrap_or((points, ""));
+    format!("{whole}{rest:0<3.3}").parse().unwrap()
+}
+
+/// The words of each page with their boxes, from the top left: left, top, right, bottom.
+fn words(file: &Path) -> Vec<Vec<([i64; 4], String)>> {
+    let out = poppler("pdftotext", &["-bbox", file.to_str().unwrap(), "-"]);
+    let out = String::from_utf8(out).unwrap();
+    let page = |page: &str| {
+        let word = |word: &str| {
+            let (at, rest) = word.split_once('>').unwrap();
+            let edge = |name: &str| milli(at.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap());
+            let text = rest.split("</word>").next().unwrap().to_owned();
+            ([edge("xMin"), edge("yMin"), edge("xMax"), edge("yMax")], text)
+        };
+        page.split("<word ").skip(1).map(word).collect()
+    };
+    out.split("<page ").skip(1).map(page).collect()
+}
+
+/// Whether two boxes share more than a touch: half a point across and a point down.
+fn crosses(a: [i64; 4], b: [i64; 4]) -> bool {
+    let share = |from: usize, to: usize| a[to].min(b[to]).saturating_sub(a[from].max(b[from]));
+    share(0, 2) > 500 && share(1, 3) > 1_000
+}
+
+/// Words that lie on one another, or outside the margins, or in the white around the QR code.
+fn misplaced(page: &[([i64; 4], String)]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    // The code is at most 102 points wide from the left margin, with 17 of white around, between its two texts.
+    let code = page.iter().find(|w| w.1 == "tributario:").zip(page.iter().find(|w| w.1 == "VERI*FACTU"));
+    for (i, (at, text)) in page.iter().enumerate() {
+        if at[0] < 49_500 || at[2] > 546_000 {
+            wrong.push(format!("outside the margins: {text} {at:?}"));
+        }
+        if let Some((above, below)) = code
+            && !["QR", "tributario:", "VERI*FACTU"].contains(&text.as_str())
+            && crosses(*at, [33_000, above.0[3], 169_000, below.0[1]])
+        {
+            wrong.push(format!("in the white of the code: {text} {at:?}"));
+        }
+        for (other, second) in page.iter().skip(i.saturating_add(1)) {
+            if crosses(*at, *other) {
+                wrong.push(format!("{text} {at:?} and {second} {other:?}"));
+            }
+        }
+    }
+    wrong
+}
+
+/// Review finding 5: a long number ran into the title and large amounts into the column of the tax.
+#[test]
+fn the_longest_number_and_the_largest_amounts_fit_on_the_page() {
+    let t = Temp::new("issue-extreme");
+    let mut request = order("a");
+    request["number"] = format!("{}0001", "W".repeat(56)).into();
+    request["operationDate"] = "2026-12-01".into();
+    request["customer"]["name"] = "M".repeat(120).into();
+    request["lines"] = json!([
+        { "description": "W".repeat(300), "unitPriceCents": 4_000_000_000_i64, "rateBps": 2100 },
+        { "description": "Descuento", "quantity": "999999.999", "unitPriceCents": 3_999,
+          "discountCents": 3_000_000_000_i64, "rateBps": 400 },
+        { "description": "Inversión", "unitPriceCents": 900_000_000, "treatment": "S2" }
+    ]);
+    request["irpfRateBps"] = 1500.into();
+    let (entry, document) = made(&t.0, &request);
+    let file = t.0.join("extreme.pdf");
+    for env in [Env::Test, Env::Production] {
+        fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), env).unwrap()).unwrap();
+        for page in words(&file) {
+            let wrong = misplaced(&page);
+            assert!(wrong.is_empty(), "{env:?}: {wrong:#?}");
+        }
+        // Every amount is there whole, however small it had to be made.
+        let said = text_of(&file);
+        let totals = document.totals();
+        for cents in [4_000_000_000, totals.total_cents, totals.payable_cents] {
+            assert!(said.contains(&pdf::euros(cents)), "{cents}: {said}");
+        }
+    }
+}
+
+/// The watermark lies under the text and does not mix into what a program copies from the page.
+#[test]
+fn the_watermark_is_not_part_of_the_text() {
+    let t = Temp::new("issue-watermark");
+    let (file, _) = paper(&t, &order("a"), Env::Test);
+    let said = text_of(&file);
+    assert_eq!((said.matches("VALIDEZ").count(), said.matches("PRUEBA —").count()), (1, 1), "{said}");
+    assert!(!said.contains("PRUEBA ·"), "{said}");
+}
+
+/// Both weights draw the same characters: what passes the check of one is not lost in the other.
+#[test]
+fn both_weights_have_the_same_characters() {
+    let has = |data: &[u8]| {
+        let font = read_fonts::FontRef::new(data).unwrap();
+        let cmap = read_fonts::TableProvider::cmap(&font).unwrap();
+        (' '..='\u{2300}').filter(|c| cmap.map_codepoint(*c).is_some()).collect::<Vec<_>>()
+    };
+    let regular = has(include_bytes!("../../assets/NotoSans-subset.ttf"));
+    assert_eq!(regular, has(include_bytes!("../../assets/NotoSans-SemiBold-subset.ttf")));
+}
+
+/// Sends the printed invoice again as a correction of its record, changed as told.
+fn record_again(dir: &Path, document: &Document, id: &str, change: &dyn Fn(&mut Value)) -> Result<Entry, Fail> {
+    let mut invoice = serde_json::to_value(&document.invoice).unwrap();
+    change(&mut invoice);
+    let request = json!({ "requestId": id, "environment": "test", "correctsRecord": true, "invoice": invoice });
+    seal_at(dir, request, NOW + 100)
+}
+
+/// Review round 3: the request was compared, not the paper, so a date that prints nothing was refused.
+#[test]
+fn a_correction_is_judged_by_what_the_paper_would_say() {
+    let t = Temp::new("same-paper");
+    let (_, document) = made(&t.0, &order("a"));
+    send(&t.0, &Pretend::says(REJECTED), NOW).unwrap();
+    record_again(&t.0, &document, "a-2", &|i| i["operationDate"] = "2026-12-29".into()).unwrap();
+}
+
+/// Review round 3: after an accepted correction «show» offered the old data again.
+#[test]
+fn show_offers_the_data_in_force() {
+    let t = Temp::new("in-force");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let (entry, document) = made(&dir, &order("a"));
+    send(&dir, &Pretend::says(OK), NOW).unwrap();
+    record_again(&dir, &document, "a-2", &|i| i["description"] = "Consultoría <de> diciembre & más".into()).unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert_eq!(told["sealRequest"]["invoice"]["description"], "Consultoría <de> diciembre & más");
+    assert_eq!(told["mismatch"], Value::Null, "{told}");
+    assert_eq!(crate::invoices(&t.0, Env::Test).unwrap()["invoices"].as_array().unwrap().len(), 1);
+}
+
+/// Changes the events of a journal as an earlier build could have written them, and chains the lines again.
+fn rewrite(dir: &Path, change: &dyn Fn(usize, &mut Value)) {
+    let file = dir.join("journal.jsonl");
+    let mut previous = String::new();
+    let mut out = String::new();
+    for (n, line) in fs::read_to_string(&file).unwrap().lines().enumerate() {
+        let mut stored: Value = serde_json::from_str(&line[65..]).unwrap();
+        change(n, &mut stored);
+        stored["prev"] = previous.clone().into();
+        let json = stored.to_string();
+        previous = crate::journal::sha256(json.as_bytes());
+        writeln!(out, "{previous} {json}").unwrap();
+    }
+    fs::write(file, out).unwrap();
+}
+
+/// Review round 3: an earlier build let the record say 242 € for a paper of 121 €, and «show» gave it as fine.
+#[test]
+fn a_record_that_disagrees_with_the_paper_is_reported() {
+    let t = Temp::new("mismatch");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let (entry, document) = made(&dir, &order("a"));
+    send(&dir, &Pretend::says(OK), NOW).unwrap();
+    // The earlier build did not compare; without the document there is nothing to compare with.
+    let kept = RefCell::new(Value::Null);
+    rewrite(&dir, &|n, stored| {
+        if n == 0 {
+            *kept.borrow_mut() = stored["event"]["record"]["document"].take();
+        }
+    });
+    record_again(&dir, &document, "a-2", &|i| {
+        i["lines"][0]["baseCents"] = 20_000.into();
+        i["lines"][0]["taxCents"] = 4200.into();
+        i["totalCents"] = 24_200.into();
+    })
+    .unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    rewrite(&dir, &|n, stored| {
+        if n == 0 {
+            stored["event"]["record"]["document"] = kept.borrow().clone();
+        }
+    });
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert_eq!(told["mismatch"]["seq"], 1, "{told}");
+    assert!(told["warnings"].to_string().contains("no dice lo mismo"), "{told}");
+    // What is offered for «seal» is what the paper says.
+    assert_eq!(told["sealRequest"]["invoice"]["totalCents"], 12_100);
+}
+
+/// Review round 3: a customer with a tax id that the AEAT does not have in its census could not be named (error 2001, and
+/// errors 1126, 1191 and 1192 allow «no censado» for it).
+#[test]
+fn a_customer_outside_the_census_is_identified_as_07() {
+    let t = Temp::new("census");
+    let outside = |mut request: Value, country: &str| {
+        let customer = request["customer"].as_object_mut().unwrap();
+        customer.remove("nif");
+        customer.insert("foreign".into(), json!({ "country": country, "kind": "unregistered", "id": "00000000T" }));
+        request
+    };
+    let (entry, document) = made(&t.0, &outside(order("a"), "ES"));
+    let xml = &entry.record.xml;
+    assert!(xml.contains("<sf:CodigoPais>ES</sf:CodigoPais><sf:IDType>07</sf:IDType>"), "{xml}");
+    let file = t.0.join("invoice.pdf");
+    fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test).unwrap()).unwrap();
+    let text = text_of(&file);
+    assert!(text.contains("NIF 00000000T"), "{text}");
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    for reason in ["R2", "R3"] {
+        made(&t.0, &outside(credit(reason, "F2026-0001", reason), "ES"));
+    }
+    assert_eq!(try_issue(&t.0, &outside(order("b"), "FR"), NOW).unwrap_err().code, "recipient");
+}
+
+fn said(warnings: &[String], article: &str) -> bool {
+    warnings.iter().any(|w| w.contains(article))
+}
+
+/// Review round 3: what arts. 2.3 and 4.4 keep out of a simplified invoice passed without a word.
+#[test]
+fn a_simplified_invoice_that_art_4_4_may_exclude_is_refused_or_told() {
+    let t = Temp::new("art-4-4");
+    let lines = |treatment: &str| json!([{ "description": "Diseño", "unitPriceCents": 10_000, "treatment": treatment }]);
+    // To a business abroad the request shows it, and it is refused.
+    let mut abroad = order("a");
+    abroad["simplified"] = true.into();
+    abroad["lines"] = lines("N2");
+    abroad["customer"] = json!({ "name": "CLIENT", "foreign": { "country": "FR", "kind": "vat", "id": "FR00000000000" } });
+    let refused = try_issue(&t.0, &abroad, NOW).unwrap_err();
+    assert!(refused.message.contains("4.4"), "{}", refused.message);
+    // Without a customer the program cannot know: it says what to look at.
+    let mut unknown = simple("b");
+    unknown["lines"] = lines("N2");
+    let warnings = made(&t.0, &unknown).1.warnings;
+    assert!(said(&warnings, "4.4"), "{warnings:?}");
+    let mut intra = simple("c");
+    intra["lines"] = lines("E5");
+    let refused = try_issue(&t.0, &intra, NOW).unwrap_err();
+    assert!(refused.message.contains("4.4"), "{}", refused.message);
+}
+
+/// Review round 3: a simplified invoice of minus 4,000 euros that corrects nothing passed.
+#[test]
+fn a_negative_invoice_without_a_supply_is_a_corrective_one() {
+    let t = Temp::new("negative");
+    for mut request in [simple("a"), order("b")] {
+        request["lines"][0]["unitPriceCents"] = (-400_000).into();
+        let refused = try_issue(&t.0, &request, NOW).unwrap_err();
+        assert!(refused.message.contains("art. 15") && refused.message.contains("rectificativa"), "{}", refused.message);
+    }
+    // Returns netted against a new supply are the case of art. 15.2.
+    let mut netted = order("c");
+    netted["lines"] = json!([
+        { "description": "Botellas", "unitPriceCents": 1000, "rateBps": 2100 },
+        { "description": "Envases devueltos", "unitPriceCents": -3000, "rateBps": 2100 },
+    ]);
+    let warnings = made(&t.0, &netted).1.warnings;
+    assert!(said(&warnings, "15.2"), "{warnings:?}");
+}
+
+/// A program that numbers and prints by itself is told, not stopped.
+#[test]
+fn a_record_of_a_doubtful_simplified_invoice_carries_warnings() {
+    let t = Temp::new("seal-doubts");
+    config().save(&t.0).unwrap();
+    let check = |treatment: &str, cents: i64| {
+        let rate = (treatment == "S1").then_some(0);
+        let tax = (treatment == "S1").then_some(0);
+        let request = json!({
+            "requestId": "x", "environment": "test",
+            "invoice": {
+                "issuerNif": "89890001K", "number": "U-1", "issueDate": "2026-12-29", "type": "F2", "description": "Venta",
+                "lines": [{ "treatment": treatment, "baseCents": cents, "rateBps": rate, "taxCents": tax }],
+                "totalCents": cents,
+            },
+        });
+        let told = crate::check_record(&t.0, serde_json::from_value(request).unwrap()).unwrap();
+        assert_eq!(told["valid"], true);
+        told["warnings"].to_string()
+    };
+    assert!(check("S1", 300_100).contains("3.000"));
+    assert!(check("S1", 40_001).contains("400"));
+    assert!(check("N2", 400).contains("4.4"));
+    assert!(check("S1", -400_000).contains("15"));
+    assert_eq!(check("S1", 400), "[]");
+}
+
+fn ordered(id: &str, series: Option<&str>, number: Option<&str>) -> Value {
+    let mut request = order(id);
+    for (field, value) in [("series", series), ("number", number)] {
+        if let Some(value) = value {
+            request[field] = value.into();
+        }
+    }
+    request
+}
+
+/// Review round 3: B20250017 and B20260001 were taken for one series, and there was no way to say otherwise.
+#[test]
+fn a_series_may_be_named_and_may_end_in_a_digit() {
+    let t = Temp::new("named-series");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    assert_eq!(number(&dir, &ordered("a", None, Some("B20250017"))), "B20250017");
+    let refused = try_issue(&dir, &ordered("b", None, Some("B20260001")), NOW).unwrap_err();
+    assert!(refused.code == "not_next" && refused.message.contains("«series»"), "{}", refused.message);
+    assert_eq!(number(&dir, &ordered("c", Some("B2026"), Some("B20260001"))), "B20260001");
+    // Once named, the series is recognised.
+    assert_eq!(number(&dir, &ordered("d", None, Some("B20260002"))), "B20260002");
+    assert_eq!(number(&dir, &ordered("e", Some("B2026"), None)), "B20260003");
+    assert_eq!(number(&dir, &ordered("f", Some("B"), None)), "B20250018");
+    assert_eq!(try_issue(&dir, &ordered("g", Some("C"), Some("D1")), NOW).unwrap_err().code, "number");
+    let told = crate::invoices(&t.0, Env::Test).unwrap();
+    let series: Vec<&str> = told["invoices"].as_array().unwrap().iter().map(|i| i["series"].as_str().unwrap()).collect();
+    assert_eq!(series, ["B", "B2026", "B2026", "B2026", "B"]);
+}
+
+/// Review round 3: a number too long for the program was passed over and the series began again at 0001.
+#[test]
+fn a_series_never_starts_again_behind_the_back() {
+    let t = Temp::new("restart");
+    issue(&t.0, "Y-18446744073709551615");
+    assert_eq!(number(&t.0, &ordered("a", Some("Y-"), None)), "Y-18446744073709551616");
+    issue(&t.0, "2026-000017");
+    assert_eq!(number(&t.0, &ordered("b", Some("2026-"), None)), "2026-000018");
+    issue(&t.0, "A-0007-bis");
+    let refused = try_issue(&t.0, &ordered("c", Some("A-"), None), NOW).unwrap_err();
+    assert!(refused.message.contains("A-0007-bis") && refused.message.contains("«number»"), "{}", refused.message);
+    // A new series beside others of the year is said aloud.
+    let warnings = made(&t.0, &ordered("d", None, Some("0018/2026"))).1.warnings;
+    assert!(said(&warnings, "se abre la serie «0018/»"), "{warnings:?}");
+}
+
+/// Review round 3: art. 7.1.a only allows a series of their own for simplified corrective invoices; it does not ask for one.
+#[test]
+fn a_simplified_corrective_invoice_may_share_the_series_of_the_simplified_ones() {
+    let t = Temp::new("shared");
+    let first = number(&t.0, &simple("a"));
+    let mut corrective = simple("b");
+    corrective["series"] = "S2026-".into();
+    corrective["lines"][0]["unitPriceCents"] = (-150).into();
+    corrective["corrects"] = json!({ "number": first, "reason": "R5", "explanation": "Devolución" });
+    let (entry, document) = made(&t.0, &corrective);
+    assert_eq!(entry.record.number, "S2026-0002");
+    assert!(said(&document.warnings, "7.1.a"), "{:?}", document.warnings);
+}
+
+/// Review round 3: the refusal of a slow clock cited articles that do not ask for it (art. 3 sets 7.f and 7.i aside).
+#[test]
+fn a_slow_clock_is_refused_as_this_program_s_own_safeguard() {
+    let t = Temp::new("own-clock");
+    issue(&t.0, "F-1");
+    let refused = try_issue(&t.0, &order("a"), NOW - 600).unwrap_err();
+    assert_eq!(refused.code, "clock");
+    assert!(refused.message.contains("salvaguarda de este programa"), "{}", refused.message);
+    assert!(!refused.message.contains("7."), "{}", refused.message);
+}

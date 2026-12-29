@@ -12,7 +12,7 @@ pub struct InvoiceId {
     pub date: Date,
 }
 
-/// A foreign identification (list L7 without «no censado»).
+/// An identification other than a Spanish tax id in force in the census (list L7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdKind {
     /// 02: VAT number of another member state.
@@ -25,6 +25,8 @@ pub enum IdKind {
     Residence,
     /// 06: another document.
     Other,
+    /// 07: a Spanish tax id that is not in the census («no censado»).
+    Unregistered,
 }
 
 /// How a customer is identified.
@@ -194,9 +196,44 @@ impl Alta {
         }
         if let Some(Party { id: PartyId::Foreign { country, kind, .. }, .. }) = &parts.recipient
             && country.as_str() == "ES"
-            && *kind != IdKind::Passport
+            && !matches!(kind, IdKind::Passport | IdKind::Unregistered)
         {
-            return fail("recipient", "con país ES solo se admite pasaporte o NIF");
+            return fail("recipient", "con país ES solo se admite pasaporte, «no censado» o NIF (error 1126 de la AEAT)");
+        }
+        if let Some(Party { id: PartyId::Foreign { country, kind: IdKind::Unregistered, .. }, .. }) = &parts.recipient
+            && country.as_str() != "ES"
+        {
+            return fail("recipient", "«no censado» solo con país ES (error 1126 de la AEAT)");
+        }
+        if matches!(&parts.recipient, Some(Party { id: PartyId::Nif(nif), .. }) if *nif == parts.id.issuer) {
+            return fail("recipient", "el destinatario no puede ser el propio emisor (error 1193 de la AEAT)");
+        }
+        if let Kind::Corrective { code, of, .. } = &parts.kind {
+            let foreign = match &parts.recipient {
+                Some(Party { id: PartyId::Foreign { kind, .. }, .. }) => Some(*kind),
+                _ => None,
+            };
+            let foreign = foreign.filter(|kind| *kind != IdKind::Unregistered);
+            if *code == RectifyCode::R3 && foreign.is_some() {
+                return fail(
+                    "recipient",
+                    "en una R3 el destinatario se identifica con NIF o «no censado» (error 1191 de la AEAT)",
+                );
+            }
+            if *code == RectifyCode::R2 && foreign.is_some_and(|kind| kind != IdKind::Vat) {
+                let reason = "en una R2 el destinatario se identifica con NIF, «no censado» o NIF-IVA (error 1192 de la AEAT)";
+                return fail("recipient", reason);
+            }
+            // A corrective invoice is a new one that states which earlier one it corrects.
+            if of.iter().any(|other| other.issuer == parts.id.issuer && other.number == parts.id.number) {
+                return fail("rectifies", "una factura no se rectifica a sí misma (art. 15.4 RD 1619/2012)");
+            }
+            if of.iter().any(|other| other.date > parts.id.date) {
+                return fail(
+                    "rectifies",
+                    "la factura rectificada no puede ser posterior a la rectificativa (art. 15.4 RD 1619/2012)",
+                );
+            }
         }
         if !(1..=12).contains(&parts.lines.len()) {
             return fail("lines", "entre 1 y 12 líneas de desglose");
@@ -212,6 +249,10 @@ impl Alta {
                     return fail("lines", "E2 y E3 no van con el régimen 01");
                 }
                 (_, Tax::Reverse) if simplified => return fail("lines", "S2 no cabe en una factura simplificada"),
+                (_, Tax::Exempt(Exemption::Art25)) if simplified => {
+                    let reason = "una entrega intracomunitaria no admite factura simplificada (art. 4.4.a RD 1619/2012)";
+                    return fail("lines", reason);
+                }
                 (_, Tax::Exempt(Exemption::Art25)) if !foreign => {
                     return fail("lines", "E5 necesita un destinatario con identificación extranjera");
                 }
@@ -483,6 +524,7 @@ fn write_party(x: &mut Xml, party: &Party) {
                 IdKind::National => "04",
                 IdKind::Residence => "05",
                 IdKind::Other => "06",
+                IdKind::Unregistered => "07",
             };
             x.leaf("IDType", code);
             x.leaf("ID", id.as_str());

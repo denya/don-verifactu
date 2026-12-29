@@ -6,3 +6,7 @@ target/
 .claude/
 formal/.lake/
 formal/.toolchain/
+# What a person types about themselves or their customers. Pipe it, or keep it outside the checkout.
+setup.json
+signer.json
+invoice.json
