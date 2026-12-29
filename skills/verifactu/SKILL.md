@@ -124,7 +124,7 @@ Only when the person asks. Tell them: 31 December of this year becomes the last 
 
 ## Worked example
 
-Made-up data, after step 2 only (no certificate yet), so the record stays queued. In a checkout, `verifactu issue < contracts/issue.example.json`:
+Made-up data, after step 2 only (no certificate yet), so the record stays queued. The customer's tax id is made up too: the AEAT checks customers against its census, so with a certificate its test service may refuse that record. In a checkout, `verifactu issue < contracts/issue.example.json`:
 
 ```json
 { "requestId": "order-1001", "environment": "test",
@@ -136,7 +136,7 @@ Made-up data, after step 2 only (no certificate yet), so the record stays queued
 The answer (the folder of `file` shortened):
 
 ```json
-{"contract":1,"ok":true,"result":{"cancelled":false,"customer":"CLIENTE DE PRUEBA","environment":"test","file":"…/test/invoices/F2026-0001.pdf","issueDate":"2026-12-29","number":"F2026-0001","qrUrl":"https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=89890001K&numserie=F2026-0001&fecha=29-12-2026&importe=242.00","requestId":"order-1001","sending":{"error":{"class":"certificate","code":"no_certificate","message":"elija el certificado con «verifactu cert»"},"pending":1,"problems":[]},"status":"queued","totals":{"baseCents":20000,"irpfCents":3000,"payableCents":21200,"taxCents":4200,"totalCents":24200},"type":"F1","warnings":[]}}
+{"contract":1,"ok":true,"result":{"cancelled":false,"customer":"CLIENTE DE PRUEBA","environment":"test","file":"…/test/invoices/F2026-0001.pdf","issueDate":"2026-12-29","number":"F2026-0001","qrUrl":"https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=89890001K&numserie=F2026-0001&fecha=29-12-2026&importe=242.00","requestId":"order-1001","sending":{"error":{"class":"certificate","code":"no_certificate","message":"elija el certificado con «verifactu cert»"},"pending":1,"problems":[]},"series":"F2026-","status":"queued","totals":{"baseCents":20000,"irpfCents":3000,"payableCents":21200,"taxCents":4200,"totalCents":24200},"type":"F1","warnings":[]}}
 ```
 
 To the person: invoice F2026-0001, 200.00 + 42.00 VAT = 242.00 EUR, 212.00 to pay after withholding; PDF written; not yet sent, a certificate is needed.
