@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use verifactu_core::{Date, Hash, Link, Nif, SeriesNumber};
 
 use crate::fail::{Class, Fail};
+use crate::system;
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -173,10 +174,12 @@ fn broken(detail: impl Into<String>) -> Fail {
 impl Journal {
     pub(crate) fn open(dir: &Path) -> Result<Self, Fail> {
         fs::create_dir_all(dir)?;
-        let mut file = OpenOptions::new().read(true).append(true).create(true).open(dir.join("journal.jsonl"))?;
+        // Windows cuts a torn line off only through a handle that may write anywhere; the lock keeps the writing at the end.
+        let options = OpenOptions::new().read(true).write(true).create(true).append(!cfg!(windows)).clone();
+        let mut file = options.open(dir.join("journal.jsonl"))?;
         file.lock()?;
         // The name of a new file must survive a power cut too.
-        File::open(dir)?.sync_all()?;
+        system::sync_dir(dir)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i.saturating_add(1));

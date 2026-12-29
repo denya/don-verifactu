@@ -698,8 +698,12 @@ fn the_certificate_stays_out_of_the_books() {
         OpenOptions::new().create(true).append(true).open(vault.join(f)).unwrap();
     }
     assert_eq!(cert::check_place(&vault.join("documents/me.p12")).unwrap_err().code, "inside_vault");
-    std::os::unix::fs::symlink(vault.join("documents/me.p12"), t.0.join("link.p12")).unwrap();
-    assert_eq!(cert::check_place(&t.0.join("link.p12")).unwrap_err().code, "inside_vault");
+    // Windows gives a symbolic link only to some users.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(vault.join("documents/me.p12"), t.0.join("link.p12")).unwrap();
+        assert_eq!(cert::check_place(&t.0.join("link.p12")).unwrap_err().code, "inside_vault");
+    }
     fs::write(t.0.join("me.p12"), "x").unwrap();
     assert!(cert::check_place(&t.0.join("me.p12")).is_ok());
 }

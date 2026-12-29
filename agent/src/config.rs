@@ -10,6 +10,7 @@ use crate::declaration::{self, Declaration, Release};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Journal, Status};
+use crate::system;
 
 /// What only the printed invoice needs. Apart from `config.json`, which an older version of the program must still read.
 #[derive(Deserialize, Serialize)]
@@ -38,7 +39,7 @@ pub(crate) fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
     file.write_all(bytes)?;
     file.sync_all()?;
     fs::rename(next, home.join(name))?;
-    File::open(home)?.sync_all()?;
+    system::sync_dir(home)?;
     Ok(())
 }
 
@@ -55,7 +56,7 @@ pub(crate) fn keep_yes_only_for(home: &Path, digest: Option<&str>) -> Result<(),
         return Ok(());
     }
     fs::remove_file(file)?;
-    File::open(home)?.sync_all()?;
+    system::sync_dir(home)?;
     Ok(())
 }
 

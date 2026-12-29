@@ -10,14 +10,18 @@ mod fail;
 mod input;
 mod issue;
 mod journal;
+mod keystore;
 mod leave;
+mod mcp;
 mod paper;
 mod pdf;
 mod seal;
 mod send;
 mod series;
+mod system;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -50,7 +54,8 @@ const HELP: &str = "\
 verifactu <comando>
 
   setup            lee {\"nif\",\"name\",\"address\"}; una vez por instalación (repetirlo solo cambia el domicilio)
-  cert <fichero>   elige el certificado .p12/.pfx; la contraseña la escribe la persona, no el asistente
+  cert [fichero]   elige el certificado .p12/.pfx (sin ruta, en la ventana del sistema); la contraseña la escribe la
+                   persona, no el asistente
   doctor           qué falta para el entorno de pruebas y para el real
   info             versión, emisor y si el entorno real está abierto; no usa la red ni el certificado
   issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
@@ -72,6 +77,7 @@ verifactu <comando>
   leave [--accept]                   pregunta a la persona y comunica a la AEAT que el 31 de diciembre de este año es el
                    último día como VERI*FACTU; el aviso viaja con el próximo registro que se envíe
   declaration      declaración responsable de esta versión
+  mcp              servidor MCP por la entrada y salida estándar, para un asistente
 ";
 
 /// Where this installation keeps its settings and its journals: never inside the books.
@@ -79,9 +85,8 @@ fn home() -> Result<PathBuf, Fail> {
     if let Some(dir) = std::env::var_os("VERIFACTU_HOME") {
         return Ok(dir.into());
     }
-    let user = std::env::var_os("HOME").ok_or_else(|| Fail::new(Class::Setup, "no_home", "defina VERIFACTU_HOME"))?;
-    let place = if cfg!(target_os = "macos") { "Library/Application Support/verifactu" } else { ".local/share/verifactu" };
-    Ok(Path::new(&user).join(place))
+    let user = system::user_home().ok_or_else(|| Fail::new(Class::Setup, "no_home", "defina VERIFACTU_HOME"))?;
+    Ok(system::default_home(&user))
 }
 
 fn now() -> Result<Duration, Fail> {
@@ -109,6 +114,11 @@ fn open(home: &Path, env: Env) -> Result<Journal, Fail> {
 /// The journal of an environment, locked, and the settings as they are while it is locked: what lets a new record in is
 /// what is on the disk when it goes in, not what was there before a wait.
 fn locked(home: &Path, env: Env) -> Result<(Journal, Config), Fail> {
+    // A certificate from a variable marks a machine that does not keep what it is given: no real record starts there.
+    if env == Env::Production && cert::from_env_asked()? {
+        let message = "con un certificado de variable de entorno no se registra nada en el entorno real";
+        return Err(Fail::new(Class::Setup, "env_certificate", message));
+    }
     // A folder that is not set up gets no journal.
     Config::load(home)?;
     let journal = open(home, env)?;
@@ -192,23 +202,52 @@ fn setup(home: &Path) -> Result<Value, Fail> {
     Ok(json!({ "issuer": config.issuer, "installation": config.installation, "home": home }))
 }
 
-fn choose_certificate(home: &Path, path: &str) -> Result<Value, Fail> {
+fn choose_certificate(home: &Path, path: Option<&str>) -> Result<Value, Fail> {
+    let installation = Config::load(home)?.installation;
+    let path = match path {
+        Some(path) => PathBuf::from(path),
+        None => cert::pick()?,
+    };
+    let path = cert::check_place(&path)?;
+    let (summary, kept) = cert::choose(&path, &installation)?;
+    cert::note(home, &path, &summary)?;
+    // Read again: the person may have taken their time in the windows.
     let mut config = Config::load(home)?;
-    let path = cert::check_place(Path::new(path))?;
-    let summary = cert::choose(&path, &config.installation)?;
-    config.certificate = Some(path);
+    config.certificate = Some(path.clone());
     config.save(home)?;
-    Ok(json!({ "certificate": summary, "ownCertificate": summary.tax_ids.contains(&config.issuer.nif) }))
+    let now = unix()?;
+    let warnings: Vec<String> = summary.warning(now).into_iter().chain(summary.in_date(now).err().map(|e| e.message)).collect();
+    let own = summary.tax_ids.contains(&config.issuer.nif);
+    Ok(json!({ "certificate": summary, "ownCertificate": own, "file": path, "password": kept, "warnings": warnings }))
 }
 
 fn client(config: &Config, env: Env) -> Result<(Aeat, cert::Summary), Fail> {
+    if let Some((identity, summary)) = cert::from_env()? {
+        if env != Env::Test {
+            let message = "el certificado de una variable de entorno solo sirve para el entorno de pruebas";
+            return Err(Fail::new(Class::Certificate, "env_certificate", message));
+        }
+        summary.in_date(unix()?)?;
+        return Ok((Aeat::new(env, Some(identity)), summary));
+    }
     let missing = || Fail::new(Class::Certificate, "no_certificate", "elija el certificado con «verifactu cert»");
     let path = config.certificate.as_deref().ok_or_else(missing)?;
-    let (identity, summary) = cert::open(path, &cert::recall(&config.installation)?)?;
-    if summary.expires < unix()? {
-        return Err(Fail::new(Class::Certificate, "expired", "el certificado ha caducado"));
-    }
+    cert::present(path)?;
+    let (identity, summary) = cert::open(path, &cert::recall(path, &config.installation)?)?;
+    summary.in_date(unix()?)?;
     Ok((Aeat::new(env, Some(identity)), summary))
+}
+
+/// What `doctor` says of the certificate. It asks nobody for a password.
+fn certificate_seen(config: &Config) -> Result<cert::Summary, Fail> {
+    if cert::from_env_asked()? {
+        return client(config, Env::Test).map(|(_, summary)| summary);
+    }
+    let missing = || Fail::new(Class::Certificate, "no_certificate", "elija el certificado con «verifactu cert»");
+    let path = config.certificate.as_deref().ok_or_else(missing)?;
+    let summary = cert::look(&config.home, path, &config.installation)?;
+    summary.in_date(unix()?)?;
+    Ok(summary)
 }
 
 /// Messages that one `flush` sends at most, so that it always ends.
@@ -229,7 +268,7 @@ fn flush(home: &Path, env: Env, wait: bool) -> Result<Value, Fail> {
     if !open(home, env)?.entries.iter().any(|e| e.pending() || e.status == Status::NeedsReview) {
         return tell(json!({}));
     }
-    let sender = File::create(dir.join("sender.lock"))?;
+    let sender = File::options().write(true).create(true).truncate(false).open(dir.join("sender.lock"))?;
     if sender.try_lock().is_err() {
         return tell(json!({ "alreadySending": true }));
     }
@@ -273,9 +312,9 @@ fn problems(journal: &Journal) -> Vec<Value> {
     journal.entries.iter().filter(bad).filter(|e| !superseded(e)).map(describe).collect()
 }
 
-/// Where the document of an invoice is. A «/» of the number cannot be part of a file name; «~» is never part of a number.
+/// Where the document of an invoice is.
 fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
-    dir(home, env).join("invoices").join(format!("{}.pdf", number.replace('/', "~")))
+    dir(home, env).join("invoices").join(format!("{}.pdf", system::file_name(number)))
 }
 
 /// The PDF of an invoice, as the journal says it is. A file of that name that says anything else is put aside.
@@ -465,8 +504,8 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
         Err(e) => return Err(e),
     };
     let mut missing: Vec<String> = Vec::new();
-    let certificate = match client(&config, Env::Test) {
-        Ok((_, summary)) => Some(summary),
+    let certificate = match certificate_seen(&config) {
+        Ok(summary) => Some(summary),
         Err(e) => {
             missing.push(format!("certificate: {}", e.message));
             None
@@ -484,6 +523,11 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     if let Err(e) = leave::admits(&dir(home, Env::Production), unix()?) {
         missing.push(format!("left: {}", e.message));
     }
+    let now = unix()?;
+    let mut warnings: Vec<String> = certificate.as_ref().and_then(|c| c.warning(now)).into_iter().collect();
+    if cert::from_env_asked().unwrap_or(false) {
+        warnings.push(cert::ENV_WARNING.to_owned());
+    }
     let mut steps: Vec<Value> = missing.iter().map(|m| next_step(m)).collect();
     if config::address(home)?.is_none() {
         steps.insert(0, next_step("address"));
@@ -493,6 +537,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
         "aeatReachable": clock.is_ok(), "clockAheadSeconds": clock.ok().flatten(), "live": config.live,
         "declaration": config.declared.as_ref().map(|d| json!({ "producer": d.name, "source": d.source })),
         "ready": { "test": test, "production": test && missing.is_empty() }, "missing": missing, "steps": steps,
+        "warnings": warnings,
     }))
 }
 
@@ -506,8 +551,8 @@ fn next_step(missing: &str) -> Value {
         "certificate" => (
             "person",
             "test",
-            "elegir su certificado; la contraseña la escribe la persona en el diálogo, nunca en el chat",
-            "verifactu cert <fichero .p12 o .pfx>",
+            "elegir su certificado .p12 o .pfx en la ventana del programa; la contraseña la escribe allí, nunca en el chat",
+            "verifactu cert",
         ),
         "clock" => {
             ("person", "production", "activar la hora automática (macOS: Ajustes > General > Fecha y hora)", "verifactu doctor")
@@ -665,7 +710,8 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
     let home = home()?;
     match args {
         ["setup"] => setup(&home),
-        ["cert", path] => choose_certificate(&home, path),
+        ["cert"] => choose_certificate(&home, None),
+        ["cert", path] => choose_certificate(&home, Some(path)),
         ["doctor"] => doctor(&home),
         ["info"] => info(&home),
         ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait")) => {
@@ -728,6 +774,10 @@ fn main() -> ExitCode {
     if matches!(args.as_slice(), [] | ["help" | "--help" | "-h"]) {
         print!("{HELP}");
         return ExitCode::SUCCESS;
+    }
+    // Its own messages, not one JSON object.
+    if args == ["mcp"] {
+        return mcp::serve();
     }
     let (value, code) = match run(&args) {
         Ok(value) => (json!({ "contract": 1, "ok": true, "result": value }), ExitCode::SUCCESS),

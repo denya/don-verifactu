@@ -8,6 +8,7 @@ use ureq::tls::{ClientCert, TlsConfig};
 use verifactu_core::{Date, Nif, Text};
 
 use crate::answer::{self, Held};
+use crate::cert;
 use crate::config::Issuer;
 use crate::fail::{Class, Fail};
 use crate::input::Env;
@@ -28,6 +29,14 @@ const fn endpoint(env: Env) -> &'static str {
     }
 }
 
+/// No proxy, except for the test service on a cloud machine that was handed its certificate in a variable: such machines let
+/// nothing out but through their own. It only carries the connection: TLS still ends at the AEAT, checked against the Mozilla
+/// roots, so one that opens the traffic gets a failed connection and reads nothing.
+fn tunnel(env: Env) -> Option<ureq::Proxy> {
+    let asked = env == Env::Test && cert::from_env_asked().unwrap_or(false);
+    asked.then(ureq::Proxy::try_from_env).flatten()
+}
+
 /// Carries a message and brings the answer back.
 pub(crate) trait Transport {
     fn post(&self, body: &str) -> Result<String, Fail>;
@@ -44,7 +53,7 @@ impl Aeat {
         let config = ureq::Agent::config_builder()
             .https_only(true)
             // Without this, an environment variable could put somebody in between.
-            .proxy(None)
+            .proxy(tunnel(env))
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)

@@ -2,9 +2,9 @@
 //! them itself, so a flag typed by an assistant is not enough.
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::process::{Command, Stdio};
 
 use crate::fail::{Class, Fail};
+use crate::window;
 
 /// Puts a question to the person, naming the answer that means yes.
 pub(crate) type Ask<'a> = dyn Fn(&str, &str) -> Result<(), Fail> + 'a;
@@ -13,7 +13,7 @@ pub(crate) fn refused() -> Fail {
     Fail::new(Class::Setup, "not_confirmed", "la persona no lo ha confirmado; no se ha cambiado nada")
 }
 
-/// A dialog of macOS; the terminal elsewhere.
+/// The program's own window; the terminal where there is none and the person is at it.
 pub(crate) fn person(question: &str, yes: &str) -> Result<(), Fail> {
     // For trying the program out: a release build does not have this.
     #[cfg(debug_assertions)]
@@ -24,22 +24,12 @@ pub(crate) fn person(question: &str, yes: &str) -> Result<(), Fail> {
     if cfg!(test) {
         return Err(refused());
     }
-    let said = if cfg!(target_os = "macos") { dialog(question, yes)? } else { terminal(question, yes)? };
+    let said = match window::confirm(question, yes)? {
+        Some(said) => said,
+        None if window::may_use_terminal() => terminal(question, yes)?,
+        None => return Err(window::no_window("no hay pantalla, zenity ni kdialog")),
+    };
     if said { Ok(()) } else { Err(refused()) }
-}
-
-/// The texts travel as arguments, never as part of the script.
-fn dialog(question: &str, yes: &str) -> Result<bool, Fail> {
-    const SCRIPT: [&str; 4] = [
-        "on run argv",
-        "set answer to display dialog (item 1 of argv) with title \"VERI*FACTU\" buttons {\"Cancelar\", item 2 of argv} \
-         default button \"Cancelar\" cancel button \"Cancelar\" with icon caution giving up after 600",
-        "if not gave up of answer then return button returned of answer",
-        "end run",
-    ];
-    let script = SCRIPT.iter().flat_map(|line| ["-e", line]);
-    let out = Command::new("/usr/bin/osascript").args(script).args([question, yes]).stderr(Stdio::null()).output()?;
-    Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == yes)
 }
 
 /// Standard input carries the JSON, so the answer is read from the terminal itself.
