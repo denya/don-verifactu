@@ -13,21 +13,22 @@ Records Spanish invoices in **VERI\*FACTU** and sends them to the AEAT from the 
 
 Each command writes one JSON object: `{"contract":1,"ok":true,"result":…}` or `{"contract":1,"ok":false,"error":{"class","code","message"}}`.
 
-**With an assistant**, the shortest path: give it [skills/verifactu/SKILL.md](skills/verifactu/SKILL.md) (or copy that folder into its skills) and ask it to issue an invoice. It runs the commands, asks for what it needs and stops for your yes where the law makes it yours.
+**With an assistant**, the shortest path: give it [skills/verifactu/SKILL.md](skills/verifactu/SKILL.md) (or copy that folder into its skills) and ask it to issue an invoice. It runs the commands, asks you for the facts it needs, and waits for your yes before it signs the declaration and before it opens the real service.
 
 **By hand:**
 
 ```sh
-cargo install --locked --path agent
+cargo install --locked --path agent   # macOS. On Linux, export VERIFACTU_PASSWORD_COMMAND yourself.
 
 echo '{"nif":"…","name":"…","address":"…"}' | verifactu setup
 verifactu issue < contracts/issue.example.json   # a test invoice: number, sums and PDF with QR; no certificate yet
 
 verifactu cert ~/Certificados/mio.p12            # asks the person for the password
-verifactu declare < signer.json                # shows the declaración responsable and what signing it means
-verifactu declare --accept < signer.json       # signs it (contracts/declare.example.json)
+signer='{"name":"…","nif":"…","address":"…","place":"…","role":"…"}'   # contracts/declare.example.json
+echo "$signer" | verifactu declare               # shows the declaración responsable and what signing it means
+echo "$signer" | verifactu declare --accept      # asks you in a dialog, then signs it
 verifactu rehearse                               # a made-up invoice, to the AEAT's test service
-verifactu go-live --accept                       # opens the real service
+verifactu go-live --accept                       # asks you, then opens the real service
 
 verifactu issue < invoice.json                   # "environment": "production"
 verifactu flush production --wait                # sends what is pending
@@ -35,11 +36,11 @@ verifactu flush production --wait                # sends what is pending
 
 `verifactu doctor` says what is missing, who has to do it and with which command. `verifactu help` lists the rest.
 
-`issue` numbers the invoice, computes it, records it, writes the PDF and sends it. It is in Spanish and in euros. A program that numbers and prints its own invoices uses `seal` and `cancel` instead, prints the returned QR code, and calls `flush` after each invoice and at least every hour while something is pending.
+`issue` numbers the invoice, computes it, records it, writes the PDF and sends it. The invoice is in Spanish and in euros. A program that numbers and prints its own invoices uses `seal` and `cancel` instead, prints the returned QR code, and calls `flush` after each invoice and at least every hour while something is pending.
 
 `issue` and `seal` are idempotent by `requestId`: after an error of class `network`, `store` or no answer at all, repeat the same request. After `invalid_input`, `conflict` or `setup` nothing was recorded.
 
-**Who signs the declaración responsable.** The release does not carry one yet, so you sign your own with `verifactu declare`, and with it you become the producer of this software and answer for it (art. 201 bis LGT). The [AEAT's FAQ](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/certificacion-sistemas-informaticos-declaracion-responsable.html) says that whoever programs or integrates software, open source included, declares it, and that whoever develops it for their own use certifies it.
+**Who signs the declaración responsable.** The release does not carry one yet, so you sign your own with `verifactu declare`, and with it you become the producer of this software and answer for it (art. 201 bis LGT). `role` says what is true of you, and the text says only that: `author` (you wrote or changed the program), `integrator` (you build it into your own system) or `installer` (you install the release unchanged). The [AEAT's FAQ](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/certificacion-sistemas-informaticos-declaracion-responsable.html) says that whoever programs or integrates software, open source included, declares it, and that whoever develops it for their own use certifies it.
 
 > ⚠️ If you only install an unmodified release, that FAQ does not settle whether you should sign. The program does not forbid it: the decision is yours.
 

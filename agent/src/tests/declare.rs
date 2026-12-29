@@ -154,6 +154,8 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
 
 #[test]
 fn the_examples_of_contracts_are_accepted() {
+    let setup: crate::Setup = serde_json::from_str(include_str!("../../../contracts/setup.example.json")).unwrap();
+    assert!(verifactu_core::Nif::new(&setup.nif).is_ok() && setup.address.is_some_and(|a| a.chars().all(crate::pdf::printable)));
     let example = include_str!("../../../contracts/declare.example.json");
     let text = serde_json::from_str::<Signer>(example).unwrap().text(NOW).unwrap();
     assert!(text.contains("NOMBRE Y APELLIDOS DE EJEMPLO"));

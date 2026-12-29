@@ -13,55 +13,74 @@ Every command reads at most one JSON object from standard input and writes one: 
 
 - **Never ask for the certificate's password, nor accept it in the chat.** `verifactu cert` asks the person. If they write it to you, tell them to change it.
 - **Never open, copy or move the certificate.** You only pass its path.
-- **Never run `declare --accept` or `go-live --accept` without the person's clear yes** to that step, given in this conversation. You explain; they decide.
+- **Never issue or cancel in `production` without the person's yes to that invoice.** Run `issue --check`, show the number, customer and totals, and wait. A standing yes ("issue these every month") counts only for the invoices it names.
+- **Never run `declare --accept` or `go-live --accept` without the person's clear yes** to that step, given in this conversation. You explain; they decide. The program then asks the person itself.
+- **Never write the person's data into a checkout of this program** (no `setup.json` or `signer.json` there): pipe it, as below, or use a private folder.
 - **Never give a customer a test invoice** (`"environment": "test"`, marked in red) as if it were real.
 - Never invent a tax id, an address, an amount, a rate or a tax treatment. Ask.
 - Never edit the program's folder (`home` in the answer of `setup`), and never restore an old copy of it.
 
 ## Set up, one step at a time
 
-1. **Install.** `verifactu info`. If the command does not exist: `git clone https://github.com/denya/verifactu && cd verifactu && cargo install --locked --path agent` (Rust 1.89 or later). macOS; on Linux the person exports `VERIFACTU_PASSWORD_COMMAND` themselves.
-2. **Who issues.** One installation is for one taxpayer of mainland Spain or the Balearic Islands (no IGIC or IPSI: from the Canary Islands, Ceuta or Melilla, stop). Ask for the tax id, the name exactly as the AEAT has it and the postal address. Write `{"nif":"…","name":"…","address":"…"}` to a file, then `verifactu setup < setup.json`.
+1. **Install.** `verifactu info`. An answer of `not_set_up` means it is installed. If the command does not exist: `git clone https://github.com/denya/don-verifactu && cd don-verifactu && cargo install --locked --path agent` (Rust 1.89 or later). macOS; on Linux the person exports `VERIFACTU_PASSWORD_COMMAND` themselves.
+2. **Who issues.** One installation is for one taxpayer of mainland Spain or the Balearic Islands (no IGIC or IPSI: from the Canary Islands, Ceuta or Melilla, stop). Ask for the tax id, the name exactly as the AEAT has it and the postal address, then (`contracts/setup.example.json`):
+
+   ```sh
+   verifactu setup <<'JSON'
+   {"nif":"…","name":"…","address":"…"}
+   JSON
+   ```
+
+   A test invoice already works now: offer one, so the person sees the PDF.
 3. **Certificate.** Ask where the `.p12` or `.pfx` file is (outside any repository). Say that a password prompt will appear, then `verifactu cert <path>`. If `ownCertificate` is false, ask whether they represent the issuer.
-4. **Declaración responsable.** `verifactu declare < signer.json`, with the data of who signs (`contracts/declare.example.json`: `name`, `nif`, `address`, `place` as «Barcelona, España», optional `contact`). It shows the text and `warnings` and stores nothing. Show the person both, in full, and say in their words:
+4. **Declaración responsable.** Ask who signs: `name`, `nif`, `address`, `place` (as «Barcelona, España»), optional `contact`, and which `role` is true of them. Do not choose it for them: `author` wrote or changed this program, `integrator` builds it into their own system, `installer` installs the release unchanged. Then (`contracts/declare.example.json`):
+
+   ```sh
+   verifactu declare <<'JSON'
+   {"name":"…","nif":"…","address":"…","place":"…","role":"…"}
+   JSON
+   ```
+
+   It shows the text and `warnings` and stores nothing. Show the person both, in full, and say in their words:
    - signing makes them the **producer** of this software: they answer for it meeting the law (art. 201 bis LGT);
    - the AEAT says that whoever programs or integrates software, open source included, declares it, and that whoever develops it for their own use certifies it;
    - **if they only install an unmodified release, the AEAT's FAQ does not settle whether they should sign.** Do not decide it for them.
 
-   Only after their yes: the same file to `verifactu declare --accept`. No signature, registration or upload: it stays on this computer and `verifactu declaration` shows it. Each new version needs a new one.
-5. **Rehearsal.** `verifactu doctor`, then `verifactu rehearse`: a made-up invoice of 1.21 euros goes to the AEAT's **test** service, with no legal effect. Go on only if `record.status` is `accepted`.
-6. **The commitment.** Tell the person first: from the first real invoice the system is used at least until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024), every invoice is recorded and sent, and this program cannot yet send the notice to leave. Ask for a yes. Only then `verifactu go-live --accept`.
+   Only after their yes: the same input to `verifactu declare --accept`. A dialog opens on their screen (the terminal on Linux) and **they** confirm there; tell them to look at it. No signature, registration or upload: it stays on this computer and `verifactu declaration` shows it. Each new version needs a new one.
+5. **Rehearsal.** `verifactu doctor`, then `verifactu rehearse`: a made-up invoice of 1.21 euros goes to the AEAT's **test** service, with no legal effect. `doctor` asks the AEAT's test service for the time; it sends no data and no certificate. Go on only if `record.status` is `accepted`.
+6. **The commitment.** Tell the person first: from the first real invoice the system is used at least until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024), every invoice is recorded and sent, and this program cannot yet send the notice to leave. Ask for a yes. Only then `verifactu go-live --accept`, which asks them once more in the same kind of dialog. A later change of the signer or of the declaration closes the real service until they accept again.
 
 `verifactu doctor` says at any moment what is missing: each of `steps` has `who` acts, the `command` and what it `blocks`.
 
 ## Issue an invoice
 
-`verifactu issue < invoice.json`. Fields:
+`verifactu issue` reads one request (`contracts/issue.example.json`); pipe it in, or keep the file in a private folder. Fields:
 
 | Field | Meaning |
 |---|---|
-| `requestId` | Yours, one per invoice. **Repeating the same request finishes the same invoice**; it never makes a second one |
+| `requestId` | Yours, one per invoice, for example the date and a counter; keep it, to repeat after a failure. **Repeating the same request finishes the same invoice**; it never makes a second one |
 | `environment` | `production` for a real invoice (after go-live), `test` otherwise |
 | `customer` | `name`, `address`, and `nif` or `foreign` (`{"country":"FR","kind":"vat","id":"FR…"}`; kind `vat`, `passport`, `national`, `residence`, `other`) |
-| `lines` | `description`, `unitPriceCents` without VAT, `quantity` (1; `"2.5"`), `discountCents`, `rateBps`, `treatment` |
+| `lines` | `description`, `unitPriceCents`, `quantity` (1; `"2.5"`), `discountCents`, `rateBps`, `treatment`. Prices are without VAT. If the person gives a price with VAT, compute the price without it, run `--check`, and tell them if the total is a cent off. Do not adjust a line silently |
 | `treatment` | `S1` taxed (default, needs `rateBps`); `S2` reverse charge; `N1` not subject; `N2` not subject by place of supply (services to businesses abroad); `E1`–`E6` exempt (art. 20, 21, 22, 23-24, 25 LIVA, other). Ask the person or their adviser which; do not pick one to make a total come out |
 | `irpfRateBps` | Withholding, only if the person says they apply it (`1500` is 15 %). On the paper, not in the record |
-| `simplified` | `true` for a factura simplificada: no `customer`. Art. 4 RD 1619/2012 limits it to 400 euros (3000 in some retail and service activities) and excludes some sales |
+| `simplified` | `true` for a factura simplificada: no `customer`. Art. 4 RD 1619/2012 limits it to 400 euros with VAT, and excludes some sales |
+| `simplifiedActivity` | Up to 3000 euros in the activities of art. 4.2: `a` retail, `b` ambulance, `c` at the consumer's home, `d` passenger transport, `e` restaurants and bars, `f` dance halls and discos, `g` phone booths, `h` hairdressing and beauty, `i` sports facilities, `j` photo studios, `k` parking, `l` film rental, `m` dry cleaning and laundry, `n` toll roads. Ask which is theirs; never pick one so that the invoice passes |
 | `issueDate`, `operationDate` | `AAAA-MM-DD`; today when left out |
-| `series` or `number` | By default `F2026-0001` (`S…` simplified, `R…` corrective). If they already issued invoices this year elsewhere, ask: continue with `number`, or use a new `series` |
+| `series` or `number` | By default `F2026-0001` (`S…` simplified, `R…` corrective, `RS…` corrective of a simplified one). Numbers run one after another within a series: a `number` given by hand may start an empty series, afterwards only the next one passes. If they already issued invoices this year elsewhere, ask: give the next number of that series as `number`, or use a new `series` |
 | `notes`, `description` | Printed at the foot (payment, due date); what the record says the invoice is for |
 
 `verifactu issue --check` computes number and totals and records nothing: show them to the person before a real invoice. `--no-send` records and queues; `--wait` waits out the AEAT's pause.
 
-The answer has `number`, `totals` (`payableCents` is the total less withholding), `file` (the PDF: give it to the person), `qrUrl`, `status` and `sending`. **The invoice exists even if sending failed**: do not issue it again under another `requestId`. `status` `queued` goes with the next `flush`; `accepted` is in the AEAT.
+The answer has `number`, `totals` (`payableCents` is the total less withholding), `file` (the PDF: copy it out for the person; do not move it), `qrUrl`, `status` and `sending`. **The invoice exists even if sending failed**: do not issue it again under another `requestId`. `status` `queued` goes with the next `flush`; `accepted` is in the AEAT.
 
 `verifactu invoices <test|production>` lists them; `verifactu show <env> <number>` gives one.
 
 ## Correct and cancel
 
-- **The invoice is wrong, or there is a discount, a return or an unpaid debt:** a corrective invoice. `issue` with `corrects: {"number":"F2026-0001","reason":"R1","explanation":"…"}` and lines with the **differences** (negative to reduce). Ask why: R1 discount, return, price change, void operation or an error of law; R2 customer in insolvency; R3 unpaid debt; R4 anything else; R5 any correction of a simplified one (`explanation` required). See `contracts/issue-credit-note.example.json`.
-- **The invoice should never have existed** (made by mistake, not delivered): `verifactu cancel` with `{"requestId","environment","number","issueDate"}`, then `flush`. The AEAT must have answered about the invoice first. The number stays used.
-- **The invoice is right and only its record was refused** (`rejected`, `accepted_with_errors`): take `sealRequest` from `verifactu show`, correct only what the error names, show the change, and after a yes pass it to `verifactu seal`, then `flush`.
+- **The invoice is wrong, or there is a discount, a return or an unpaid debt:** a corrective invoice. `issue` with `corrects: {"number":"F2026-0001","reason":"R1","explanation":"…"}` and lines with the **differences** (negative to reduce). Ask why: R1 discount, return, price change, void operation or an error of law; R2 customer in insolvency; R3 unpaid debt; R4 anything else; R5 any correction of a simplified one (`explanation` required). Repeat `customer` and `irpfRateBps` from the original. See `contracts/issue-credit-note.example.json`.
+- **The invoice should never have existed** (made by mistake, not delivered): `verifactu cancel` with `{"requestId","environment","number","issueDate"}`, then `flush`. `issueDate` is the one `invoices` shows. The AEAT must have answered about the invoice first. The number stays used. `show` says `cancelling` until the AEAT accepts the cancellation, and only then `cancelled`.
+- **The invoice is right and only its record was refused** (`rejected`, `accepted_with_errors`): take `sealRequest` from `verifactu show`, correct only what the error names, show the change, and after a yes pass it to `verifactu seal`, then `flush`. Nothing that is printed on the invoice can change this way (`on_the_invoice`): that takes a corrective invoice, or, if the invoice was never delivered, `cancel` and a new one.
 
 ## Every day
 
@@ -79,7 +98,11 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 | `setup` `not_set_up`, `no_issuer_address` | Step 2 (repeating `setup` with the same `nif` and `name` adds the address) |
 | `setup` `not_live`, `not_ready`, `producer_incomplete` | `verifactu doctor` and follow `steps`. Until then only `"environment": "test"` |
 | `setup` `not_accepted` | Step 6 |
-| `conflict` `number_used`, `series_mixed` | Nothing recorded. Choose another number or series; if a number that the person never issued here is taken, ask whether an old copy of the folder was restored |
+| `setup` `not_confirmed` | The person did not confirm in the dialog. Nothing changed. Do not repeat it unasked |
+| `setup` `no_terminal` | The person runs that command in their own terminal |
+| `setup` `clock` | The computer's clock is behind the last record. The person sets the date and time to automatic; never work around it |
+| `conflict` `number_used`, `not_next`, `series_mixed` | Nothing recorded. Leave `number` out, give the next one that `message` names, or choose another series; if a number that the person never issued here is taken, ask whether an old copy of the folder was restored |
+| `conflict` `on_the_invoice` | See «Correct and cancel» |
 | `conflict` `request_changed` | That `requestId` already made something else. Look with `invoices`; a new invoice needs a new `requestId` |
 | `conflict` `not_settled` | `flush` first, then repeat |
 | `conflict` `cancelled`, `unknown_invoice`, `unknown_request`, `not_in_review`, `already_set_up`, `release_declared` | Do not force it: tell the person what `message` says. `already_set_up` is another taxpayer: never set up over it |
@@ -92,7 +115,7 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 
 ## Worked example
 
-Made-up data, after step 2 only (no certificate yet), so the record stays queued. `verifactu issue < contracts/issue.example.json`:
+Made-up data, after step 2 only (no certificate yet), so the record stays queued. In a checkout, `verifactu issue < contracts/issue.example.json`:
 
 ```json
 { "requestId": "order-1001", "environment": "test",

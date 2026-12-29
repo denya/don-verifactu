@@ -37,7 +37,7 @@ use journal::{Entry, Journal, Operation, Status};
 use send::{Aeat, Turn};
 
 const HELP: &str = "\
-verifactu <mandato>
+verifactu <comando>
 
   setup            lee {\"nif\",\"name\",\"address\"}; una vez por instalación (repetirlo solo cambia el domicilio)
   cert <fichero>   elige el certificado .p12/.pfx; la contraseña la escribe la persona, no el asistente
@@ -459,16 +459,16 @@ fn next_step(missing: &str) -> Value {
         "go-live" => (
             "person",
             "production",
-            "aceptar el compromiso hasta el 31 de diciembre (art. 17.2 Orden HAC/1177/2024); solo tras su sí el asistente ejecuta el mandato",
+            "aceptar el compromiso hasta el 31 de diciembre (art. 17.2 Orden HAC/1177/2024); solo tras su sí el asistente ejecuta el comando",
             "verifactu go-live --accept",
         ),
         _ => (
             "person",
             "production",
-            "firmar como productor la declaración responsable de esta versión: el mandato muestra el texto y lo que implica, \
+            "firmar como productor la declaración responsable de esta versión: el comando muestra el texto y lo que implica, \
              y solo tras su sí se repite con --accept. Si solo instala una versión publicada sin modificarla, las preguntas \
              frecuentes de la AEAT no resuelven si le corresponde: lo decide la persona",
-            "verifactu declare < signer.json",
+            "echo '{\"name\":\"<nombre>\",\"nif\":\"<NIF>\",\"address\":\"<domicilio>\",\"place\":\"<localidad, país>\",\"role\":\"<author|integrator|installer>\"}' | verifactu declare",
         ),
     };
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
