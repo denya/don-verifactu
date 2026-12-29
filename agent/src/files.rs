@@ -12,11 +12,12 @@ use crate::input::Env;
 use crate::issue::Document;
 use crate::journal::{Entry, sha256};
 use crate::logo::Drawing;
+use crate::system;
 use crate::{content, logo, pdf, style};
 
-/// Where the PDF of an invoice is. A «/» of the number cannot be part of a file name; «~» is never part of a number.
+/// Where the PDF of an invoice is.
 pub(crate) fn file_of(home: &Path, env: Env, number: &str) -> PathBuf {
-    crate::dir(home, env).join("invoices").join(format!("{}.pdf", number.replace('/', "~")))
+    crate::dir(home, env).join("invoices").join(format!("{}.pdf", system::file_name(number)))
 }
 
 fn failed(entry: &Entry, message: &str) -> Fail {

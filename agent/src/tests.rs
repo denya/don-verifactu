@@ -699,8 +699,12 @@ fn the_certificate_stays_out_of_the_books() {
         OpenOptions::new().create(true).append(true).open(vault.join(f)).unwrap();
     }
     assert_eq!(cert::check_place(&vault.join("documents/me.p12")).unwrap_err().code, "inside_vault");
-    std::os::unix::fs::symlink(vault.join("documents/me.p12"), t.0.join("link.p12")).unwrap();
-    assert_eq!(cert::check_place(&t.0.join("link.p12")).unwrap_err().code, "inside_vault");
+    // Windows gives a symbolic link only to some users.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(vault.join("documents/me.p12"), t.0.join("link.p12")).unwrap();
+        assert_eq!(cert::check_place(&t.0.join("link.p12")).unwrap_err().code, "inside_vault");
+    }
     fs::write(t.0.join("me.p12"), "x").unwrap();
     assert!(cert::check_place(&t.0.join("me.p12")).is_ok());
 }
@@ -747,8 +751,9 @@ fn make_certificate(dir: &Path, password: &str) {
     };
     let subject = "/CN=PRUEBA/serialNumber=IDCES-89890001K";
     run(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", subject, "-keyout", "k", "-out", "c"]);
-    let pass = format!("pass:{password}");
-    run(&["pkcs12", "-export", "-inkey", "k", "-in", "c", "-out", "me.p12", "-passout", &pass]);
+    // In a file, not an argument: on Windows `openssl` reads its arguments in the local code page.
+    fs::write(dir.join("pw"), password).unwrap();
+    run(&["pkcs12", "-export", "-inkey", "k", "-in", "c", "-out", "me.p12", "-passout", "file:pw"]);
 }
 
 #[test]

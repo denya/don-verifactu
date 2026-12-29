@@ -3,6 +3,9 @@ yanked = "deny"
 
 [licenses]
 allow = ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause", "Unicode-3.0", "CDLA-Permissive-2.0"]
+# foldhash comes in through a test dependency (rqrr → lru → hashbrown) and is in no built program; cargo-deny merges its
+# feature into the hashbrown that toml_edit uses.
+exceptions = [{ crate = "foldhash", allow = ["Zlib"] }]
 
 [bans]
 multiple-versions = "allow"

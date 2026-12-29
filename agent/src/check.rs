@@ -228,8 +228,10 @@ pub(crate) fn check(content: &Content, file: &Path) -> Result<Report, Fail> {
     let file = absolute(file)?;
     let (mut differences, mut unreadable) = (Vec::new(), Vec::new());
     // Two orders of reading: as laid out, and as written.
-    let read: Result<Vec<_>, _> =
-        [&["-layout"][..], &["-raw"][..]].into_iter().map(|how| poppler("pdftotext", how, &file, Some("-"))).collect();
+    let read: Result<Vec<_>, _> = [&["-enc", "UTF-8", "-layout"][..], &["-enc", "UTF-8", "-raw"][..]]
+        .into_iter()
+        .map(|how| poppler("pdftotext", how, &file, Some("-")))
+        .collect();
     match read {
         Ok(read) => {
             let texts: Vec<String> = read.iter().map(|t| String::from_utf8_lossy(t).into_owned()).collect();

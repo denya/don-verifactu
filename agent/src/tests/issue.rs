@@ -277,7 +277,7 @@ fn poppler(tool: &str, args: &[&str]) -> Vec<u8> {
 
 /// With its lines joined, so that where a paragraph wraps does not matter.
 fn text_of(file: &Path) -> String {
-    let text = String::from_utf8(poppler("pdftotext", &["-raw", file.to_str().unwrap(), "-"])).unwrap();
+    let text = String::from_utf8(poppler("pdftotext", &["-enc", "UTF-8", "-raw", file.to_str().unwrap(), "-"])).unwrap();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -576,7 +576,7 @@ fn milli(points: &str) -> i64 {
 
 /// The words of each page with their boxes, from the top left: left, top, right, bottom.
 fn words(file: &Path) -> Vec<Vec<([i64; 4], String)>> {
-    let out = poppler("pdftotext", &["-bbox", file.to_str().unwrap(), "-"]);
+    let out = poppler("pdftotext", &["-enc", "UTF-8", "-bbox", file.to_str().unwrap(), "-"]);
     let out = String::from_utf8(out).unwrap();
     let page = |page: &str| {
         let word = |word: &str| {
@@ -1302,7 +1302,7 @@ fn how_an_invoice_looks_stays_as_it_was_printed() {
     assert!(["ES82", "example.invalid", ".svg", "28-01-2027", "#7a1f5c"].iter().all(|s| !xml.contains(s)), "{xml}");
 
     let file = document_file(home, Env::Test, &entry, &document).unwrap();
-    let text = String::from_utf8(poppler("pdftotext", &["-raw", file.to_str().unwrap(), "-"])).unwrap();
+    let text = String::from_utf8(poppler("pdftotext", &["-enc", "UTF-8", "-raw", file.to_str().unwrap(), "-"])).unwrap();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for shown in ["TRANSFERENCIA", "IBAN ES82 0000", "Vencimiento 28/01/2027", "Referencia F2026-0001", "hola@example.invalid"] {
         assert!(text.contains(shown), "{shown}: {text}");
@@ -1440,7 +1440,7 @@ fn a_script_that_needs_no_shaping_is_drawn_with_a_font_of_the_person() {
     let (entry, document) = made_in(home, &request);
     let file = document_file(home, Env::Test, &entry, &document).unwrap();
     let path = file.to_str().unwrap();
-    let text = String::from_utf8(poppler("pdftotext", &["-raw", path, "-"])).unwrap();
+    let text = String::from_utf8(poppler("pdftotext", &["-enc", "UTF-8", "-raw", path, "-"])).unwrap();
     assert!(["示例工作室", "设计 · diseño · 漢字"].iter().all(|s| text.contains(s)), "{text}");
     // Only what is drawn goes in, as a part of the font.
     let listed = String::from_utf8(poppler("pdffonts", &[path])).unwrap();
