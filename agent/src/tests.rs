@@ -610,7 +610,7 @@ fn each_version_opens_the_real_service_anew() {
 fn person() -> Value {
     json!({
         "name": "PERSONA DE PRUEBA", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona",
-        "place": "Barcelona, España",
+        "place": "Barcelona, España", "role": "integrator",
     })
 }
 

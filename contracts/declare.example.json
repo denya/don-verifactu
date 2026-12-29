@@ -1,1 +1,1 @@
-{ "name": "NOMBRE Y APELLIDOS DE EJEMPLO", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona", "place": "Barcelona, España" }
+{ "name": "NOMBRE Y APELLIDOS DE EJEMPLO", "nif": "00000000T", "address": "Calle Inventada 1, 08001 Barcelona", "place": "Barcelona, España", "role": "installer" }

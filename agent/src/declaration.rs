@@ -19,12 +19,40 @@ const TEMPLATE: &str = include_str!("../../declarations/template.txt");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What a person has to know before signing.
-pub(crate) const WARNINGS: [&str; 4] = [
-    "Firmar esta declaración le hace productor de este sistema informático: responde de que cumple la ley (art. 201 bis de la Ley General Tributaria).",
-    "La AEAT dice que la declara quien programa el código o integra partes de otro software, sea o no de código abierto, y que un desarrollo propio para uso propio lo certifica quien lo desarrolla: https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/certificacion-sistemas-informaticos-declaracion-responsable.html",
-    "Si solo instala una versión publicada, sin modificarla ni integrarla en un sistema propio, esas preguntas frecuentes no resuelven si le corresponde firmarla. La decisión es suya.",
-    "No hay firma electrónica, registro ni envío: la declaración se guarda en este equipo, se muestra con «verifactu declaration» y se entrega a la AEAT o al cliente cuando la pidan (art. 13 RD 1007/2023).",
-];
+const ANSWERS: &str = "Firmar esta declaración le hace productor de este sistema informático: responde de que cumple la ley (art. 201 bis de la Ley General Tributaria).";
+const FAQ: &str = "La AEAT dice que la declara quien programa el código o integra partes de otro software, sea o no de código abierto, y que un desarrollo propio para uso propio lo certifica quien lo desarrolla: https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/certificacion-sistemas-informaticos-declaracion-responsable.html";
+const KEPT: &str = "No hay firma electrónica, registro ni envío: la declaración se guarda en este equipo, se muestra con «verifactu declaration» y se entrega a la AEAT o al cliente cuando la pidan (art. 13 RD 1007/2023).";
+/// For a person who only installs a release, whom the AEAT's answers do not reach. It warns and does not forbid.
+const UNSETTLED: &str = "Usted dice que instala la versión publicada sin modificarla ni integrarla en un sistema propio: las preguntas frecuentes de la AEAT no resuelven si en ese caso le corresponde firmar esta declaración. La decisión es suya.";
+
+/// How the signer stands to the software. The declaration states it, so it is theirs to say and is never guessed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    /// Wrote or modified it.
+    Author,
+    /// Builds it into a system of their own.
+    Integrator,
+    /// Installs the release unchanged.
+    Installer,
+}
+
+impl Role {
+    /// What the declaration says of them (1.d).
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::Author => {
+                "Quien suscribe esta declaración ha programado o modificado este software y responde de su funcionamiento."
+            }
+            Self::Integrator => {
+                "Quien suscribe esta declaración integra estos componentes en un sistema informático propio y responde del funcionamiento del conjunto."
+            }
+            Self::Installer => {
+                "Quien suscribe esta declaración instala y usa la versión publicada de este software, sin haberlo programado, modificado ni integrado en un sistema propio."
+            }
+        }
+    }
+}
 
 /// `declarations/producer.json`, compiled into the program.
 #[derive(Debug, Deserialize)]
@@ -52,6 +80,8 @@ pub(crate) struct Signer {
     pub(crate) address: String,
     /// Town and country of signature: «Barcelona, España».
     pub(crate) place: String,
+    /// `author`, `integrator` or `installer`.
+    pub(crate) role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) contact: Option<String>,
 }
@@ -122,6 +152,7 @@ impl Release {
             nif: nif.clone(),
             address: self.address.clone()?,
             place: self.place.clone()?,
+            role: Role::Author,
             contact: self.contact.clone(),
         };
         let text = self.fill(Some(&signer), self.signed_on.as_deref());
@@ -143,6 +174,7 @@ impl Release {
             ("signedOn", or(signed_on)),
             ("place", or(signer.map(|s| s.place.as_str()))),
             ("repository", env!("CARGO_PKG_REPOSITORY").to_owned()),
+            ("role", or(signer.map(|s| s.role.sentence()))),
         ];
         let mut pieces = TEMPLATE.split('{');
         let mut text = pieces.next().unwrap_or_default().to_owned();
@@ -210,12 +242,23 @@ impl Signer {
 
     /// What the person is asked before the program keeps their signature.
     pub(crate) fn question(&self) -> String {
+        let unsettled = if self.role == Role::Installer { format!("\n\n{UNSETTLED}") } else { String::new() };
         format!(
-            "Firmar la declaración responsable\n\nFirma: {} (NIF {})\n{}\n{}\nVersión: {VERSION}\n\nQuien firma es \
+            "Firmar la declaración responsable\n\nFirma: {} (NIF {})\n{}\n{}\nVersión: {VERSION}\n\n{}\n\nQuien firma es \
              productor de este sistema informático y responde de que cumple la ley (art. 201 bis LGT). El texto completo es \
-             el que muestra «verifactu declare».",
-            self.name, self.nif, self.address, self.place
+             el que muestra «verifactu declare».{unsettled}",
+            self.name,
+            self.nif,
+            self.address,
+            self.place,
+            self.role.sentence()
         )
+    }
+
+    /// What they are told with the text, before any yes.
+    pub(crate) fn warnings(&self) -> Vec<&'static str> {
+        let unsettled = (self.role == Role::Installer).then_some(UNSETTLED);
+        [ANSWERS, FAQ].into_iter().chain(unsettled).chain([KEPT]).collect()
     }
 
     /// The declaration that this person would sign today.

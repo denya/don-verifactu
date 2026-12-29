@@ -54,7 +54,7 @@ verifactu <mandato>
   state            lee {\"requestId\",\"environment\",\"held\"}: lo que la persona ha visto en la AEAT de un registro en «needs_review»
   status <test|production>           estado de los registros
   verify <test|production>           recalcula la cadena completa
-  declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"contact\"} del productor y muestra la declaración responsable;
+  declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"role\",\"contact\"} del productor y muestra la declaración responsable;
                    con --accept el programa pregunta a la persona en un diálogo (o en el terminal) si la firma
   go-live --accept                   pregunta a la persona si abre el entorno real; compromete hasta el 31 de diciembre
   declaration      declaración responsable de esta versión
@@ -510,14 +510,14 @@ fn declaration_of(home: &Path) -> Result<Value, Fail> {
 fn declare(home: &Path, signer: Signer, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
     Config::load(home)?;
     let now = unix()?;
-    let text = signer.text(now)?;
+    let (text, warnings) = (signer.text(now)?, signer.warnings());
     let file = if accepted {
         ask(&signer.question(), "Firmar")?;
         Some(declaration::sign(home, signer, now)?)
     } else {
         None
     };
-    Ok(json!({ "accepted": accepted, "file": file, "warnings": declaration::WARNINGS, "text": text }))
+    Ok(json!({ "accepted": accepted, "file": file, "warnings": warnings, "text": text }))
 }
 
 fn run(args: &[&str]) -> Result<Value, Fail> {

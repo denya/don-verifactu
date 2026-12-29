@@ -1,7 +1,7 @@
 //! Who signs the declaración responsable, and what the signature changes. All data is made up.
 use super::*;
 use crate::declaration::Signer;
-use crate::declaration::{Source, WARNINGS, current, draft, sign};
+use crate::declaration::{Source, current, draft, sign};
 use crate::issue::{IssueRequest, issue as run};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -91,8 +91,8 @@ fn the_signer_states_what_art_15_asks_for() {
 fn an_unsigned_text_says_so_and_the_signer_is_warned() {
     let text = draft().unwrap();
     assert!(text.starts_with("BORRADOR SIN VALIDEZ") && text.contains("[PENDIENTE]"), "{text}");
-    let warnings = WARNINGS.join(" ");
-    assert!(warnings.contains("201 bis") && warnings.contains("Si solo instala") && warnings.contains("no resuelven"));
+    let warnings = signer(person()).warnings().join(" ");
+    assert!(warnings.contains("201 bis") && warnings.contains("preguntas-frecuentes"));
 }
 
 #[test]
@@ -272,4 +272,34 @@ fn only_the_person_signs_and_opens() {
     let named = ["PERSONA DE PRUEBA", "00000000T", VERSION];
     assert!(asked.iter().all(|q| named.iter().all(|n| q.contains(n))), "{asked:?}");
     assert!(asked[0].contains("201 bis") && asked[1].contains("31 de diciembre"));
+}
+
+/// Review: an installer of an unmodified release was made to state that they integrate its components.
+#[test]
+fn the_declaration_says_what_is_true_of_the_signer() {
+    let of = |role: &str| {
+        let mut value = person();
+        value["role"] = role.into();
+        let signer = signer(value);
+        (signer.text(NOW).unwrap(), signer.warnings().join(" "), signer.question())
+    };
+    let (text, warnings, question) = of("installer");
+    assert!(text.contains("sin haberlo programado, modificado ni integrado"), "{text}");
+    assert!(!text.contains("integra estos componentes"));
+    assert!(warnings.contains("no resuelven") && question.contains("no resuelven"));
+    for (role, sentence) in [("author", "ha programado o modificado"), ("integrator", "integra estos componentes")] {
+        let (text, warnings, question) = of(role);
+        assert!(text.contains(sentence), "{role}: {text}");
+        assert!(!warnings.contains("no resuelven") && !question.contains("no resuelven"), "{role}");
+    }
+    let mut without = person();
+    without.as_object_mut().unwrap().remove("role");
+    assert!(serde_json::from_value::<Signer>(without).is_err(), "the role is not guessed");
+}
+
+#[test]
+fn the_system_is_named_as_decided() {
+    let text = draft().unwrap();
+    let said = ["Don Verifactu", "DV", "0.2.0", "https://github.com/denya/don-verifactu"];
+    assert!(said.iter().all(|s| text.contains(s)), "{text}");
 }

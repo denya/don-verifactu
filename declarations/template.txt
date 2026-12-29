@@ -13,8 +13,8 @@ DECLARACIÓN RESPONSABLE DEL SISTEMA INFORMÁTICO DE FACTURACIÓN
      Componente de software de código abierto (licencia Apache-2.0), sin hardware propio, que se ejecuta en el equipo del obligado tributario. Consta de:
      - verifactu (paquetes «verifactu-core» y «verifactu»), de la versión indicada: {repository}
      - componentes de código abierto de terceros: p12-keystore, pdf-writer, pem-rfc7468, qrcodegen, read-fonts, roxmltree, rpassword, serde, serde_json, sha2, ureq (con rustls), x509-parser y la fuente Noto Sans (licencia SIL OFL). La lista completa, con sus versiones y los componentes de los que dependen a su vez, consta en el fichero Cargo.lock de esta versión.
-     Quien suscribe esta declaración integra estos componentes y responde del funcionamiento del conjunto.
-     El sistema genera y encadena los registros de facturación de alta y de anulación, calcula su huella, produce el código QR, remite los registros a la Agencia Tributaria con el certificado del propio obligado y guarda las respuestas. Con el mandato «issue» además numera las facturas y genera el documento de factura en PDF. Con los mandatos «seal» y «cancel» solo registra las facturas que numera y genera otro sistema, que debe disponer de su propia declaración responsable e indicar en ella la versión de este componente.
+     {role}
+     El sistema genera y encadena los registros de facturación de alta y de anulación, calcula su huella, produce el código QR, remite los registros a la Agencia Tributaria con el certificado del propio obligado y guarda las respuestas. Con el comando «issue» además numera las facturas y genera el documento de factura en PDF. Con los comandos «seal» y «cancel» solo registra las facturas que numera y genera otro sistema, que debe disponer de su propia declaración responsable e indicar en ella la versión de este componente.
 
 1.e) Indicación de si el sistema informático a que se refiere esta declaración responsable se ha producido de tal manera que, a los efectos de cumplir con el Reglamento, solo pueda funcionar exclusivamente como «VERI*FACTU»:
      S - Sí
