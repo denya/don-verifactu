@@ -4,12 +4,13 @@ from subprocess import run
 from xml.sax.saxutils import escape
 
 NAME = "Factotum"
+FOOT = "github.com/denya/verifactu · test only"
 HERE = Path(__file__).resolve().parent
 MARK = (HERE / "emblem.svg").read_text().split(">", 1)[1].split("</svg>")[0]
 
 
 def label(x, y, value, size, color, weight=500, tracking=0, font="Inter"):
-    return (f'<text x="{x}" y="{y}" font-family="{font}" font-size="{size}" '
+    return (f'<text x="{x}" y="{y}" xml:space="preserve" font-family="{font}" font-size="{size}" '
             f'font-weight="{weight}" letter-spacing="{tracking}" fill="{color}">'
             f'{escape(value)}</text>')
 
@@ -63,9 +64,9 @@ def render(file, width, height, light=False):
     if square:
         layout = f'<g transform="translate(250 58) scale(1.20)">{left}</g>'
         layout += f'<g transform="translate(250 505)">{PANEL}</g>'
-        layout += mono(250, 1035, 'github.com/denya/verifactu', 20, grey)
+        layout += mono(250, 1035, FOOT, 20, grey)
     else:
-        layout = f'<g transform="translate(70 75)">{left}{mono(2, 467, "github.com/denya/verifactu", 19, grey)}</g>'
+        layout = f'<g transform="translate(70 75)">{left}{mono(2, 467, FOOT, 19, grey)}</g>'
         layout += f'<g transform="translate(670 75)">{PANEL}</g>'
     view = "1080 1080" if square else "1200 630"
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"
