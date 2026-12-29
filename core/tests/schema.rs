@@ -35,7 +35,7 @@ fn vat21() -> Line {
 }
 
 fn local() -> Party {
-    Party { name: Text::new("n", "Ñandú & <Cía>").unwrap(), id: PartyId::Nif(Nif::new("A28015865").unwrap()) }
+    Party { name: Text::new("n", "Ñandú & <Cía>").unwrap(), id: PartyId::Nif(Nif::new("89890002E").unwrap()) }
 }
 
 fn abroad(kind: IdKind) -> Party {

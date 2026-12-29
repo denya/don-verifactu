@@ -322,7 +322,7 @@ fn keep(dir: &Path, bytes: &[u8]) -> Result<(), Fail> {
 pub(crate) fn signed_release() -> Release {
     Release {
         producer: Some("PRODUCTORA DE PRUEBA".to_owned()),
-        nif: Some("A28015865".to_owned()),
+        nif: Some("89890002E".to_owned()),
         address: Some("Calle Inventada 3, 28013 Madrid".to_owned()),
         contact: None,
         signed_on: Some("29-12-2026".to_owned()),

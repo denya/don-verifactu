@@ -116,7 +116,7 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
     let make = |environment: &str, id: &str, corrects: Option<&str>| {
         let mut request = json!({
             "requestId": id, "environment": environment,
-            "customer": { "name": "CLIENTE", "nif": "A28015865", "address": "Calle 2, 28013 Madrid" },
+            "customer": { "name": "CLIENTE", "nif": "89890002E", "address": "Calle 2, 28013 Madrid" },
             "lines": [{ "description": "Consultoría", "unitPriceCents": 10_000, "rateBps": 2100 }],
         });
         if let Some(number) = corrects {

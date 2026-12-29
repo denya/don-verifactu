@@ -1,7 +1,7 @@
 {
   "requestId": "order-1001",
   "environment": "test",
-  "customer": { "name": "CLIENTE DE PRUEBA, S.A.", "nif": "A28015865", "address": "Calle del Cliente 2, 28013 Madrid" },
+  "customer": { "name": "CLIENTE DE PRUEBA", "nif": "89890002E", "address": "Calle del Cliente 2, 28013 Madrid" },
   "lines": [
     { "description": "Servicios de consultoría", "quantity": "2.5", "unitPriceCents": 8000, "rateBps": 2100 }
   ],

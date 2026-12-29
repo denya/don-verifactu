@@ -62,7 +62,7 @@ fn invoice(number: &str) -> Value {
         "requestId": number, "environment": "test",
         "invoice": {
             "issuerNif": "89890001K", "number": number, "issueDate": "2026-12-29", "type": "F1",
-            "description": "Servicios", "recipient": { "name": "CLIENTE", "nif": "A28015865" },
+            "description": "Servicios", "recipient": { "name": "CLIENTE", "nif": "89890002E" },
             "lines": [{ "treatment": "S1", "baseCents": 10_000, "rateBps": 2100, "taxCents": 2100 }],
             "totalCents": 12_100
         }
@@ -200,7 +200,7 @@ fn wrong_requests_leave_no_trace() {
         seal_at(&t.0, r, NOW).unwrap_err()
     };
     assert_eq!(with("/invoice/totalCents", 12_101.into()).code, "totalCents");
-    assert_eq!(with("/invoice/issuerNif", "A28015865".into()).code, "issuerNif");
+    assert_eq!(with("/invoice/issuerNif", "89890002E".into()).code, "issuerNif");
     assert_eq!(with("/invoice/issueDate", "2026-12-30".into()).code, "issueDate");
     assert_eq!(with("/invoice/lines/0/rateBps", 1900.into()).code, "rateBps");
     let mut unknown = invoice("F-1");

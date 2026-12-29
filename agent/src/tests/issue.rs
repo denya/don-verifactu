@@ -8,7 +8,7 @@ const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
 fn order(id: &str) -> Value {
     json!({
         "requestId": id, "environment": "test",
-        "customer": { "name": "CLIENTE DE PRUEBA", "nif": "A28015865", "address": "Calle del Cliente 2, 28013 Madrid" },
+        "customer": { "name": "CLIENTE DE PRUEBA", "nif": "89890002E", "address": "Calle del Cliente 2, 28013 Madrid" },
         "lines": [{ "description": "Consultoría: señalética del año", "unitPriceCents": 10_000, "rateBps": 2100 }]
     })
 }
@@ -200,7 +200,7 @@ fn what_is_missing_leaves_no_trace() {
     };
     assert_eq!(with("/customer/address", Value::Null), "customer.address");
     assert_eq!(with("/customer", Value::Null), "customer");
-    assert_eq!(with("/customer/nif", "A28015866".into()), "nif");
+    assert_eq!(with("/customer/nif", "89890002A".into()), "nif");
     assert_eq!(with("/lines/0/rateBps", Value::Null), "rateBps");
     assert_eq!(with("/lines/0/description", "漢".into()), "lines.description");
     assert_eq!(with("/lines", json!([])), "lines");
@@ -290,7 +290,7 @@ fn the_text_of_the_invoice_can_be_read_back() {
         "NIF 89890001K",
         ADDRESS,
         "CLIENTE DE PRUEBA",
-        "A28015865",
+        "89890002E",
         "Señalética, año próximo: ¿cuánto? 1.000 €",
         "Żółć, Ελλάδα, Счёт",
         "1.234.567,89 €",

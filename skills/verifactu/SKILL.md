@@ -128,7 +128,7 @@ Made-up data, after step 2 only (no certificate yet), so the record stays queued
 
 ```json
 { "requestId": "order-1001", "environment": "test",
-  "customer": { "name": "CLIENTE DE PRUEBA, S.A.", "nif": "A28015865", "address": "Calle del Cliente 2, 28013 Madrid" },
+  "customer": { "name": "CLIENTE DE PRUEBA", "nif": "89890002E", "address": "Calle del Cliente 2, 28013 Madrid" },
   "lines": [{ "description": "Servicios de consultoría", "quantity": "2.5", "unitPriceCents": 8000, "rateBps": 2100 }],
   "irpfRateBps": 1500, "notes": ["Pago por transferencia en 30 días."] }
 ```
@@ -136,7 +136,7 @@ Made-up data, after step 2 only (no certificate yet), so the record stays queued
 The answer (the folder of `file` shortened):
 
 ```json
-{"contract":1,"ok":true,"result":{"cancelled":false,"customer":"CLIENTE DE PRUEBA, S.A.","environment":"test","file":"…/test/invoices/F2026-0001.pdf","issueDate":"2026-12-29","number":"F2026-0001","qrUrl":"https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=89890001K&numserie=F2026-0001&fecha=29-12-2026&importe=242.00","requestId":"order-1001","sending":{"error":{"class":"certificate","code":"no_certificate","message":"elija el certificado con «verifactu cert»"},"pending":1,"problems":[]},"status":"queued","totals":{"baseCents":20000,"irpfCents":3000,"payableCents":21200,"taxCents":4200,"totalCents":24200},"type":"F1","warnings":[]}}
+{"contract":1,"ok":true,"result":{"cancelled":false,"customer":"CLIENTE DE PRUEBA","environment":"test","file":"…/test/invoices/F2026-0001.pdf","issueDate":"2026-12-29","number":"F2026-0001","qrUrl":"https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=89890001K&numserie=F2026-0001&fecha=29-12-2026&importe=242.00","requestId":"order-1001","sending":{"error":{"class":"certificate","code":"no_certificate","message":"elija el certificado con «verifactu cert»"},"pending":1,"problems":[]},"status":"queued","totals":{"baseCents":20000,"irpfCents":3000,"payableCents":21200,"taxCents":4200,"totalCents":24200},"type":"F1","warnings":[]}}
 ```
 
 To the person: invoice F2026-0001, 200.00 + 42.00 VAT = 242.00 EUR, 212.00 to pay after withholding; PDF written; not yet sent, a certificate is needed.
