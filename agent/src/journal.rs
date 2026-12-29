@@ -2,13 +2,14 @@
 //! the digest of the line before.
 //!
 //! A line counts once it ends in a line feed and has reached the disk. All state is what the lines add up to.
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use verifactu_core::{Date, Hash, Link, Nif, SeriesNumber};
+use verifactu_core::{Date, Hash, Link, Nif, SeriesNumber, Stamp};
 
 use crate::fail::{Class, Fail};
 
@@ -35,6 +36,10 @@ pub(crate) struct Record {
     pub(crate) issuer: String,
     pub(crate) number: String,
     pub(crate) issue_date: String,
+    /// The series that the invoice was issued in; a correction and a cancellation carry that of the first record. Records of
+    /// an earlier version do not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) series: Option<String>,
     pub(crate) sealed_at: i64,
     pub(crate) hash: String,
     pub(crate) qr_url: Option<String>,
@@ -64,6 +69,18 @@ pub(crate) enum Event {
         at: i64,
         records: Vec<usize>,
         incident: bool,
+        /// The year whose 31 December the header of this message gives as the last day as VERI\*FACTU, if it gives one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leaving: Option<i64>,
+    },
+    /// The person's notice that 31 December of a year is the last day as VERI\*FACTU (art. 17.3 of the Order).
+    Leaving {
+        at: i64,
+        year: i64,
+    },
+    /// The person has opened the real service again: the notices of past years are done with.
+    Resumed {
+        at: i64,
     },
     Failed {
         at: i64,
@@ -124,6 +141,16 @@ struct StoredLine {
     event: Event,
 }
 
+/// How far a notice to leave VERI\*FACTU got.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Notice {
+    pub(crate) accepted_at: i64,
+    /// A message with it left, or was about to.
+    pub(crate) carried: bool,
+    /// The AEAT accepted a record of a message that carried it. Without that, what it did with the date is not known.
+    pub(crate) confirmed: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
     pub(crate) record: Record,
@@ -157,6 +184,10 @@ pub(crate) struct Journal {
     pub(crate) set_aside: usize,
     /// The last record refused alone and left in the queue since the AEAT last answered a message.
     pub(crate) refused: Option<usize>,
+    /// The notices to leave, by the year that each one ends with.
+    pub(crate) notices: BTreeMap<i64, Notice>,
+    /// The year that the last message gave: its answer counts for that one only.
+    carrying: Option<i64>,
 }
 
 /// Records that one message may carry (art. 16.2 of Orden HAC/1177/2024).
@@ -197,6 +228,8 @@ impl Journal {
             last_message: Vec::new(),
             set_aside: 0,
             refused: None,
+            notices: BTreeMap::new(),
+            carrying: None,
         };
         for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
             let place = n.saturating_add(1);
@@ -235,8 +268,12 @@ impl Journal {
                 let status = Status::Queued;
                 self.entries.push(Entry { record, status, prior: status, csv: None, code: None, message: None, stated: false });
             }
-            Event::Sending { at, records, .. } => {
+            Event::Sending { at, records, leaving, .. } => {
                 self.last_sent = Some(at);
+                self.carrying = leaving;
+                if let Some(year) = leaving {
+                    self.notice(year, at).carried = true;
+                }
                 for seq in &records {
                     let entry = self.entry(*seq)?;
                     entry.prior = entry.status;
@@ -265,19 +302,32 @@ impl Journal {
                 self.take(result)?;
             }
             Event::Looked { result, .. } => self.take(result)?,
+            Event::Leaving { at, year } => {
+                self.notice(year, at);
+            }
+            Event::Resumed { at } => {
+                let now = Stamp::new(at).date().year();
+                self.notices.retain(|year, _| *year >= now);
+            }
             Event::Stated { result, .. } => {
                 let seq = result.seq;
                 self.take(result)?;
                 self.entry(seq)?.stated = true;
             }
-            Event::Answered { wait_seconds, csv, results, .. } => {
+            Event::Answered { at, wait_seconds, csv, results, .. } => {
                 self.wait_seconds = wait_seconds;
                 self.batch = MAX_RECORDS;
                 self.set_aside = 0;
                 self.refused = None;
+                let accepted = |r: &RecordResult| matches!(r.status, Status::Accepted | Status::AcceptedWithErrors);
+                if let Some(year) = self.carrying
+                    && results.iter().any(accepted)
+                {
+                    self.notice(year, at).confirmed = true;
+                }
                 for result in results {
                     // The receipt of a message is that of the records that it brought in.
-                    if matches!(result.status, Status::Accepted | Status::AcceptedWithErrors) {
+                    if accepted(&result) {
                         self.entry(result.seq)?.csv.clone_from(&csv);
                     }
                     self.take(result)?;
@@ -294,6 +344,10 @@ impl Journal {
         entry.message = result.message;
         entry.stated = false;
         Ok(())
+    }
+
+    fn notice(&mut self, year: i64, at: i64) -> &mut Notice {
+        self.notices.entry(year).or_insert(Notice { accepted_at: at, carried: false, confirmed: false })
     }
 
     fn entry(&mut self, seq: usize) -> Result<&mut Entry, Fail> {

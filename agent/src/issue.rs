@@ -464,7 +464,8 @@ fn draft(
         series: Some(series),
     };
     let request_id = request.request_id.clone();
-    let record = SealRequest { request_id, environment: request.environment, corrects_record: false, invoice };
+    let series = document.series.clone();
+    let record = SealRequest { request_id, environment: request.environment, corrects_record: false, series, invoice };
     Ok((record, document))
 }
 

@@ -1,3 +1,4 @@
+use crate::vat;
 use crate::xml::Xml;
 use crate::{AltaFields, CancelFields, Cents, Country, Date, Hash, Invalid, Link, Nif, Rate, SeriesNumber, Stamp, Text};
 
@@ -178,6 +179,39 @@ pub struct Alta {
 
 const FIRST_DATE: Date = Date::from_days(20_024); // 2024-10-28
 
+/// The customer is identified as the AEAT takes it, and is not the issuer.
+fn identifies(party: &Party, issuer: &Nif) -> Result<(), Invalid> {
+    let fail = |field, reason: &str| Err(Invalid::new(field, reason));
+    if let PartyId::Foreign { country, kind, .. } = &party.id
+        && country.as_str() == "ES"
+        && !matches!(kind, IdKind::Passport | IdKind::Unregistered)
+    {
+        return fail("recipient", "con país ES solo se admite pasaporte, «no censado» o NIF (error 1126 de la AEAT)");
+    }
+    if let PartyId::Foreign { country, kind: IdKind::Unregistered, .. } = &party.id
+        && country.as_str() != "ES"
+    {
+        return fail("recipient", "«no censado» solo con país ES (error 1126 de la AEAT)");
+    }
+    if let PartyId::Foreign { kind: IdKind::Unregistered, id, .. } = &party.id
+        && !Nif::new(id.as_str()).is_ok_and(|nif| nif.is_person())
+    {
+        return fail("recipient", "«no censado» lleva el NIF de una persona física (errores 1131 y 1290 de la AEAT)");
+    }
+    if let PartyId::Foreign { country, kind: IdKind::Vat, id } = &party.id
+        && !vat::fits(country.as_str(), id.as_str())
+    {
+        let reason = "el NIF-IVA es el código de un Estado miembro (EL para Grecia, XI para Irlanda del Norte) y las \
+                      cifras o letras mayúsculas que ese país usa, y va con su país (errores 1122, 1222 y 1255 de la \
+                      AEAT). Otro identificador es «national» u «other»";
+        return fail("recipient", reason);
+    }
+    if matches!(&party.id, PartyId::Nif(nif) if nif == issuer) {
+        return fail("recipient", "el destinatario no puede ser el propio emisor (error 1193 de la AEAT)");
+    }
+    Ok(())
+}
+
 impl Alta {
     /// Checks the rules between fields (AEAT, «Validaciones y errores» v1.2.2, section 3.1.3) and adds up the totals.
     pub fn new(parts: AltaParts) -> Result<Self, Invalid> {
@@ -194,19 +228,8 @@ impl Alta {
             None if !simplified => return fail("recipient", "la factura completa necesita destinatario"),
             _ => {}
         }
-        if let Some(Party { id: PartyId::Foreign { country, kind, .. }, .. }) = &parts.recipient
-            && country.as_str() == "ES"
-            && !matches!(kind, IdKind::Passport | IdKind::Unregistered)
-        {
-            return fail("recipient", "con país ES solo se admite pasaporte, «no censado» o NIF (error 1126 de la AEAT)");
-        }
-        if let Some(Party { id: PartyId::Foreign { country, kind: IdKind::Unregistered, .. }, .. }) = &parts.recipient
-            && country.as_str() != "ES"
-        {
-            return fail("recipient", "«no censado» solo con país ES (error 1126 de la AEAT)");
-        }
-        if matches!(&parts.recipient, Some(Party { id: PartyId::Nif(nif), .. }) if *nif == parts.id.issuer) {
-            return fail("recipient", "el destinatario no puede ser el propio emisor (error 1193 de la AEAT)");
+        if let Some(party) = &parts.recipient {
+            identifies(party, &parts.id.issuer)?;
         }
         if let Kind::Corrective { code, of, .. } = &parts.kind {
             let foreign = match &parts.recipient {
@@ -517,7 +540,11 @@ fn write_party(x: &mut Xml, party: &Party) {
     match &party.id {
         PartyId::Nif(nif) => x.leaf("NIF", nif.as_str()),
         PartyId::Foreign { country, kind, id } => x.node("IDOtro", |x| {
-            x.leaf("CodigoPais", country.as_str());
+            // A VAT number says its country itself, and the AEAT does not ask for it (error 1122 when the two differ, as
+            // for Greece, which writes EL, and Northern Ireland, XI).
+            if *kind != IdKind::Vat || id.as_str().starts_with(country.as_str()) {
+                x.leaf("CodigoPais", country.as_str());
+            }
             let code = match kind {
                 IdKind::Vat => "02",
                 IdKind::Passport => "03",
