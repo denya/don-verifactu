@@ -4,8 +4,8 @@ import Verifactu.Hash
 # The chain of records
 
 Sources:
-- Orden HAC/1177/2024, art. 7.a (the first record says that it is the first), 7.b (every other one carries the issuer,
-  the number, the date and the first 64 characters of the digest of the record before), art. 13 (the digest).
+- Orden HAC/1177/2024, art. 7.a (a record carries the issuer, the number, the date and the first 64 characters of the
+  digest of the record before), 7.b (the first one has none and says that it is the first), art. 13 (the digest).
 - AEAT, «Especificaciones técnicas para generación de la huella», v0.1.2: which fields are hashed.
 
 `H` is any function on texts. Nothing is assumed of it except, where it says so, that a digest is never the empty text
@@ -18,7 +18,7 @@ namespace Verifactu.Chain
 
 open Verifactu.Hash
 
-/-- How the next record names one: its invoice and its digest (art. 7.b). -/
+/-- How the next record names one: its invoice and its digest (art. 7.a). -/
 structure Named where
   issuer : String
   number : String

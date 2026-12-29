@@ -1,56 +1,91 @@
-# Formal verification (`formal/`)
+# The Lean model
 
-Lean 4 model (core Lean `v4.37.1`, no Mathlib, no external dependencies) of the VERI\*FACTU legal and protocol rules, paired with an executable Lean oracle that cross-checks the real Rust implementation (`verifactu-core` and `verifactu`).
+A model, in core Lean 4 (4.37.1, no Mathlib), of the part of the program where a mistake is hard to see in a test: the chain of records, the queue, the numbering, and the way in and out of the real service. It comes with theorems, and with a program (`verifactu-oracle`) that runs the model so that tests can compare it with the Rust code.
 
-Kani (`core/src/proofs.rs`) stays in place for low-level properties of the Rust code itself (money arithmetic, 21 % tax tolerance, calendar dates 1970–9999, NIF parsing). Lean covers what Kani does not: canonical hash-text unambiguity, hash-chain tamper detection across arbitrary lengths, dual-environment isolation, seal idempotency and conflict rules, queue invariants over arbitrary event traces, and the production admission gate.
+[TRACEABILITY.md](TRACEABILITY.md) has one row for each requirement of the norms, from the article to the test, the proof where there is one, and the code. Most rows have no proof, and some have nothing: they say so.
 
-## 1. Proved about the model (in Lean 4)
+**This does not show that the program complies with the law.** It shows that a model has certain properties, and that the program did the same as the model in the steps that were tried.
 
-Every theorem in `Verifactu.*` is machine-checked with zero `sorry`, zero custom `axiom`, zero `unsafe`, and zero `partial` (enforced by `formal/scripts/check-proofs.sh`, which restricts all axioms to Lean's standard `propext`, `Classical.choice`, and `Quot.sound`).
+## What is proved, about the model
 
-| Module | Legal / technical source | Proved theorems |
+`statements.txt` holds the exact statement of each theorem. In short:
+
+| File | What |
+|---|---|
+| `Hash.lean` | Two records that differ in a hashed field never give the same text to hash, nor does an invoice give that of a cancellation. If a field could hold `&`, they could: a counterexample says so |
+| `Chain.lean` | `verify` finds nothing exactly when every link is right. If two chains end in the same hash, the hashed fields of all their records are equal, or two of the texts hashed in them collide. Two limits are proved too: whoever redoes the end of the chain is not noticed, and what is not hashed can change |
+| `Series.lean` | A number given by `issue` is the next of its series, or opens it; the series has no gap and no number twice |
+| `Queue.lean` | For everything that can happen from an empty journal, with a stop of the program at any step: records stay as they were sealed; messages carry what was sealed, in order, at most 1000; none overtakes an older one, except after a message that the AEAT could not read; the pause is kept; what is settled stays settled; a record counts as held by the AEAT only if an answer, a look-up or a person said so |
+| `Sealed.lean` | The chain verifies at any moment; a request seals once; a number belongs to one invoice; no record follows an accepted cancellation; times do not go back |
+| `Installation.lean` | Every real record went in with a declaration for that version, an accepted test of it, and a yes to both. After a notice to leave that went out, nothing real after its year without a new yes |
+
+The accepted test and the yes are safeguards of this program: no norm that we know of asks for them. `Installation.lean` and `Journal.lean` say which rule is law and which is ours.
+
+## What is tested: that the program does what the model does
+
+`agent/src/tests/model.rs` lets the real functions and the model take the same steps, and compares the whole state after each: records, statuses, the next message, notices, gates. The steps are random, with fixed seeds; each test also fails if a kind of case on its list never came up. The answers of the AEAT are made up from its schemas.
+
+To see whether these tests notice anything, `scripts/mutations.py` breaks the program in 27 ways, one at a time. On 29 December 2026 all 27 were noticed. In the first round one was not (`restart`), and the steps that show it were added.
+
+| Change | What it breaks | Tests that fail |
 |---|---|---|
-| `Verifactu/Hash.lean` | Orden HAC/1177/2024 arts. 6.a, 13; AEAT hash spec v0.1.2 §§2.1–2.2 | `alta_canonical_injective`, `cancel_canonical_injective` (two valid records with the same canonical text have identical hashed fields); `alta_cancel_canonical_disjoint` (Alta and Cancel never collide); `unrestricted_fields_collide` (counterexample showing why `'&'` must be excluded) |
-| `Verifactu/Chain.lean` | RD 1007/2023 art. 16; Orden HAC/1177/2024 arts. 6.a, 7.a, 7.b, 13 | `verifyChain_iff` (executable verifier matches specification); `chain_unique_by_tip` (under explicit `CollisionFree H` and `NonEmptyDigest H` hypotheses — never axioms — two valid chains with the same tip digest are identical); `modify_detected_or_collision`, `remove_detected_or_collision`, `insert_detected_or_collision`, `reorder_detected_or_collision`, `local_modify_detected_or_collision` |
-| `Verifactu/Queue.lean` | Orden HAC/1177/2024 arts. 4.d, 16.1, 16.2, 16.4 | Over every reachable sequence of events (`Sealed`, `Sending`, `Failed`, `SetAside`, `Looked`, `Stated`, `Answered`): `no_record_lost`, `sealed_bytes_immutable`, `no_ungrounded_acceptance` (no `Accepted` / `AcceptedWithErrors` without an AEAT answer or a person's `Stated` event, with `stated = false` guaranteeing an AEAT answer), `seq_matches_index`, `batch_strictly_ordered`, `batch_fifo_when_normal` |
-| `Verifactu/Store.lean` | Orden HAC/1177/2024 arts. 7.c, 7.d; Contract 1 | `test_never_affects_production`, `production_never_affects_test`, `environments_isolated`; `seal_idempotent`, `seal_refuses_changed_request`, `seal_refuses_reused_number` |
-| `Verifactu/GoLive.lean` | RD 1007/2023 arts. 13.2, 16.5; Orden HAC/1177/2024 arts. 15.1, 17.2 | `production_admits_iff` (production admits a record iff declaration is complete for this version and `live = some currentVersion`); `goLive_requires_all_three` (complete declaration, AEAT-accepted non-stated test for this version, explicit `--accept`); `person_statement_never_satisfies_test`; `upgrade_closes_production` |
+| `reverse` | the newest record goes first | 5 |
+| `stated` | a person's word counts as an accepted test | 5 |
+| `dup` | «duplicate» counts as accepted | 5 |
+| `zero_wait` | the pause of the AEAT is ignored | 5 |
+| `xml` | sending loses the sealed bytes | 5 |
+| `split` | a message is divided by three | 5 |
+| `link` | the link to the record before is not checked | 1 |
+| `trim` | the hashed text keeps the blanks of the number | 1 |
+| `acceptlost` | a message without an answer counts as accepted | 5 |
+| `line_op` | an answer about another operation counts | 5 |
+| `line_ref` | an answer with another reference counts | 5 |
+| `contradiction` | of two answers that differ the first one counts | 5 |
+| `prior` | a refusal hides that an earlier message may have arrived | 5 |
+| `lookup` | any digest that the AEAT holds counts as ours | 4 |
+| `late` | a message sent again does not say that it is late | 4 |
+| `aside` | three records in a row are set aside, not two | 1 |
+| `review` | an invoice is corrected before its last record is settled | 5 |
+| `cancelled` | a cancelled invoice gets another record | 2 |
+| `repeat` | a request with other data gets the old record | 6 |
+| `clock` | a clock ten minutes behind is let through | 4 |
+| `digest` | the yes outlives the declaration that it was given to | 2 |
+| `version` | a test of another version opens the real service | 2 |
+| `year` | nothing is recorded in the last year itself | 2 |
+| `unsent` | a notice that never left closes the real service | 2 |
+| `restart` | a new yes forgets the notice of this year | 2 |
+| `next` | a number skips one | 1 |
+| `follow` | a number by hand need not follow | 1 |
 
-## 2. Checked between model and program (differential testing)
+The comparison also found a mistake in the program: if a person said what the AEAT holds while the program was asking the AEAT the same, the program settled the record a second time. It is corrected, with a test.
 
-`formal/Oracle/Main.lean` compiles to a native Lean 4 executable (`verifactu-oracle`, using a pure Lean FIPS 180-4 SHA-256 in `Oracle/Sha256.lean` that is never imported by `Verifactu.*`). `agent/src/oracle_diff.rs` runs both the real Rust code and `verifactu-oracle` on:
+## What none of this covers
 
-- The AEAT's three official hash vectors (`V1`, `V2`, `V3`, plus boundary whitespace trimming) and 300 generated `Alta` and `Cancel` cases (comparing both canonical string and SHA-256 digest).
-- 25 generated mixed `Alta`/`Cancel` chains sealed through `verifactu-core` and verified by `seal::verify`, together with tampered variants (modify, remove first, remove middle, insert, reorder).
-- 28 multi-step queue traces (lost answers, retries, `NeedsReview` -> `Looked` / `Stated`, unreadable-record halving, set-aside, 3rd-refused rotation, certificate refusal, plus 25 deterministic randomized traces) comparing `Journal` state and next-batch selection.
-- 5 negative controls that mutate Rust outputs or feed forbidden transitions and verify that the differential harness catches every mismatch.
+- Whether our reading of the norms is right.
+- What the AEAT does. No record has reached it yet, not even its test service.
+- Every step that was not tried. The comparison is a test, not a proof about the Rust code. Only the four [Kani](../core/src/proofs.rs) proofs are about the code itself.
+- The content of the declaration, of the XML and of the PDF: there are Rust tests for them. The warnings of `issue`, and which sort of invoice may go in which series, are tested in Rust as well.
+- Files changed by hand, and a disk that loses what it said it had written. The model takes a line of the journal as written whole or not at all, and one sender at a time.
+- Who presses the button: the program cannot tell a person from another program in their session.
+- A clock set back a whole year: the theorem on leaving takes it that years do not go back.
+- SHA-256, TLS, the certificate, the operating system, the compilers, Lean itself. The theorems on the chain do not assume that SHA-256 has no collisions: they say where one would be.
+- Blanks: the model trims the four of ASCII, the program all those of Unicode. The program takes no others in a hashed field.
 
-## 3. Not provable
+## What the CI checks
 
-Formal proofs and differential tests cannot establish:
+- `scripts/toolchain.sh` downloads Lean and compares its SHA-256 with the one written there.
+- `scripts/check-proofs.sh` fails if any declaration, theorem or not, rests on `sorry` or on an axiom other than `propext`, `Classical.choice` and `Quot.sound`; and if a listed theorem, or a definition that it speaks of, is not the one in `statements.txt`. After a change that is meant, `UPDATE=1 ./formal/scripts/check-proofs.sh` writes the file again: read its diff.
+- `scripts/diff-test.sh` fails unless all seven tests ran and each compared something.
+- `scripts/traceability.py` fails if a quote is not in the text of the norm (`law/`), if an article has no row, or if a test, theorem or symbol does not exist.
 
-- That our reading of RD 1007/2023, Orden HAC/1177/2024, or the AEAT technical documents matches the AEAT's legal or operational interpretation.
-- That the AEAT's live or test servers will accept any message or certificate.
-- Cryptographic assumptions (SHA-256 collision resistance is an explicit hypothesis in every chain theorem, not proved or axiomatised).
-- The correctness of TLS, `ureq`, `rustls`, the macOS Keychain, the operating system, the filesystem, hardware, or the Rust and Lean compilers.
-- Manual tampering with `config.json` or the disk outside the program's state transitions.
+`LEAN_BIN` names the folder of `lake` and `lean`, if they are neither on the `PATH` nor put there by `toolchain.sh`.
 
-## Running locally
+## Other ways
 
-```sh
-# Build proofs and verify no sorry / extra axioms
-./formal/scripts/check-proofs.sh
+Charon and Aeneas translate Rust to Lean, so that theorems speak of the code itself. We have not tried them here.
 
-# Build Lean oracle and run Rust <-> Lean differential tests (including negative controls)
-./formal/scripts/diff-test.sh
-```
+[lean-ley-espanola](https://github.com/PabloPC05/lean-ley-espanola) (Apache-2.0) writes RD 1007/2023 itself in Lean, article by article; it is about the norm, not about a program. We read its file on this decree (commit `0098f40`) and took nothing from it. We found no contradiction with our reading, and three points worth knowing:
 
-Set `LEAN_BIN` if `lake` and `lean` are not already on `PATH`.
-
-## Note on Charon / Aeneas translation
-
-We evaluated whether Charon + Aeneas can translate `verifactu-core`'s pure functions directly to Lean 4 and decided **not** to use it here:
-
-- The functions in `verifactu-core` that define hashing, canonicalisation, and XML/text validation (`chain.rs`, `text.rs`, `record.rs`, `time.rs`, `money.rs`) rely heavily on `String`, `format!`, `fmt::Display`, iterator combinators (`.try_fold`, `.map`, `.any`, `.chars().count()`), and the external `sha2` crate. In Charon/Aeneas, formatting macros and higher-order iterator chains either fail extraction or emit unproved Lean axioms (which would violate our zero-extra-axioms gate).
-- The small arithmetic subset that would translate cleanly (`Rate::matches`, `Date::days`, `Date::from_days`) is already verified directly on the real Rust code by Kani in `core/src/proofs.rs`.
-- Pairing a clean, dependency-free Lean 4 model with Kani and a Rust-vs-Lean differential oracle gives strong coverage of both the code and the protocol without adding an unstable nightly-rustc/OCaml/Mathlib toolchain to CI.
+- It takes art. 16.1 to the letter: a system that does not send «de forma continuada, segura, correcta, íntegra, automática, consecutiva, instantánea y fehaciente» is not a VERI\*FACTU system. This program sends when `flush` is run, and nothing runs it by itself; so our rows for arts. 8.1 and 16.1 say «partly».
+- It shows with examples, as we prove in general, that the end of the chain can be redone without a trace. It counts on the log of events and on what the AEAT already holds to show it; a VERI\*FACTU system has only the second.
+- It reads the time for keeping records (art. 8.2.c) as the four years of art. 66 LGT, and says that this is open to doubt. This program counts no years: it deletes nothing.

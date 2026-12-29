@@ -5,7 +5,7 @@ import Oracle.Sha256
 /-!
 # The model, running
 
-`agent/src/oracle_diff.rs` makes the program and this one take the same steps and compares what they decide and what their
+`agent/src/tests/model.rs` makes the program and this one take the same steps and compares what they decide and what their
 journals then hold. One JSON request for each line of the input, one JSON answer for each line of the output. The functions
 that decide are those of `Verifactu.*`, about which the theorems speak; here they only get a real SHA-256 and a memory.
 -/

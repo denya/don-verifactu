@@ -14,7 +14,7 @@
 - **The caller never sees the certificate password.** The person types it, and it goes to the macOS Keychain. [SECURITY.md](SECURITY.md) lists what is protected and what is not.
 - **One installation serves one taxpayer:** an autónomo or a company in mainland Spain or the Balearic Islands. The Canary Islands, Ceuta and Melilla are not covered.
 
-[Kani](core/src/proofs.rs) proves four narrow properties: sums, 21% VAT, dates and tax ID parsing. Tests cover the rest. None of this shows that the program complies with the law: [CONFORMITY.md](CONFORMITY.md) lists each requirement and the gaps.
+[Kani](core/src/proofs.rs) proves four narrow properties of the code: sums, 21% VAT, dates and tax ID parsing. [Lean 4](formal/README.md) proves properties of a model of the record chain, the queue, the numbering and the way in and out of the real service, and tests compare that model with the program. Tests cover the rest. None of this shows that the program complies with the law. Each requirement can be traced from the article to the test, the proof where there is one, and the code: [formal/TRACEABILITY.md](formal/TRACEABILITY.md) has a row for each and shows the gaps.
 
 ## What you get
 
@@ -114,7 +114,8 @@ After an update, `declare`, `rehearse` and `go-live --accept` again: each versio
 | Hash | The AEAT's three official examples |
 | XML | Each kind of record and the whole message against the AEAT's schemas (`contracts/aeat`) |
 | Amounts, dates, tax ids | [Kani](https://github.com/model-checking/kani) proofs of sums, of the 21 % tax, of dates from 1970 to 9999 and of tax id parsing (`core/src/proofs.rs`); tests for the rest |
-| Canonical text, chain, queue, go-live gate | [Lean 4](formal/README.md) proofs of the model (no `sorry`, no extra axioms) plus a differential test against the real Rust code (`./formal/scripts/check-proofs.sh`, `./formal/scripts/diff-test.sh`) |
+| Chain, queue, numbering, go-live, leaving | [Lean 4](formal/README.md) theorems about a model, and tests that let the program and the model take the same steps and compare them after each one |
+| Law | [One row for each requirement](formal/TRACEABILITY.md); a script checks the quotes against the text of the BOE and that each test, theorem and symbol exists. Whether the row reads the law rightly is for a person to judge |
 | Invoices | Numbering, rounding and totals; interruption at every step; the text of the PDF read back and its QR code decoded |
 | Lost answers, duplicates, unreadable records | A pretend AEAT. The real one has not been tried yet |
 | Power cuts, altered files, several writers | Tests that cut the journal at many bytes, alter it and write from eight threads |
@@ -124,16 +125,17 @@ After an update, `declare`, `rehearse` and `go-live --accept` again: each versio
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny check
 cargo kani -p verifactu-core
-./formal/scripts/check-proofs.sh && ./formal/scripts/diff-test.sh
+./formal/scripts/check-proofs.sh && ./formal/scripts/diff-test.sh && python3 formal/scripts/traceability.py
 ```
 
 `xmllint`, `openssl` and poppler (`pdftotext`, `pdftoppm`) are needed for the tests.
 
 ### What the Lean 4 model covers (and does not)
 
-- **Proved about the model:** canonical hash-text unambiguity and Alta/Cancel domain separation; chain tamper detection (modify, remove, insert, reorder) under an explicit collision-resistance hypothesis; test/production isolation and seal idempotency/conflict rules; queue invariants over every event sequence (no lost records, immutable sealed bytes, no acceptance without an AEAT answer or a person's word, generation-order sending apart from the documented set-aside rotation); production admission requires a complete declaration, an AEAT-accepted test, and explicit go-live acceptance for the running version.
-- **Checked between model and program:** an executable Lean oracle (`verifactu-oracle`) cross-checks the real Rust code on the AEAT's official vectors, generated hashes, valid and tampered chains, multi-step queue traces, and negative controls.
-- **Not provable:** that our reading of the law is right, that the AEAT's servers will accept a message, SHA-256 collision resistance, TLS, the operating system, or the compilers. See [formal/README.md](formal/README.md) for the full list.
+- **Proved, about the model, for every sequence of events in it:** a sealed record is never changed or dropped; the chain verifies; a request seals once; a record is sent with the bytes that were sealed, in order, except after a message that the AEAT cannot read; it counts as held by the AEAT only if an answer, a look-up or a person said so; numbers given by `issue` leave no gap; nothing goes into the real environment without a declaration, an accepted test and the person's yes, nor after the year of a notice to leave that went out.
+- **Tested, not proved:** that the Rust code does what the model does. Seven tests make thousands of random steps in both and compare the states.
+- **Shown not to hold:** the hash covers neither the description nor the customer nor the lines (the AEAT defines it so), and whoever can write the files can redo the end of the chain.
+- **Outside:** whether our reading of the law is right, what the AEAT's servers do, SHA-256, TLS, the disk, the clock, the operating system and the compilers. [formal/README.md](formal/README.md) has the full list.
 
 - [CONFORMITY.md](CONFORMITY.md): each legal requirement and where it is met (in Spanish; it is part of the declaration).
 - [SECURITY.md](SECURITY.md): what is protected, and what is not.
