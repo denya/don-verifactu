@@ -5,9 +5,9 @@ use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text
 use crate::answer::{DUPLICATE, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
-use crate::input::{CancelRequest, SealRequest, StatedRecord, invoice_id};
+use crate::input::{CancelRequest, Env, SealRequest, StatedRecord, invoice_id};
 use crate::journal::{Entry, Event, Journal, Operation, Record, RecordResult, Status, sha256};
-use crate::paper;
+use crate::{leave, paper};
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Conflict, code, message)
@@ -122,6 +122,14 @@ fn reference(journal: &Journal) -> Result<Text<60>, Fail> {
     Ok(Text::new("reference", &journal.entries.len().to_string())?)
 }
 
+/// Nothing new for real after the last day of which the AEAT was told.
+fn still_here(config: &Config, env: Env, now: i64) -> Result<(), Fail> {
+    match env {
+        Env::Test => Ok(()),
+        Env::Production => leave::admits(&config.home.join("production"), now),
+    }
+}
+
 /// Seals the record of an invoice, or returns the one that this request already sealed.
 pub(crate) fn alta(journal: &mut Journal, config: &Config, request: SealRequest, now: i64) -> Result<Entry, Fail> {
     let digest = sha256(&serde_json::to_vec(&request)?);
@@ -166,6 +174,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
         return Ok(Prepared::Done(Box::new(done.clone())));
     }
     config.admits(request.environment)?;
+    still_here(config, request.environment, now)?;
     let alta = request.invoice.check(&config.issuer)?;
     let stamp = stamp(journal, now)?;
     if alta.id().date > stamp.date() {
@@ -200,6 +209,7 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
         return Ok(done.clone());
     }
     config.admits(request.environment)?;
+    still_here(config, request.environment, now)?;
     let id = invoice_id(&config.issuer, &request.number, &request.issue_date)?;
     let history = history(journal, &id)?;
     let last = history.settled()?;

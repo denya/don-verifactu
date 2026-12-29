@@ -48,7 +48,7 @@ Every command reads at most one JSON object from standard input and writes one: 
 
    Only after their yes: the same input to `verifactu declare --accept`. A dialog opens on their screen (the terminal on Linux) and **they** confirm there; tell them to look at it. No signature, registration or upload: it stays on this computer and `verifactu declaration` shows it. Each new version needs a new one.
 5. **Rehearsal.** `verifactu doctor`, then `verifactu rehearse`: a made-up invoice of 1.21 euros goes to the AEAT's **test** service, with no legal effect. `doctor` asks the AEAT's test service for the time; it sends no data and no certificate. Go on only if `record.status` is `accepted`.
-6. **The commitment.** Tell the person first: from the first real invoice the system is used at least until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024), every invoice is recorded and sent, and this program cannot yet send the notice to leave. Ask for a yes. Only then `verifactu go-live --accept`, which asks them once more in the same kind of dialog. A later change of the signer or of the declaration closes the real service until they accept again.
+6. **The commitment.** Tell the person first: from the first real invoice the system is used as VERI\*FACTU until 31 December of the year of the first real sending, and of each later year in which it is still used (the option «se prolongará, al menos, hasta la finalización del año natural en el que se haya producido, de forma efectiva, el primer envío», art. 16.5 RD 1007/2023; «al menos hasta el final del último año en que haya funcionado como tal», art. 17.2 Orden HAC/1177/2024). Every invoice is recorded and sent. The way out is `verifactu leave` (below). Ask for a yes. Only then `verifactu go-live --accept`, which asks them once more in the same kind of dialog. A later change of the signer or of the declaration closes the real service until they accept again.
 
 `verifactu doctor` says at any moment what is missing: each of `steps` has `who` acts, the `command` and what it `blocks`.
 
@@ -84,6 +84,10 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 - **The invoice should never have existed** (made by mistake, not delivered): `verifactu cancel` with `{"requestId","environment","number","issueDate"}`, then `flush`. `issueDate` is the one `invoices` shows. The AEAT must have answered about the invoice first. The number stays used. `show` says `cancelling` until the AEAT accepts the cancellation, and only then `cancelled`.
 - **The invoice is right and only its record was refused** (`rejected`, `accepted_with_errors`): take `sealRequest` (the data in force) from `verifactu show`, correct only what the error names, show the change, and after a yes pass it to `verifactu seal`, then `flush`. Nothing that is printed on the invoice can change this way (`on_the_invoice`): that takes a corrective invoice, or, if the invoice was never delivered, `cancel` and a new one. If `show` or `invoices` answer with `mismatch`, a record says other than the printed invoice (an earlier version allowed it): show both to the person before anything else.
 
+## Leave VERI\*FACTU
+
+Only when the person asks. Tell them: 31 December of this year becomes the last day; until then everything is still recorded and sent; after it this program records no more real invoices until `go-live --accept` again, and it is their duty to go on invoicing some lawful way. Then `verifactu leave --accept`, which asks them in a dialog. The notice travels with the next record that is sent: the answer says `state` `waiting` until then, `sent` afterwards. If no record leaves before the year ends it has no effect (`not_sent_in_time`): say so to the person in December while it is still `waiting`, and do not make up an invoice to carry it (art. 17.3 Orden HAC/1177/2024).
+
 ## Every day
 
 `verifactu flush production --wait` while anything is pending, at least every hour until nothing is (art. 16.4 Orden HAC/1177/2024). It answers `ok` even when the AEAT was not reached: read `pending`, `problems` and `error`, and tell the person about the first two.
@@ -100,6 +104,8 @@ The answer has `number`, `totals` (`payableCents` is the total less withholding)
 | `setup` `not_set_up`, `no_issuer_address` | Step 2 (repeating `setup` with the same `nif` and `name` adds the address) |
 | `setup` `not_live`, `not_ready`, `producer_incomplete` | `verifactu doctor` and follow `steps`. Until then only `"environment": "test"` |
 | `setup` `not_accepted` | Step 6 |
+| `setup` `left` | The person gave notice and the last day has passed. Do not reopen unasked: see «Leave VERI\*FACTU» |
+| `conflict` `nothing_to_leave` | There is no real record yet: there is nothing to leave |
 | `setup` `not_confirmed` | The person did not confirm in the dialog. Nothing changed. Do not repeat it unasked |
 | `setup` `no_terminal` | The person runs that command in their own terminal |
 | `setup` `clock` | The computer's clock is behind the last record. The person sets the date and time to automatic; never work around it |

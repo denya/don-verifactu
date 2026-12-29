@@ -44,7 +44,9 @@ verifactu flush production --wait                # sends what is pending
 
 > ⚠️ If you only install an unmodified release, that FAQ does not settle whether you should sign. The program does not forbid it: the decision is yours.
 
-**Going live is a commitment** until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024). The notice to leave (art. 17.3) is not implemented yet.
+**Going live is a commitment** until 31 December of the year of the first real sending, and of each later year in which it is still used. Art. 16.5 RD 1007/2023: the option «se prolongará, al menos, hasta la finalización del año natural en el que se haya producido, de forma efectiva, el primer envío». Art. 17.2 Orden HAC/1177/2024: it is kept «al menos hasta el final del último año en que haya funcionado como tal».
+
+**Leaving** (art. 17.3): `verifactu leave --accept` asks the person and tells the AEAT that 31 December of this year is the last day. The notice has no message of its own: it travels in the header of the messages that carry records, so if no record is sent before the year ends it has no effect. `info` and `status production` show how far it got.
 
 A record in `needs_review` is one of which this program cannot tell whether the AEAT holds it: the AEAT says that it already had the number, or it refused a repeat of a message whose first answer was lost. `flush` asks the AEAT and settles it when it can; otherwise a person looks at the AEAT's site and says what is there with `verifactu state`.
 

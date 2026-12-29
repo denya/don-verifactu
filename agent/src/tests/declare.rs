@@ -134,7 +134,7 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
         let request: IssueRequest = serde_json::from_value(request)?;
         run(&mut Journal::open(&dir(environment))?, &config, address, &request, NOW)
     };
-    let why = |accepted| crate::go_live(&t.0, accepted, &YES).unwrap_err();
+    let why = |accepted| crate::go_live(&t.0, accepted, &YES, NOW).unwrap_err();
 
     assert_eq!(make("production", "a", None).unwrap_err().code, "not_live");
     assert!(why(true).message.contains("declaration:") && why(true).message.contains("test:"));
@@ -142,7 +142,7 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
     make("test", "rehearsal", None).unwrap();
     send(&dir("test"), &Pretend::says(OK), NOW).unwrap();
     assert_eq!(why(false).code, "not_accepted");
-    crate::go_live(&t.0, true, &YES).unwrap();
+    crate::go_live(&t.0, true, &YES, NOW).unwrap();
 
     let number = make("production", "a", None).unwrap().record.number;
     assert_eq!(number, "F2026-0001");
@@ -177,7 +177,7 @@ fn gone_live(name: &str) -> Temp {
     sign(&t.0, signer(person()), NOW).unwrap();
     issue(&t.0.join("test"), "F-1");
     send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
-    crate::go_live(&t.0, true, &YES).unwrap();
+    crate::go_live(&t.0, true, &YES, NOW).unwrap();
     t
 }
 
@@ -223,7 +223,7 @@ fn another_signer_has_to_accept_the_real_service_anew() {
     other["name"] = "OTRA PERSONA DE PRUEBA".into();
     sign(&t.0, signer(other), NOW + 1).unwrap();
     assert!(!open_for_real(&t.0));
-    crate::go_live(&t.0, true, &YES).unwrap();
+    crate::go_live(&t.0, true, &YES, NOW).unwrap();
     assert!(open_for_real(&t.0));
 }
 
@@ -259,7 +259,7 @@ fn a_change_of_signer_or_declaration_ends_the_yes_for_good() {
     sign(&t.0, signer(other), NOW).unwrap();
     sign(&t.0, signer(person()), NOW).unwrap();
     assert!(!open_for_real(&t.0));
-    crate::go_live(&t.0, true, &YES).unwrap();
+    crate::go_live(&t.0, true, &YES, NOW).unwrap();
     real(&t.0, "F-2").unwrap();
 
     // By hand, and seen by the program when a record was to go in.
@@ -359,7 +359,7 @@ fn only_the_person_signs_and_opens() {
     crate::declare(&t.0, signer(person()), true, &YES).unwrap();
     issue(&t.0.join("test"), "F-1");
     send(&t.0.join("test"), &Pretend::says(OK), NOW).unwrap();
-    assert_eq!(crate::go_live(&t.0, true, &no).unwrap_err().code, "not_confirmed");
+    assert_eq!(crate::go_live(&t.0, true, &no, NOW).unwrap_err().code, "not_confirmed");
     assert!(!open_for_real(&t.0));
     let asked = asked.borrow();
     let named = ["PERSONA DE PRUEBA", "00000000T", VERSION];
@@ -395,4 +395,84 @@ fn the_system_is_named_as_decided() {
     let text = draft().unwrap();
     let said = ["Don Verifactu", "DV", "0.2.0", "https://github.com/denya/don-verifactu"];
     assert!(said.iter().all(|s| text.contains(s)), "{text}");
+}
+
+const NEXT_YEAR: i64 = NOW + 10 * 86_400;
+
+fn production(home: &Path, id: &str, now: i64) -> Result<(), Fail> {
+    let (mut journal, config) = crate::locked(home, Env::Production)?;
+    let mut request = invoice(id);
+    request["environment"] = "production".into();
+    request["invoice"]["issueDate"] = verifactu_core::Stamp::new(now).date().iso().into();
+    seal::alta(&mut journal, &config, serde_json::from_value(request)?, now).map(drop)
+}
+
+/// Sends what is queued to a pretend AEAT and gives the header of the message.
+fn header(home: &Path, now: i64) -> String {
+    let aeat = Pretend::says(OK);
+    send(&home.join("production"), &aeat, now).unwrap();
+    let message = aeat.seen.borrow()[0].clone();
+    satisfies(&message, "SuministroLR.xsd");
+    message.split("</lr:Cabecera>").next().unwrap().split("<lr:Cabecera>").nth(1).unwrap().to_owned()
+}
+
+fn left(home: &Path, now: i64) -> Value {
+    crate::leave::told(&home.join("production"), now).unwrap()
+}
+
+/// Art. 17.3 of the Order: without it, nobody who goes live can get out.
+#[test]
+fn the_notice_to_leave_goes_with_the_next_message() {
+    let t = gone_live("leave");
+    let no = |_: &str, _: &str| -> Result<(), Fail> { Err(crate::consent::refused()) };
+    assert_eq!(crate::leave_notice(&t.0, true, &YES, NOW).unwrap_err().code, "nothing_to_leave");
+    production(&t.0, "F-1", NOW).unwrap();
+    header(&t.0, NOW);
+    let refused = crate::leave_notice(&t.0, false, &YES, NOW).unwrap_err();
+    assert!(refused.code == "not_accepted" && refused.message.contains("31-12-2026"), "{}", refused.message);
+    assert_eq!(crate::leave_notice(&t.0, true, &no, NOW).unwrap_err().code, "not_confirmed");
+    assert_eq!(left(&t.0, NOW), Value::Null);
+
+    let asked = RefCell::new(String::new());
+    let yes = |question: &str, _: &str| -> Result<(), Fail> {
+        question.clone_into(&mut asked.borrow_mut());
+        Ok(())
+    };
+    let told = crate::leave_notice(&t.0, true, &yes, NOW).unwrap();
+    assert!(asked.borrow().contains("31-12-2026") && asked.borrow().contains("17.3"), "{asked:?}");
+    // Nothing is pending and a message needs a record: it says so.
+    assert!(told["note"].as_str().unwrap().contains("próximo registro"), "{told}");
+    assert_eq!(left(&t.0, NOW)["state"], "waiting");
+
+    production(&t.0, "F-2", NOW + 100).unwrap();
+    let sent = header(&t.0, NOW + 100);
+    assert!(
+        sent.ends_with("<sf:RemisionVoluntaria><sf:FechaFinVeriFactu>31-12-2026</sf:FechaFinVeriFactu></sf:RemisionVoluntaria>"),
+        "{sent}"
+    );
+    assert_eq!(left(&t.0, NOW + 100)["state"], "sent");
+    // Until the last day everything goes on, and each message says it, next to an incident if there is one.
+    production(&t.0, "F-3", NOW + 200).unwrap();
+    let late = header(&t.0, NOW + 1000);
+    assert!(late.contains("31-12-2026</sf:FechaFinVeriFactu><sf:Incidencia>S</sf:Incidencia>"), "{late}");
+
+    // After it, nothing new is recorded until the person opens the real service again (art. 17.1).
+    assert_eq!(left(&t.0, NEXT_YEAR)["state"], "effective");
+    assert_eq!(production(&t.0, "F-4", NEXT_YEAR).unwrap_err().code, "left");
+    crate::go_live(&t.0, true, &YES, NEXT_YEAR).unwrap();
+    assert_eq!(left(&t.0, NEXT_YEAR), Value::Null);
+    production(&t.0, "F-4", NEXT_YEAR).unwrap();
+}
+
+/// A notice that no record carried before the year ended has no effect (art. 17.3): the system is still VERI*FACTU.
+#[test]
+fn a_notice_that_did_not_leave_in_time_is_told_and_not_sent() {
+    let t = gone_live("leave-late");
+    production(&t.0, "F-1", NOW).unwrap();
+    header(&t.0, NOW);
+    crate::leave_notice(&t.0, true, &YES, NOW).unwrap();
+    assert_eq!(left(&t.0, NEXT_YEAR)["state"], "not_sent_in_time");
+    production(&t.0, "F-2", NEXT_YEAR).unwrap();
+    let sent = header(&t.0, NEXT_YEAR);
+    assert!(!sent.contains("FechaFinVeriFactu"), "{sent}");
 }

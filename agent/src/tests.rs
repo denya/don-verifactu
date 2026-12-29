@@ -685,7 +685,7 @@ fn satisfies(envelope: &str, schema: &str) {
 fn the_messages_satisfy_the_schemas() {
     let t = Temp::new("schema");
     let entries = vec![issue(&t.0, "F-1"), issue(&t.0, "F-2")];
-    satisfies(&message(&config().issuer, true, &entries).unwrap(), "SuministroLR.xsd");
+    satisfies(&message(&config().issuer, None, true, &entries).unwrap(), "SuministroLR.xsd");
     satisfies(&question(&config().issuer, "F-1", "2026", "12").unwrap(), "ConsultaLR.xsd");
 }
 

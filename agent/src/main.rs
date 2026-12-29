@@ -10,6 +10,7 @@ mod fail;
 mod input;
 mod issue;
 mod journal;
+mod leave;
 mod paper;
 mod pdf;
 mod seal;
@@ -60,6 +61,8 @@ verifactu <comando>
   declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"role\",\"contact\"} del productor y muestra la declaración responsable;
                    con --accept el programa pregunta a la persona en un diálogo (o en el terminal) si la firma
   go-live --accept                   pregunta a la persona si abre el entorno real; compromete hasta el 31 de diciembre
+  leave [--accept]                   pregunta a la persona y comunica a la AEAT que el 31 de diciembre de este año es el
+                   último día como VERI*FACTU; el aviso viaja con el próximo registro que se envíe
   declaration      declaración responsable de esta versión
 ";
 
@@ -435,9 +438,11 @@ fn rehearse(home: &Path) -> Result<Value, Fail> {
 
 fn info(home: &Path) -> Result<Value, Fail> {
     let config = Config::load(home)?;
+    let (production, now) = (dir(home, Env::Production), unix()?);
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer,
-        "live": config.is_live(), "wentLive": config.live, "certificateChosen": config.certificate.is_some(),
+        "live": config.is_live() && leave::admits(&production, now).is_ok(), "wentLive": config.live,
+        "certificateChosen": config.certificate.is_some(), "leave": leave::told(&production, now)?,
     }))
 }
 
@@ -468,6 +473,9 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
         missing.push(format!("clock: el reloj de este equipo difiere {ahead} s del de la AEAT"));
     }
     missing.extend(config.blockers());
+    if let Err(e) = leave::admits(&dir(home, Env::Production), unix()?) {
+        missing.push(format!("left: {}", e.message));
+    }
     let mut steps: Vec<Value> = missing.iter().map(|m| next_step(m)).collect();
     if config::address(home)?.is_none() {
         steps.insert(0, next_step("address"));
@@ -508,6 +516,12 @@ fn next_step(missing: &str) -> Value {
             "aceptar el compromiso hasta el 31 de diciembre (art. 17.2 Orden HAC/1177/2024); solo tras su sí el asistente ejecuta el comando",
             "verifactu go-live --accept",
         ),
+        "left" => (
+            "person",
+            "production",
+            "tras la renuncia a VERI*FACTU, abrir de nuevo el entorno real solo si la persona quiere volver (art. 17.1)",
+            "verifactu go-live --accept",
+        ),
         _ => (
             "person",
             "production",
@@ -520,7 +534,7 @@ fn next_step(missing: &str) -> Value {
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
 }
 
-fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
+fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value, Fail> {
     let config = Config::load(home)?;
     let blockers: Vec<_> = config.blockers().into_iter().filter(|b| !b.starts_with("go-live")).collect();
     if !blockers.is_empty() {
@@ -549,7 +563,53 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>) -> Result<Value, Fail> {
         return Err(Fail::new(Class::Setup, "not_ready", text));
     }
     config.accept_real_service()?;
+    leave::restart(&dir(home, Env::Production), now)?;
     Ok(json!({ "live": config.live }))
+}
+
+/// The notice to leave VERI\*FACTU (art. 17.3 of the Order), with the person's yes.
+fn leave_notice(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value, Fail> {
+    let config = Config::load(home)?;
+    let production = dir(home, Env::Production);
+    let year = leave::year_of(now);
+    let end = leave::end_date(year);
+    if !leave::given(&production, year)? {
+        if open(home, Env::Production)?.entries.is_empty() {
+            let text = "no hay ningún registro real: no hay nada a lo que renunciar";
+            return Err(Fail::new(Class::Conflict, "nothing_to_leave", text));
+        }
+        if !accepted {
+            let text = format!(
+                "se comunicará a la AEAT que el {end} es el último día como VERI*FACTU; hasta entonces todo se sigue registrando \
+                 y enviando (art. 17.2 y 17.3 Orden HAC/1177/2024): repita con --accept"
+            );
+            return Err(Fail::new(Class::Setup, "not_accepted", text));
+        }
+        let question = format!(
+            "Comunicar a la AEAT que se deja VERI*FACTU\n\nEmisor: {} (NIF {})\nÚltimo día como VERI*FACTU: {end}\n\nHasta \
+             ese día todo se sigue registrando y enviando; después, este programa no registra más facturas reales hasta que \
+             se abra de nuevo el entorno real. El aviso viaja con el próximo registro que se envíe: si no sale ninguno antes \
+             de que acabe {year}, no surte efecto (art. 17.3 Orden HAC/1177/2024).",
+            config.issuer.name, config.issuer.nif
+        );
+        ask(&question, "Comunicar la renuncia")?;
+    }
+    let journal = open(home, Env::Production)?;
+    leave::request(&production, year, now)?;
+    let (notice, waiting) = (leave::told(&production, now)?, pending(&journal));
+    let unsent = notice.get("sent") == Some(&Value::Bool(false));
+    let mut told = json!({ "leave": notice, "pending": waiting });
+    if let Some(told) = told.as_object_mut()
+        && unsent
+        && waiting == 0
+    {
+        let note = format!(
+            "no hay nada pendiente y un mensaje lleva al menos un registro: el aviso irá con el próximo registro que se \
+             envíe; si ninguno sale antes de que acabe {year}, no surte efecto"
+        );
+        told.insert("note".to_owned(), json!(note));
+    }
+    Ok(told)
 }
 
 /// The declaration that counts here, or a draft that says that it is one.
@@ -620,15 +680,21 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["status", name] => {
             let journal = open(&home, env(name)?)?;
             let records: Vec<_> = journal.entries.iter().map(describe).collect();
-            Ok(json!({ "records": records, "pending": pending(&journal), "problems": problems(&journal) }))
+            let mut told = json!({ "records": records, "pending": pending(&journal), "problems": problems(&journal) });
+            if let (Some(told), "production") = (told.as_object_mut(), *name) {
+                told.insert("leave".to_owned(), leave::told(&dir(&home, Env::Production), unix()?)?);
+            }
+            Ok(told)
         }
         ["verify", name] => {
             let journal = open(&home, env(name)?)?;
             let problems = seal::verify(&journal);
             Ok(json!({ "records": journal.entries.len(), "valid": problems.is_empty(), "problems": problems }))
         }
-        ["go-live"] => go_live(&home, false, &consent::person),
-        ["go-live", "--accept"] => go_live(&home, true, &consent::person),
+        ["go-live"] => go_live(&home, false, &consent::person, unix()?),
+        ["go-live", "--accept"] => go_live(&home, true, &consent::person, unix()?),
+        ["leave"] => leave_notice(&home, false, &consent::person, unix()?),
+        ["leave", "--accept"] => leave_notice(&home, true, &consent::person, unix()?),
         ["declare"] => declare(&home, read_input()?, false, &consent::person),
         ["declare", "--accept"] => declare(&home, read_input()?, true, &consent::person),
         ["declaration"] => declaration_of(&home),
