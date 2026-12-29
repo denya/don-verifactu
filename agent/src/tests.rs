@@ -27,6 +27,7 @@ use crate::{cert, seal};
 
 mod declare;
 mod issue;
+mod model;
 mod upgrade;
 
 const NOW: i64 = 1_798_542_000; // 2026-12-29 11:00 UTC
@@ -125,12 +126,13 @@ impl Transport for Pretend {
         }
         if body.contains("ConsultaFactuSistemaFacturacion") {
             let number = find(doc.root(), &["NumSerieFactura"]);
+            let issuer = find(doc.root(), &["NIF"]);
             let mut found = String::new();
             for (date, hash, state) in self.holds.iter().filter(|_| find(doc.root(), &["Periodo"]).contains(self.month)) {
                 let hash = hash.as_ref().map(|h| format!("<R:Huella>{h}</R:Huella>")).unwrap_or_default();
                 write!(
                     found,
-                    "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:DatosRegistroFacturacion>{hash}</R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
+                    "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:IDEmisorFactura>{issuer}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:DatosRegistroFacturacion>{hash}</R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
                 )
                 .unwrap();
             }
@@ -140,11 +142,14 @@ impl Transport for Pretend {
         }
         let mut lines = String::new();
         for record in doc.descendants().filter(|n| n.tag_name().name() == "RegistroFactura") {
+            let issuer = find(record, &["IDEmisorFactura", "IDEmisorFacturaAnulada"]);
             let number = find(record, &["NumSerieFactura", "NumSerieFacturaAnulada"]);
+            let date = find(record, &["FechaExpedicionFactura", "FechaExpedicionFacturaAnulada"]);
+            let op = if record.descendants().any(|n| n.tag_name().name() == "RegistroAnulacion") { "Anulacion" } else { "Alta" };
             let reference = find(record, &["RefExterna"]);
             write!(
                 lines,
-                "<R:RespuestaLinea><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura></R:IDFactura><R:RefExterna>{reference}</R:RefExterna>{verdict}</R:RespuestaLinea>"
+                "<R:RespuestaLinea><R:IDFactura><f:IDEmisorFactura>{issuer}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:Operacion><f:TipoOperacion>{op}</f:TipoOperacion></R:Operacion><R:RefExterna>{reference}</R:RefExterna>{verdict}</R:RespuestaLinea>"
             )
             .unwrap();
         }
@@ -379,13 +384,70 @@ fn a_record_left_out_of_the_answer_is_sent_again() {
     };
     let line = |reference: &str| {
         format!(
-            "<R:RespuestaLinea><R:IDFactura><R:NumSerieFactura>F-1</R:NumSerieFactura></R:IDFactura>{reference}{OK}</R:RespuestaLinea>"
+            "<R:RespuestaLinea><R:IDFactura><R:IDEmisorFactura>89890001K</R:IDEmisorFactura><R:NumSerieFactura>F-1</R:NumSerieFactura><R:FechaExpedicionFactura>29-12-2026</R:FechaExpedicionFactura></R:IDFactura><R:Operacion><R:TipoOperacion>Alta</R:TipoOperacion></R:Operacion>{reference}{OK}</R:RespuestaLinea>"
         )
     };
     assert_eq!(answer("").results, []);
     assert_eq!(answer("").wait_seconds, 86_400);
     assert_eq!(answer(&line("")).results[0].status, Status::Accepted, "the reference is optional");
     assert_eq!(answer(&line("<R:RefExterna>7</R:RefExterna>")).results, []);
+}
+
+#[test]
+fn an_answer_matches_only_same_issuer_number_date_and_operation() {
+    let t = Temp::new("answer-match");
+    issue(&t.0, "F-1");
+    let entries = Journal::open(&t.0).unwrap().entries;
+    let answer = |lines: &str| {
+        let xml = format!(
+            "<R:RespuestaRegFactuSistemaFacturacion xmlns:R=\"r\" xmlns:f=\"f\"><R:TiempoEsperaEnvio>60</R:TiempoEsperaEnvio>{lines}</R:RespuestaRegFactuSistemaFacturacion>"
+        );
+        read(&xml, &[&entries[0]]).unwrap()
+    };
+    let line = |nif: &str, number: &str, date: &str, op: &str, verdict: &str| {
+        format!(
+            "<R:RespuestaLinea><R:IDFactura><f:IDEmisorFactura>{nif}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:Operacion><f:TipoOperacion>{op}</f:TipoOperacion></R:Operacion>{verdict}</R:RespuestaLinea>"
+        )
+    };
+    // Exact match is accepted.
+    let exact = line("89890001K", "F-1", "29-12-2026", "Alta", OK);
+    assert_eq!(answer(&exact).results[0].status, Status::Accepted);
+    // Wrong issuer NIF, wrong date, wrong operation (Anulacion vs Alta), or missing Operacion must NOT match.
+    assert_eq!(answer(&line("12345678Z", "F-1", "29-12-2026", "Alta", OK)).results, []);
+    assert_eq!(answer(&line("89890001K", "F-1", "28-12-2026", "Alta", OK)).results, []);
+    assert_eq!(answer(&line("89890001K", "F-1", "29-12-2026", "Anulacion", OK)).results, []);
+    let missing_op = "<R:RespuestaLinea><R:IDFactura><f:IDEmisorFactura>89890001K</f:IDEmisorFactura><f:NumSerieFactura>F-1</f:NumSerieFactura><f:FechaExpedicionFactura>29-12-2026</f:FechaExpedicionFactura></R:IDFactura><R:EstadoRegistro>Correcto</R:EstadoRegistro></R:RespuestaLinea>";
+    assert_eq!(answer(missing_op).results, []);
+    // Contradictory lines for the same record go to NeedsReview.
+    let both = format!("{exact}{}", line("89890001K", "F-1", "29-12-2026", "Alta", REJECTED));
+    assert_eq!(answer(&both).results[0].status, Status::NeedsReview);
+}
+
+/// Art. 7 of Orden HAC/1177/2024. Each change keeps the digests right: only the identity of the record before is false.
+#[test]
+fn each_record_names_the_one_before_it_and_only_the_first_says_that_it_is_the_first() {
+    let t = Temp::new("named");
+    issue(&t.0, "F-1");
+    issue(&t.0, "F-2");
+    let mut journal = Journal::open(&t.0).unwrap();
+    let (first, second) = (journal.entries[0].record.xml.clone(), journal.entries[1].record.xml.clone());
+    let mut after = |seq: usize, xml: String| {
+        assert_ne!(journal.entries[seq].record.xml, xml);
+        let good = std::mem::replace(&mut journal.entries[seq].record.xml, xml);
+        let found: Vec<_> = seal::verify(&journal).into_iter().map(|p| (p.seq, p.problem)).collect();
+        journal.entries[seq].record.xml = good;
+        found
+    };
+    assert_eq!(after(0, first.replace("<sf:PrimerRegistro>S</sf:PrimerRegistro>", "")), [(0, "xml_altered")]);
+    assert_eq!(after(0, first.replace("<sf:PrimerRegistro>S<", "<sf:PrimerRegistro>N<")), [(0, "xml_altered")]);
+    let (before, link) = second.split_once("<sf:RegistroAnterior>").unwrap();
+    for (own, other) in [("89890001K", "12345678Z"), (">F-1<", ">F-9<"), ("29-12-2026", "28-12-2026")] {
+        let wrong = format!("{before}<sf:RegistroAnterior>{}", link.replacen(own, other, 1));
+        assert_eq!(after(1, wrong), [(1, "link_mismatch")], "{other}");
+    }
+    // The journal and the XML that it keeps must speak of the same invoice.
+    journal.entries[1].record.number = "F-3".into();
+    assert_eq!(seal::verify(&journal), [seal::Problem { seq: 1, problem: "xml_altered" }]);
 }
 
 /// Says that it has read the message and nothing about its records.
@@ -428,6 +490,21 @@ fn a_fault_of_every_message_does_not_empty_the_queue() {
         now += 100;
     }
     assert_eq!((count(Status::Rejected), count(Status::Accepted)), (2, 3));
+}
+
+/// Halving finds one bad record among 1000 in at most ten more messages. Any other cut would find it too, only later.
+#[test]
+fn a_message_that_cannot_be_read_is_halved_each_time() {
+    let t = Temp::new("halved");
+    let mut bad = invoice("F-1");
+    bad["invoice"]["description"] = "ilegible".into();
+    seal_at(&t.0, bad, NOW).unwrap();
+    (2..=9).for_each(|n| drop(issue(&t.0, &format!("F-{n}"))));
+    let aeat = Pretend { unreadable: "ilegible", ..Pretend::says(OK) };
+    (0..6).for_each(|n| assert_eq!(send(&t.0, &aeat, NOW + n * 100).unwrap(), Turn::Answered));
+    let carried: Vec<_> = aeat.seen.borrow().iter().map(|body| body.matches("<lr:RegistroFactura>").count()).collect();
+    assert_eq!(carried, [9, 5, 3, 2, 1, 8]);
+    assert_eq!((status(&t.0, 0), status(&t.0, 8)), (Status::Rejected, Status::Accepted));
 }
 
 #[test]
@@ -580,6 +657,43 @@ fn a_person_settles_what_the_program_cannot() {
     assert_eq!(state(false).unwrap().status, Status::Rejected);
     assert_eq!(status(&t.0, 0), Status::Rejected);
     assert_eq!(state(true).unwrap_err().code, "not_in_review");
+}
+
+/// A person answers while the program is still asking.
+struct Meanwhile<'a>(&'a Path);
+
+impl Transport for Meanwhile<'_> {
+    fn post(&self, body: &str) -> Result<String, Fail> {
+        let said = serde_json::from_value(json!({ "requestId": "F-1", "environment": "test", "held": true }))?;
+        seal::state(&mut Journal::open(self.0)?, &said, NOW)?;
+        Pretend::says(OK).post(body)
+    }
+}
+
+#[test]
+fn what_was_settled_while_the_program_asked_is_not_settled_again() {
+    let t = Temp::new("meanwhile");
+    issue(&t.0, "F-1");
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW).unwrap_err();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 100).unwrap();
+    assert_eq!(status(&t.0, 0), Status::NeedsReview);
+    settle(&t.0, &config().issuer, &Meanwhile(&t.0), NOW + 100).unwrap();
+    let entry = Journal::open(&t.0).unwrap().entries.remove(0);
+    assert_eq!((entry.status, entry.stated), (Status::Accepted, true));
+}
+
+/// Art. 16.4 of the Order: «indicando cuántos faltan por remitir».
+#[test]
+fn what_is_still_to_be_sent_is_counted() {
+    let t = Temp::new("pending");
+    let left = || crate::pending(&Journal::open(&t.0).unwrap());
+    issue(&t.0, "F-1");
+    issue(&t.0, "F-2");
+    assert_eq!(left(), 2);
+    send(&t.0, &Pretend::fails(Class::Network, "timeout"), NOW).unwrap_err();
+    assert_eq!(left(), 2, "a message without an answer is still to be sent");
+    send(&t.0, &Pretend::says(OK), NOW + 120).unwrap();
+    assert_eq!(left(), 0);
 }
 
 #[test]

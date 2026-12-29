@@ -1,0 +1,711 @@
+Written by formal/scripts/check-proofs.sh. Not by hand.
+
+theorem Verifactu.Hash.alta_canonical_injective :
+∀ {a b : Verifactu.Hash.AltaFields},
+  Verifactu.Hash.ValidAlta a →
+    Verifactu.Hash.ValidAlta b → Verifactu.Hash.altaCanonical a = Verifactu.Hash.altaCanonical b → a = b
+
+theorem Verifactu.Hash.cancel_canonical_injective :
+∀ {a b : Verifactu.Hash.CancelFields},
+  Verifactu.Hash.ValidCancel a →
+    Verifactu.Hash.ValidCancel b → Verifactu.Hash.cancelCanonical a = Verifactu.Hash.cancelCanonical b → a = b
+
+theorem Verifactu.Hash.alta_cancel_canonical_disjoint :
+∀ (a : Verifactu.Hash.AltaFields) (c : Verifactu.Hash.CancelFields),
+  Verifactu.Hash.altaCanonical a ≠ Verifactu.Hash.cancelCanonical c
+
+theorem Verifactu.Hash.unrestricted_fields_collide :
+∃ a b, a ≠ b ∧ Verifactu.Hash.altaCanonical a = Verifactu.Hash.altaCanonical b
+
+theorem Verifactu.Chain.problems_none_iff :
+∀ (H : String → String) (c : List Verifactu.Chain.Rec), Verifactu.Chain.problems H c = [] ↔ Verifactu.Chain.Good H c
+
+theorem Verifactu.Chain.same_tip_same_chain_or_collision :
+∀ {H : String → String},
+  (∀ (t : String), H t ≠ "") →
+    ∀ {c d : List Verifactu.Chain.Rec},
+      Verifactu.Chain.Good H c →
+        Verifactu.Chain.Good H d →
+          (∀ (r : Verifactu.Chain.Rec), r ∈ c → Verifactu.Chain.Clean r) →
+            (∀ (r : Verifactu.Chain.Rec), r ∈ d → Verifactu.Chain.Clean r) →
+              Option.map (fun x => x.digest) c.getLast? = Option.map (fun x => x.digest) d.getLast? →
+                List.map Verifactu.Chain.hashed c = List.map Verifactu.Chain.hashed d ∨
+                  Verifactu.Chain.CollisionBetween H c d
+
+theorem Verifactu.Chain.tampering_that_keeps_the_tip_is_found :
+∀ {H : String → String},
+  (∀ (t : String), H t ≠ "") →
+    ∀ {c d : List Verifactu.Chain.Rec},
+      Verifactu.Chain.Good H c →
+        (∀ (r : Verifactu.Chain.Rec), r ∈ c → Verifactu.Chain.Clean r) →
+          (∀ (r : Verifactu.Chain.Rec), r ∈ d → Verifactu.Chain.Clean r) →
+            Option.map (fun x => x.digest) c.getLast? = Option.map (fun x => x.digest) d.getLast? →
+              List.map Verifactu.Chain.hashed c ≠ List.map Verifactu.Chain.hashed d →
+                Verifactu.Chain.problems H d ≠ [] ∨ Verifactu.Chain.CollisionBetween H c d
+
+theorem Verifactu.Chain.a_rewritten_tail_verifies :
+∀ (H : String → String) (kept : List Verifactu.Chain.Rec) (contents : List Verifactu.Chain.Content),
+  Verifactu.Chain.Good H kept →
+    Verifactu.Chain.problems H (List.foldl (fun c x => c ++ [Verifactu.Chain.sealed H c x]) kept contents) = []
+
+theorem Verifactu.Chain.the_rest_is_not_protected :
+∀ (H : String → String) (a b : List Verifactu.Chain.Rec) (r : Verifactu.Chain.Rec) (other : String),
+  Verifactu.Chain.Good H (a ++ r :: b) →
+    Verifactu.Chain.Good H
+      (a ++
+        { issuer := r.issuer, number := r.number, date := r.date, kind := r.kind, time := r.time, link := r.link,
+            digest := r.digest, rest := other } ::
+          b)
+
+theorem Verifactu.Series.number_follows :
+∀ {ks : List Verifactu.Series.Kept} {usual : String} {stated asked : Option String} {n s : String},
+  Verifactu.Series.number ks usual stated asked = Except.ok (n, s) →
+    (∃ k, k ∈ ks ∧ k.number = n) ∨ Verifactu.Series.Follows ks s n
+
+theorem Verifactu.Series.no_number_in_doubt :
+∀ {ks : List Verifactu.Series.Kept} {usual : String} {stated : Option String} {n s : String},
+  Verifactu.Series.number ks usual stated Option.none = Except.ok (n, s) → Verifactu.Series.doubts ks s = []
+
+theorem Verifactu.Series.no_gaps :
+∀ {ks : List Verifactu.Series.Kept},
+  Verifactu.Series.Ledger ks →
+    ∀ (series : String) {c d : List Char},
+      c ∈ Verifactu.Series.counts ks series →
+        d ∈ Verifactu.Series.counts ks series →
+          ∀ {v : Nat},
+            Verifactu.Series.value c ≤ v →
+              v ≤ Verifactu.Series.value d → ∃ e, e ∈ Verifactu.Series.counts ks series ∧ Verifactu.Series.value e = v
+
+theorem Verifactu.Series.one_invoice_each :
+∀ {ks : List Verifactu.Series.Kept},
+  Verifactu.Series.Ledger ks →
+    ∀ (series : String) {k l : Verifactu.Series.Kept},
+      k ∈ ks →
+        l ∈ ks →
+          ∀ {c d : List Char},
+            Verifactu.Series.counter series k = Option.some c →
+              Verifactu.Series.counter series l = Option.some d →
+                Verifactu.Series.value c = Verifactu.Series.value d → k.number = l.number
+
+theorem Verifactu.Queue.sealed_records_stay :
+∀ {H : String → String} {s t : Verifactu.Queue.State},
+  Verifactu.Queue.Later H s t →
+    List.map (fun x => x.record) s.journal.entries <+: List.map (fun x => x.record) t.journal.entries
+
+theorem Verifactu.Queue.what_was_acknowledged_stays :
+∀ {H : String → String} {s t : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    Verifactu.Queue.Later H s t →
+      ∀ {r : Verifactu.Journal.Record},
+        r ∈ s.told → Option.map (fun x => x.record) t.journal.entries[r.seq]? = Option.some r
+
+theorem Verifactu.Queue.messages_carry_what_was_sealed :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {m : Verifactu.Queue.Message},
+      m ∈ s.sent →
+        ∀ {r : Verifactu.Journal.Record},
+          r ∈ m.records → Option.map (fun x => x.record) s.journal.entries[r.seq]? = Option.some r
+
+theorem Verifactu.Queue.settled_is_final :
+∀ {H : String → String} {s t : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    Verifactu.Queue.Later H s t →
+      ∀ {i : Nat} {e : Verifactu.Journal.Entry},
+        s.journal.entries[i]? = Option.some e → e.status.settled = Bool.true → t.journal.entries[i]? = Option.some e
+
+theorem Verifactu.Queue.accepted_has_grounds :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {e : Verifactu.Journal.Entry}, e ∈ s.journal.entries → e.status.held = Bool.true → Verifactu.Queue.Grounds s e
+
+theorem Verifactu.Queue.no_record_overtakes :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {before after : List Verifactu.Queue.Message} {m : Verifactu.Queue.Message},
+      s.sent = before ++ m :: after →
+        m.rotated = Bool.false →
+          ∀ {r : Verifactu.Journal.Record},
+            r ∈ m.records →
+              ∀ {older : Verifactu.Journal.Entry},
+                older ∈ s.journal.entries →
+                  older.record.seq < r.seq → ∃ m', m' ∈ before ++ [m] ∧ older.record ∈ m'.records
+
+theorem Verifactu.Queue.a_message_is_in_order :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {m : Verifactu.Queue.Message},
+      m ∈ s.sent →
+        List.Pairwise (fun x1 x2 => x1 < x2) (List.map (fun x => x.seq) m.records) ∧ m.records.length ≤ 1000
+
+theorem Verifactu.Queue.pending_is_never_idle :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {e : Verifactu.Journal.Entry},
+      e ∈ s.journal.entries →
+        e.status.pending = Bool.true →
+          ∀ (now : Int), Verifactu.Journal.next s.journal now ≠ Verifactu.Journal.Next.idle
+
+theorem Verifactu.Queue.a_message_waits :
+∀ {j : Verifactu.Journal.Journal} {now last : Int} {recs : List Nat} {incident : Bool},
+  Verifactu.Journal.next j now = Verifactu.Journal.Next.send recs incident →
+    j.lastSent = Option.some last → last + j.wait ≤ now ∨ now + 60 < last
+
+theorem Verifactu.Sealed.chain_is_good :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    Verifactu.Chain.problems H (List.map (fun x => x.body) (Verifactu.Sealed.records s)) = []
+
+theorem Verifactu.Sealed.a_request_seals_once :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {i k : Nat} {a b : Verifactu.Journal.Entry},
+      s.journal.entries[i]? = Option.some a →
+        s.journal.entries[k]? = Option.some b → a.record.requestId = b.record.requestId → i = k
+
+theorem Verifactu.Sealed.a_repeated_request :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {e : Verifactu.Journal.Entry},
+      e ∈ s.journal.entries →
+        ∀ {q : Verifactu.Journal.Request},
+          q.requestId = e.record.requestId →
+            ∀ (now : Int),
+              Verifactu.Journal.judge H s.journal q now =
+                if e.record.request = q.request then Verifactu.Journal.Decision.done e.record
+                else Verifactu.Journal.Decision.refuse Verifactu.Journal.Refusal.requestChanged
+
+theorem Verifactu.Sealed.a_number_is_used_once :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {i k : Nat} {a b : Verifactu.Journal.Entry},
+      s.journal.entries[i]? = Option.some a →
+        s.journal.entries[k]? = Option.some b →
+          a.record.body.number = b.record.body.number →
+            a.record.body.date = b.record.body.date ∧
+              (a.record.mark = Verifactu.Journal.Mark.first → b.record.mark = Verifactu.Journal.Mark.first → i = k)
+
+theorem Verifactu.Sealed.later_records_of_an_invoice :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {i k : Nat} {a b : Verifactu.Journal.Entry},
+      i < k →
+        s.journal.entries[i]? = Option.some a →
+          s.journal.entries[k]? = Option.some b →
+            a.record.body.number = b.record.body.number →
+              a.status.settled = Bool.true ∧ ¬(a.record.op = Verifactu.Journal.Op.cancel ∧ a.status.held = Bool.true)
+
+theorem Verifactu.Sealed.times_do_not_go_back :
+∀ {H : String → String} {s : Verifactu.Queue.State},
+  Verifactu.Queue.Reachable H s →
+    ∀ {i k : Nat} {a b : Verifactu.Journal.Entry},
+      i < k →
+        s.journal.entries[i]? = Option.some a →
+          s.journal.entries[k]? = Option.some b → a.record.sealedAt ≤ b.record.sealedAt
+
+theorem Verifactu.Sealed.issuing_keeps_the_ledger :
+∀ {H : String → String} {j : Verifactu.Journal.Journal},
+  Verifactu.Series.Ledger (Verifactu.Journal.ledger j) →
+    ∀ {q : Verifactu.Journal.Request} {now : Int} {r : Verifactu.Journal.Record},
+      Verifactu.Journal.judge H j q now = Verifactu.Journal.Decision.new r →
+        (r.mark = Verifactu.Journal.Mark.first →
+            ∃ usual stated asked s,
+              Verifactu.Series.number (Verifactu.Journal.ledger j) usual stated asked =
+                  Except.ok (q.content.number, s) ∧
+                q.series = Option.some s) →
+          Verifactu.Series.Ledger
+            (Verifactu.Journal.ledger (Verifactu.Journal.apply j (Verifactu.Journal.Event.sealed r)))
+
+theorem Verifactu.Installation.each_environment :
+∀ {H : String → String} {s : Verifactu.Installation.State},
+  Verifactu.Installation.Reachable H s → Verifactu.Queue.Reachable H s.test ∧ Verifactu.Queue.Reachable H s.real
+
+theorem Verifactu.Installation.every_real_record_was_let_in :
+∀ {H : String → String} {s : Verifactu.Installation.State},
+  Verifactu.Installation.Reachable H s →
+    ∀ {r : Verifactu.Journal.Record},
+      r ∈ Verifactu.Sealed.records s.real →
+        ∃ before,
+          Verifactu.Installation.Reachable H before ∧
+            Verifactu.Installation.Later H before s ∧ Verifactu.Installation.Opened before r
+
+theorem Verifactu.Installation.nothing_real_after_leaving :
+∀ {H : String → String} {s s' t : Verifactu.Installation.State} {year : Int} {q : Verifactu.Queue.State},
+  (s.real.journal.notices.any fun x => x.year == year) = Bool.true →
+    Verifactu.Queue.Step H s.real (Verifactu.Queue.Label.chose year) q →
+      s' =
+          { test := s.test, real := q, declared := s.declared, live := s.live, kept := s.kept, asked := s.asked,
+            year := s.year, said := s.said } →
+        Verifactu.Installation.Later H s' t →
+          year < t.year →
+            ∀ {r : Verifactu.Journal.Record} {v : String},
+              Verifactu.Installation.Allowed t v (Verifactu.Queue.Label.sealed r) →
+                ∃ new, t.said = new ++ s.said ∧ ∃ y, y ∈ new ∧ year < y.year
+
+The definitions that they speak of:
+
+790A13371D1010EF Verifactu.Chain.Clean
+4628174FF369E0BB Verifactu.Chain.CollisionBetween
+91D438B67F46C99E Verifactu.Chain.Content
+E87FA4EEC6901673 Verifactu.Chain.Content.date
+F4CF187A34A6BB00 Verifactu.Chain.Content.issuer
+A6C64FA972B938F1 Verifactu.Chain.Content.kind
+1E53134B4AAC7627 Verifactu.Chain.Content.mk
+E0B72667336F378C Verifactu.Chain.Content.number
+A0A53E4B36520A70 Verifactu.Chain.Content.rest
+70EF25D0A4B45FAC Verifactu.Chain.Content.time
+581881211008E491 Verifactu.Chain.Good
+B140C32477A99A2E Verifactu.Chain.Kind
+ADCDBC138B0CADA6 Verifactu.Chain.Kind.alta
+30FD7B2F57960C2E Verifactu.Chain.Kind.cancel
+01B8ED65DFD7D823 Verifactu.Chain.Kind.casesOn
+028D0127142E6200 Verifactu.Chain.Kind.rec
+837068382D03D5AC Verifactu.Chain.Linked
+55CE34290389F3BC Verifactu.Chain.Linked._f
+971567C6CDB9203A Verifactu.Chain.Linked.match_1
+73F4C457491589CA Verifactu.Chain.Named
+3C5DE3CCB03B9BA2 Verifactu.Chain.Named.casesOn
+125C1FE4B6280157 Verifactu.Chain.Named.digest
+2D713EBCA8F0B8C9 Verifactu.Chain.Named.mk
+47B6BEC796AE89B6 Verifactu.Chain.Named.rec
+6CCA058696A82937 Verifactu.Chain.Rec
+AD5B3A4620672E35 Verifactu.Chain.Rec.date
+68D6A8CC76142811 Verifactu.Chain.Rec.digest
+C612E282A4FEB9F5 Verifactu.Chain.Rec.issuer
+41FD98A91D31B972 Verifactu.Chain.Rec.kind
+64A8712441B0D0DA Verifactu.Chain.Rec.link
+B2203F476100E404 Verifactu.Chain.Rec.mk
+F31D87FBF05D3C48 Verifactu.Chain.Rec.number
+F2F8A1A0D8EC68D3 Verifactu.Chain.Rec.rest
+2B6BBC7042491A3A Verifactu.Chain.Rec.time
+D8BC65D6DD81B156 Verifactu.Chain.hashed
+6BC3BEF2B75C0175 Verifactu.Chain.instDecidableEqNamed
+B04D63D635020A80 Verifactu.Chain.instDecidableEqNamed.decEq
+915CEBE621309217 Verifactu.Chain.instDecidableEqNamed.decEq.match_1
+F882510C0417419A Verifactu.Chain.instReprKind.repr.match_1
+287194C53DFECB05 Verifactu.Chain.named
+B9E7908C11CA16CD Verifactu.Chain.previous
+B24C16DE53CDF954 Verifactu.Chain.previous.match_1
+F48A7147D9A40C5F Verifactu.Chain.problems
+07BF83027D5637EB Verifactu.Chain.problemsFrom
+93146DE0D21C5A72 Verifactu.Chain.problemsFrom._f
+78FD596D6086E5E1 Verifactu.Chain.problemsFrom.match_1
+389FBE5C79493491 Verifactu.Chain.sealed
+3F108DB41B14FC97 Verifactu.Chain.text
+71316CC7CAE85402 Verifactu.Hash.AltaFields
+A484F79F87D2C7F5 Verifactu.Hash.AltaFields.date
+A7A944F014360A39 Verifactu.Hash.AltaFields.generatedAt
+B5DCE311072F0541 Verifactu.Hash.AltaFields.issuer
+0E4EC74B101667B3 Verifactu.Hash.AltaFields.kind
+7C76A71C14E3EF9E Verifactu.Hash.AltaFields.mk
+1467E96147BEAC2B Verifactu.Hash.AltaFields.number
+36CE189998680F2E Verifactu.Hash.AltaFields.previous
+F163C4C5FBCC75E2 Verifactu.Hash.AltaFields.tax
+D2554C4257737EBC Verifactu.Hash.AltaFields.total
+64C0BB73168484E1 Verifactu.Hash.CancelFields
+5685560A40E0CDF5 Verifactu.Hash.CancelFields.date
+870C1238348EAF54 Verifactu.Hash.CancelFields.generatedAt
+C183D065A0B7FE2A Verifactu.Hash.CancelFields.issuer
+02E2AA1A34AC9D57 Verifactu.Hash.CancelFields.mk
+548CD97A1FCF9DC9 Verifactu.Hash.CancelFields.number
+D4017E273212B4F8 Verifactu.Hash.CancelFields.previous
+B762CBDE7CFD016B Verifactu.Hash.ValidAlta
+67F035633FAB9942 Verifactu.Hash.ValidCancel
+826C4C5E2F40D0D6 Verifactu.Hash.ValidField
+E2D784F8453FADFA Verifactu.Hash.altaCanonical
+37E8F5B5AF545EE6 Verifactu.Hash.cancelCanonical
+38FD99B1DF101C7E Verifactu.Hash.dropLeadingSpaces
+8CA01B41085539EF Verifactu.Hash.dropLeadingSpaces._f
+2EB0FCDB04F72A98 Verifactu.Hash.dropLeadingSpaces.match_1
+D333F49724C9C86A Verifactu.Hash.isAsciiSpace
+1AFB9E031AE68961 Verifactu.Hash.trimStr
+4EFD43CD29168425 Verifactu.Installation.Allowed
+C919CAD18DAA9194 Verifactu.Installation.Allowed.match_1
+4F0BFE2AD1449497 Verifactu.Installation.Later
+677F5AA89D584404 Verifactu.Installation.Later.now
+50EDA72E6BA5020F Verifactu.Installation.Later.step
+6628246C447803E7 Verifactu.Installation.Opened
+D713E3393AB90D20 Verifactu.Installation.Opened.mk
+4B5B5130BC56ED51 Verifactu.Installation.Reachable
+0DF426397B403FFA Verifactu.Installation.Reachable.start
+F77E26C459F616F1 Verifactu.Installation.Reachable.step
+CF8FE048314D982B Verifactu.Installation.Shut
+4601641FD3F39B77 Verifactu.Installation.Shut.left
+4601641FD3F39B77 Verifactu.Installation.Shut.notLive
+82946A4B48F1EFC1 Verifactu.Installation.State
+CAE188EAFDB84BFA Verifactu.Installation.State.asked
+8AFEA493242AD4A6 Verifactu.Installation.State.declared
+25058DAE96A77719 Verifactu.Installation.State.kept
+36E523842C7C48D1 Verifactu.Installation.State.live
+09389287C9753645 Verifactu.Installation.State.mk
+B8F44BA3F8321157 Verifactu.Installation.State.real
+D0FABC3751F20E1E Verifactu.Installation.State.said
+498AD14532FE0FE5 Verifactu.Installation.State.test
+DAB8B7B09B38DAE7 Verifactu.Installation.State.year
+DDAF866DBE333F0B Verifactu.Installation.Step
+1CDBBC48397CCE05 Verifactu.Installation.Step.ask
+24578FDECAF7083B Verifactu.Installation.Step.declare
+324A3F6A013D30D8 Verifactu.Installation.Step.forget
+7C7A24A0BF497F3B Verifactu.Installation.Step.real
+64BC143D2F279F3A Verifactu.Installation.Step.test
+C0F6301B91D5AEB4 Verifactu.Installation.Step.year
+35D3B8DF66B9CC7F Verifactu.Installation.Step.yes
+2F4B9D17BA1734B1 Verifactu.Installation.Step.yesCut
+D4939C51DCAF9B7D Verifactu.Installation.Yes
+1480244629769E1E Verifactu.Installation.Yes.digest
+F563A0652E4BEAEF Verifactu.Installation.Yes.mk
+97104F07435BFB54 Verifactu.Installation.Yes.version
+DA6400F4F03E6850 Verifactu.Installation.Yes.year
+E866E177B560209D Verifactu.Installation.accepted
+D05B7B430291FA12 Verifactu.Installation.blockers
+9FB7EB0FEFD28387 Verifactu.Installation.forget
+8E4F8B93BCC18222 Verifactu.Installation.gate
+F7F82059418818F3 Verifactu.Installation.start
+91E1D81D6FBB3EC0 Verifactu.Installation.tested
+F385B2720A624C10 Verifactu.Journal.Answer
+DEFF48E309CDB088 Verifactu.Journal.Answer.casesOn
+94B705E6FFD43B50 Verifactu.Journal.Answer.fault
+7A367AA770D7D22D Verifactu.Journal.Answer.lines
+7F748AA830C62036 Verifactu.Journal.Answer.rec
+DEABE528D82C1388 Verifactu.Journal.Decision
+161E69E8A4C00CC6 Verifactu.Journal.Decision.done
+161E69E8A4C00CC6 Verifactu.Journal.Decision.new
+A2C57B4E1D914A0B Verifactu.Journal.Decision.refuse
+33ED87F44DED3B07 Verifactu.Journal.Entry
+DBB0E92025F6FBB6 Verifactu.Journal.Entry.code
+C72848E483EBBF21 Verifactu.Journal.Entry.csv
+B880F027D1F712E8 Verifactu.Journal.Entry.mk
+BFFED6B138A71239 Verifactu.Journal.Entry.prior
+FB050D36F961A86C Verifactu.Journal.Entry.record
+5C93DDD997D80F6B Verifactu.Journal.Entry.stated
+8A1A5A678457233B Verifactu.Journal.Entry.status
+A2054F0A34247AA9 Verifactu.Journal.Event
+4B81408D1CC15CF8 Verifactu.Journal.Event.answered
+36EE176A39CDF722 Verifactu.Journal.Event.casesOn
+2C2E30808E53D74F Verifactu.Journal.Event.ctorIdx
+3C690F2B65B26236 Verifactu.Journal.Event.failed
+3C46F4DAF902D532 Verifactu.Journal.Event.leaving
+F1B38C11E484EE53 Verifactu.Journal.Event.looked
+522D5B482FC9CD67 Verifactu.Journal.Event.rec
+3C46F4DAF902D532 Verifactu.Journal.Event.resumed
+8CBF159E2AC1F169 Verifactu.Journal.Event.sealed
+8C7A6DCCBAF7C12E Verifactu.Journal.Event.sending
+F1B38C11E484EE53 Verifactu.Journal.Event.setAside
+F1B38C11E484EE53 Verifactu.Journal.Event.stated
+6F6ACF50FCD747D1 Verifactu.Journal.Fault
+DD089EA5F89E087B Verifactu.Journal.Fault.casesOn
+07D503B3936E47EC Verifactu.Journal.Fault.ctorIdx
+390E367FF755658F Verifactu.Journal.Fault.noAnswer
+93EAD6BB0E738B8C Verifactu.Journal.Fault.rec
+390E367FF755658F Verifactu.Journal.Fault.refusedCertificate
+390E367FF755658F Verifactu.Journal.Fault.refusedMessage
+1B77CAF5C0BCD89F Verifactu.Journal.Fault.tookNothing
+F5F4392F8679BF1A Verifactu.Journal.Fault.tookNothing._sparseCasesOn_1
+5F4F311FAF20CFE6 Verifactu.Journal.Fault.tookNothing.match_1
+7D41F4C33F014EDF Verifactu.Journal.Fault.unreadable
+2228958D245A0C33 Verifactu.Journal.Found
+B88816E8DF7DF140 Verifactu.Journal.Found.code
+A430A0FE6630E26C Verifactu.Journal.Found.date
+878ECA5FB2811DD7 Verifactu.Journal.Found.digest
+2CC9A159A95BF654 Verifactu.Journal.Found.issuer
+7139E625DE64386F Verifactu.Journal.Found.mk
+0359E24A8CC90329 Verifactu.Journal.Found.number
+D7BCBE06E691B24F Verifactu.Journal.Found.state
+03B8967A7195F10F Verifactu.Journal.Held
+0D31D09C3CF53A65 Verifactu.Journal.Held.cancelled
+C7A9F01DFC9BB4DF Verifactu.Journal.Held.casesOn
+0D31D09C3CF53A65 Verifactu.Journal.Held.correct
+6764E72BFD253A36 Verifactu.Journal.Held.ctorIdx
+0D31D09C3CF53A65 Verifactu.Journal.Held.other
+20FE3768F10B0F10 Verifactu.Journal.Held.rec
+0D31D09C3CF53A65 Verifactu.Journal.Held.withErrors
+376DBBD2F76D49D3 Verifactu.Journal.History
+A4EF0B31D5E37310 Verifactu.Journal.History.add
+AF87FE3AE3B25104 Verifactu.Journal.History.cancelled
+6CAFF03E3440584A Verifactu.Journal.History.held
+AF81415B639C0683 Verifactu.Journal.History.last
+CA48FC2EEF7D7DA6 Verifactu.Journal.History.mk
+38515944DE28FF59 Verifactu.Journal.Journal
+CE5B4541F4BE9E6E Verifactu.Journal.Journal.asideCount
+EB672A9BAC18B82D Verifactu.Journal.Journal.batch
+5661990479AD8238 Verifactu.Journal.Journal.carrying
+82B33553F109E33D Verifactu.Journal.Journal.empty
+059DCD1DA1061F20 Verifactu.Journal.Journal.entries
+DD0A049DF919C05F Verifactu.Journal.Journal.lastMessage
+9540ED6D210D1ABB Verifactu.Journal.Journal.lastSent
+0B7357C9287A21B5 Verifactu.Journal.Journal.mk
+6736867DC8129BB3 Verifactu.Journal.Journal.notices
+2C001CDF16FC6C7A Verifactu.Journal.Journal.refused
+CB09F03F4B64A9E4 Verifactu.Journal.Journal.wait
+9060979D79D87C32 Verifactu.Journal.Line
+51A167ADED9FEFAF Verifactu.Journal.Line.code
+59C8F0C9E01EF606 Verifactu.Journal.Line.date
+5F65E2E4A7AC8AB5 Verifactu.Journal.Line.issuer
+0C79977624BABADB Verifactu.Journal.Line.mk
+4AE11C98A9A952C0 Verifactu.Journal.Line.names
+A7B0F457A15CD88C Verifactu.Journal.Line.names.match_1
+02AC9985B7F7F19D Verifactu.Journal.Line.number
+72EB5737AF7F7D97 Verifactu.Journal.Line.op
+4104597C7A7271F7 Verifactu.Journal.Line.ref
+978951B38858CEA8 Verifactu.Journal.Line.verdict
+4D44DFFB57507275 Verifactu.Journal.Mark
+3B6ED160B5002DEB Verifactu.Journal.Mark.cancels
+F52E28E296058137 Verifactu.Journal.Mark.correctsAgain
+F52E28E296058137 Verifactu.Journal.Mark.correctsHeld
+F52E28E296058137 Verifactu.Journal.Mark.correctsNotHeld
+F52E28E296058137 Verifactu.Journal.Mark.first
+00229FA750A4DFAE Verifactu.Journal.Next
+40F7A2B0E115D9DF Verifactu.Journal.Next.idle
+19D0C38209E9C76B Verifactu.Journal.Next.send
+B79D29FEBC924AA0 Verifactu.Journal.Next.wait
+564879414EE468D6 Verifactu.Journal.Notice
+F5A1243F06535B9F Verifactu.Journal.Notice.carried
+B03B4A65BFEFFBA5 Verifactu.Journal.Notice.confirmed
+BB2A4A6C7C6037E6 Verifactu.Journal.Notice.mk
+E955D043158A010A Verifactu.Journal.Notice.year
+52C4213CBAB032F8 Verifactu.Journal.Op
+B35328A31F65C623 Verifactu.Journal.Op.alta
+B35328A31F65C623 Verifactu.Journal.Op.cancel
+29B008058F2B3437 Verifactu.Journal.Op.casesOn
+94684FE48803EBD3 Verifactu.Journal.Op.ctorIdx
+0E80C22131D53EB1 Verifactu.Journal.Op.rec
+C0D5C2B7F7E7E1CF Verifactu.Journal.Record
+3C05FB3C102CFF64 Verifactu.Journal.Record.body
+1417240A9104DC50 Verifactu.Journal.Record.kept
+0626EB5470CBEACC Verifactu.Journal.Record.mark
+82BC5564562BEE1E Verifactu.Journal.Record.mk
+1788E10D8662D502 Verifactu.Journal.Record.op
+055FFFDF196616AB Verifactu.Journal.Record.request
+1D0462F28210042C Verifactu.Journal.Record.requestId
+3AC94254DDCF39F1 Verifactu.Journal.Record.sealedAt
+4E7D56A34785B8BA Verifactu.Journal.Record.seq
+E83C863356134DCE Verifactu.Journal.Record.series
+F1837AB2C2714628 Verifactu.Journal.Record.version
+A9BC590933A622BC Verifactu.Journal.Refusal
+5808B37E94F78AA1 Verifactu.Journal.Refusal.cancelled
+5808B37E94F78AA1 Verifactu.Journal.Refusal.clock
+5808B37E94F78AA1 Verifactu.Journal.Refusal.notSettled
+5808B37E94F78AA1 Verifactu.Journal.Refusal.numberUsed
+5808B37E94F78AA1 Verifactu.Journal.Refusal.requestChanged
+5808B37E94F78AA1 Verifactu.Journal.Refusal.series
+5808B37E94F78AA1 Verifactu.Journal.Refusal.unknownInvoice
+A15222D3B1DE4ADB Verifactu.Journal.Request
+1F12F27AC583DBF1 Verifactu.Journal.Request.content
+312591BFCB9BEA49 Verifactu.Journal.Request.corrects
+7CF23621B1C23B34 Verifactu.Journal.Request.mk
+C54C0FF778831AE4 Verifactu.Journal.Request.op
+624FA1A479D6CF2F Verifactu.Journal.Request.request
+0AEC4448392F4C05 Verifactu.Journal.Request.requestId
+7E3041AA39FEE88E Verifactu.Journal.Request.series
+8CFA0D245D202A12 Verifactu.Journal.Request.version
+F0334693AC58CF6E Verifactu.Journal.Result
+9C52C678AE0A4050 Verifactu.Journal.Result.code
+88F940665C013D27 Verifactu.Journal.Result.mk
+326A86BB6A91E559 Verifactu.Journal.Result.seq
+F028D46EDB037031 Verifactu.Journal.Result.status
+45827182AB085E66 Verifactu.Journal.Said
+0FF617919D2842E5 Verifactu.Journal.Said.casesOn
+268B2A42B9FB23AF Verifactu.Journal.Said.known
+9841429C41850453 Verifactu.Journal.Said.nothing
+54EFA98262A4B9E4 Verifactu.Journal.Said.rec
+9841429C41850453 Verifactu.Journal.Said.unclear
+10731C13A742342E Verifactu.Journal.Status
+0469A190C74480A9 Verifactu.Journal.Status.accepted
+0469A190C74480A9 Verifactu.Journal.Status.acceptedWithErrors
+0DD315823BDE6C81 Verifactu.Journal.Status.casesOn
+B27FCAA3A7F7D285 Verifactu.Journal.Status.ctorIdx
+C3AEEE11F61DDDBC Verifactu.Journal.Status.held
+0469A190C74480A9 Verifactu.Journal.Status.needsReview
+8A8CD554D33E3612 Verifactu.Journal.Status.pending
+0469A190C74480A9 Verifactu.Journal.Status.queued
+ECC1057561313259 Verifactu.Journal.Status.rec
+0469A190C74480A9 Verifactu.Journal.Status.rejected
+DD8433BC4141E261 Verifactu.Journal.Status.settled
+0469A190C74480A9 Verifactu.Journal.Status.unknown
+38A666968B685F63 Verifactu.Journal.Verdict
+F66288D33EC3F01D Verifactu.Journal.Verdict.casesOn
+07CC5CF49A2DA5D5 Verifactu.Journal.Verdict.correct
+07CC5CF49A2DA5D5 Verifactu.Journal.Verdict.correctWithErrors
+07CC5CF49A2DA5D5 Verifactu.Journal.Verdict.incorrect
+07CC5CF49A2DA5D5 Verifactu.Journal.Verdict.other
+6528A39885FCA47A Verifactu.Journal.Verdict.rec
+E6FC40212CDDC599 Verifactu.Journal.alreadyHeld
+A63F635E615673E4 Verifactu.Journal.apply
+9A8948963809451D Verifactu.Journal.apply._sparseCasesOn_10
+EEBE7B4D628DE140 Verifactu.Journal.apply._sparseCasesOn_3
+544737E9B2E6197A Verifactu.Journal.apply._sparseCasesOn_4
+9FF16158D4DA59F3 Verifactu.Journal.apply._sparseCasesOn_7
+12D8273BF4D545B4 Verifactu.Journal.apply.match_1
+CDDA21BD7B0DA997 Verifactu.Journal.apply.match_10
+3F15F1CB5868C0FA Verifactu.Journal.apply.match_3
+83E456B846088656 Verifactu.Journal.apply.match_7
+9A8ED4B8AF0E6AD0 Verifactu.Journal.carried
+CB40593BF379FC66 Verifactu.Journal.choice
+CE5B2B957B951B51 Verifactu.Journal.choice.match_1
+758A8AC1F54D9861 Verifactu.Journal.conclude
+202DF90356FE1664 Verifactu.Journal.conclude._sparseCasesOn_1
+BCF55C4DF840FFEC Verifactu.Journal.conclude.match_1
+4EDE2BB1607F1297 Verifactu.Journal.confirm
+437470E9EA8C436D Verifactu.Journal.fresh
+BB8D92657247E89F Verifactu.Journal.gone
+2BD70C1EA85619F9 Verifactu.Journal.heldBy
+4A71EC5443D1A12C Verifactu.Journal.heldBy._sparseCasesOn_1
+B92924A859EF4CC2 Verifactu.Journal.heldBy._sparseCasesOn_4
+159612C6190710B3 Verifactu.Journal.heldBy.match_1
+3721C54726775832 Verifactu.Journal.heldBy.match_4
+52F40897987530C2 Verifactu.Journal.heldBy.match_7
+4EBFD0B9E9AA54E3 Verifactu.Journal.history
+B8833C27FC2A49B1 Verifactu.Journal.instDecidableEqOp
+977DA46B0EA4BCD5 Verifactu.Journal.instDecidableEqStatus
+B1206B44407C6C54 Verifactu.Journal.instReprVerdict.repr.match_1
+00E3D487BEFE3137 Verifactu.Journal.judge
+E884ABA1CB2E8801 Verifactu.Journal.judge.match_1
+FBCBCE4D1AB9984A Verifactu.Journal.judge.match_3
+E38E8212B5BED951 Verifactu.Journal.late
+CF265A3CE1B1B637 Verifactu.Journal.ledger
+ABD091FFA6CBAE55 Verifactu.Journal.left
+2E2C63151FE3849C Verifactu.Journal.look
+9B0629C4D3688BEA Verifactu.Journal.look._f
+83D1F9E11BCE7508 Verifactu.Journal.look.match_1
+BE963AD84CEAF305 Verifactu.Journal.look.match_3
+1D33FD72D27992CA Verifactu.Journal.markOf
+C5FF45667DEDC684 Verifactu.Journal.markOf.match_1
+35827734467E96E2 Verifactu.Journal.maxAside
+1C35032794A286E2 Verifactu.Journal.maxRecords
+BB9751D1A43F8692 Verifactu.Journal.next
+820FBFEA864D1926 Verifactu.Journal.note
+06C0ABC6501D267F Verifactu.Journal.ofNumber
+328B25662191150C Verifactu.Journal.pendingAt
+5A4D68A91D901B2A Verifactu.Journal.queue
+8D70476EF33DDDD9 Verifactu.Journal.resultOf
+772CDB8254F0F1CC Verifactu.Journal.resultOf.match_1
+7279F613A172BED5 Verifactu.Journal.rotated
+3052E536195CF86A Verifactu.Journal.seriesFor
+E4A17D8F3830BBA1 Verifactu.Journal.seriesFor.match_1
+413DE1F5D69F1055 Verifactu.Journal.settled
+020EA97F3982DE6E Verifactu.Journal.settled.match_1
+F4CAF40C96682287 Verifactu.Journal.stamp
+2D248369E9406190 Verifactu.Journal.stamp.match_1
+E8FBC1310EF4556C Verifactu.Journal.take
+0D8B05E73523941D Verifactu.Journal.touch
+515A94809B066F7F Verifactu.Journal.touch.match_1
+B579A8A569ACC33C Verifactu.Journal.touch.match_3
+2BE91B6444BDFD45 Verifactu.Journal.verdict
+61247D4B7B22DDFB Verifactu.Queue.Flight
+B7EA87E90B757661 Verifactu.Queue.Flight.gone
+CD7CE3B40D264A43 Verifactu.Queue.Flight.leaving
+BF20539EDAA24A48 Verifactu.Queue.Flight.mk
+39F34D2187DAF57B Verifactu.Queue.Flight.recs
+27CA2C91A92FD862 Verifactu.Queue.Flight.rotated
+8AEDE297D05E39D5 Verifactu.Queue.Grounds
+93AF1DE9967AFFA2 Verifactu.Queue.Heard
+405B8A6E4714F9A6 Verifactu.Queue.Heard.answer
+0F2751783B26B38A Verifactu.Queue.Heard.look
+3E0809BC36A7C81C Verifactu.Queue.Heard.person
+933C04B3A4064023 Verifactu.Queue.Label
+6F643458C0BDCDC3 Verifactu.Queue.Label.casesOn
+DA4721C836EA7C70 Verifactu.Queue.Label.chose
+DA4721C836EA7C70 Verifactu.Queue.Label.noticed
+BE86786324FC934C Verifactu.Queue.Label.other
+0E4E59A13C99724F Verifactu.Queue.Label.rec
+DA4721C836EA7C70 Verifactu.Queue.Label.resumed
+44E3E515C60C1110 Verifactu.Queue.Label.sealed
+D60FF3CFCD3055BB Verifactu.Queue.Later
+B156C5E713B665EA Verifactu.Queue.Later.now
+620C915054A075FB Verifactu.Queue.Later.step
+6DAA9170688A2500 Verifactu.Queue.LineSays
+4A667E52317B8C82 Verifactu.Queue.Message
+9CE9E20CC92A21AB Verifactu.Queue.Message.mk
+5F9706F33EA4C325 Verifactu.Queue.Message.records
+BDA0279C43BF44F3 Verifactu.Queue.Message.rotated
+2CAA267CBA7F2FBD Verifactu.Queue.Reachable
+0015E9BD0D039EA7 Verifactu.Queue.Reachable.start
+334B16F94DC8DF45 Verifactu.Queue.Reachable.step
+46D122B4B8D026EF Verifactu.Queue.Shown
+F6D370922FC8CB71 Verifactu.Queue.State
+149956FDE12E1B26 Verifactu.Queue.State.flight
+86F4A022EC08C458 Verifactu.Queue.State.heard
+97BB0662135C5BC0 Verifactu.Queue.State.journal
+CDC6169F9E5D0980 Verifactu.Queue.State.mk
+E01A7B3625A8EF13 Verifactu.Queue.State.sent
+DEB78A3FCA1CE34C Verifactu.Queue.State.told
+87C1D2FA124E13B4 Verifactu.Queue.Step
+D5D74CBF56E391C1 Verifactu.Queue.Step.choose
+9972672CA01A6725 Verifactu.Queue.Step.conclude
+DFA5EE68DC83F41E Verifactu.Queue.Step.crash
+9956807B4770274D Verifactu.Queue.Step.leave
+BBD7094B1D260ED0 Verifactu.Queue.Step.look
+E4ED860CF3C9E0F6 Verifactu.Queue.Step.notice
+1FF242BFC3155AED Verifactu.Queue.Step.person
+785903C9AFFE5246 Verifactu.Queue.Step.resume
+9BDA908DF044E438 Verifactu.Queue.Step.sealAgain
+B6C1F65FD83E89E2 Verifactu.Queue.Step.sealNew
+425D15E8A836B0A3 Verifactu.Queue.at_
+081586E97A29DA3C Verifactu.Queue.start
+E6EC32838AD4B968 Verifactu.Sealed.records
+58E0A9F2A713FA8F Verifactu.Series.Follows
+CFAECC36D60A780C Verifactu.Series.Kept
+B90789E57AA8EEC5 Verifactu.Series.Kept.alta
+B54410A5E4A10BB5 Verifactu.Series.Kept.mk
+157C40A6D68FD96E Verifactu.Series.Kept.number
+E2C49B196AFE0569 Verifactu.Series.Kept.series
+81CFCF68B9D26F3D Verifactu.Series.Ledger
+CE536ED69307DAD8 Verifactu.Series.Ledger.again
+9DDCAEE4C6C7E318 Verifactu.Series.Ledger.empty
+5FCCBA9EDF1CB078 Verifactu.Series.Ledger.new
+D3650C953E03AD90 Verifactu.Series.Refusal
+9D646BDF4CFFA480 Verifactu.Series.Refusal.ambiguous
+9D646BDF4CFFA480 Verifactu.Series.Refusal.notNext
+9D646BDF4CFFA480 Verifactu.Series.Refusal.number
+9D646BDF4CFFA480 Verifactu.Series.Refusal.numberUsed
+DE618B990E222FB2 Verifactu.Series.Standing
+4C65E65256A318C3 Verifactu.Series.Standing.casesOn
+07FBFD11F3CC6C7C Verifactu.Series.Standing.ctorIdx
+DF00A5E88201F1FA Verifactu.Series.Standing.maybe
+DF00A5E88201F1FA Verifactu.Series.Standing.no
+A7A280D1B844C253 Verifactu.Series.Standing.rec
+DF00A5E88201F1FA Verifactu.Series.Standing.sure
+5EFD872238DA7201 Verifactu.Series.after
+0B17DA3E1F132F13 Verifactu.Series.alike
+E7371EABAA8A4FD2 Verifactu.Series.automatic
+FD45533E10DC98FF Verifactu.Series.bump
+42E855D2E184BA06 Verifactu.Series.bump._f
+7E91A7047612DB4B Verifactu.Series.byHand
+8AA068B8C1BB726C Verifactu.Series.counter
+31FA343EA8C3D987 Verifactu.Series.counts
+316C8AF8A2323FB8 Verifactu.Series.digit
+9F55BB3CA56DF4AF Verifactu.Series.digits
+48D0C8B2A53FB801 Verifactu.Series.doubts
+C0EF318109C09965 Verifactu.Series.followers
+5D90793AF6B1015E Verifactu.Series.further
+A7FDB700676E4B1C Verifactu.Series.further.match_1
+8E826B7264B2F349 Verifactu.Series.instDecidableEqStanding
+FA74496C7AC974BB Verifactu.Series.last
+32685A7927AE2DAF Verifactu.Series.nextIn
+00DA48053E021E29 Verifactu.Series.number
+3259BF30273A0042 Verifactu.Series.number.match_1
+9EA7A0F37BA49393 Verifactu.Series.ofInvoice
+27D124767989D9CE Verifactu.Series.ofNumber
+0A71B643E86ABFC3 Verifactu.Series.ofNumber.match_1
+40A7E44773D38D11 Verifactu.Series.originals
+FD42601C0DF2F01A Verifactu.Series.pick
+73C7A596E3936AB3 Verifactu.Series.pick._f
+4FF0295A9B66E2D2 Verifactu.Series.pick.match_1
+99F6B143B175CC3D Verifactu.Series.possible
+F9736A061F2A9A27 Verifactu.Series.possible._sparseCasesOn_3
+2E1BB3B206380CC2 Verifactu.Series.possible.match_1
+998DD562D844D5E5 Verifactu.Series.possible.match_3
+EB9358F3B43777E6 Verifactu.Series.readings
+E5E3B9EB7BC124E7 Verifactu.Series.rest
+B2F1A81886B441EE Verifactu.Series.see
+7B07111D7211AE9D Verifactu.Series.seriesOf
+08D03E020EA6CEE0 Verifactu.Series.standing
+5C3307E3642281D9 Verifactu.Series.standing.match_1
+C01D2BA9085259F9 Verifactu.Series.strip
+09F2D2E3BCCCD79A Verifactu.Series.strip._f
+18C986962E6D8E51 Verifactu.Series.strip.match_1
+A1188AAE88B53EA0 Verifactu.Series.unreadable
+2446F88D5E15E2E9 Verifactu.Series.value
+E4418EF0547D8A2B Verifactu.Series.valueRev
+B0019DA4C0E45166 Verifactu.Series.valueRev._f
+D776EE346D58FD07 Verifactu.Series.valueRev.match_1

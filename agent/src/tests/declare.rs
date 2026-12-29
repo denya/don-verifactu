@@ -605,3 +605,12 @@ fn an_answer_counts_for_the_date_that_its_own_message_carried() {
     let told = left(&t.0, NEW_YEARS_EVE + 10);
     assert_eq!((told["endDate"].as_str(), told["state"].as_str()), (Some("31-12-2026"), Some("effective")), "{told}");
 }
+
+/// Art. 15.1 of the Order: the title, and then letters a to l «en el mismo orden en que se indica».
+#[test]
+fn the_declaration_has_the_title_and_the_letters_of_art_15_in_their_order() {
+    let text = signer(person()).text(NOW).unwrap();
+    assert!(text.starts_with("DECLARACIÓN RESPONSABLE DEL SISTEMA INFORMÁTICO DE FACTURACIÓN\n"), "{text}");
+    let letters: String = text.lines().filter_map(|l| l.strip_prefix("1.")?.split_once(')')).map(|(letter, _)| letter).collect();
+    assert_eq!(letters, "abcdefghijkl");
+}
