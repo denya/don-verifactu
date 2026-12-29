@@ -976,10 +976,12 @@ fn numbers_after_records_without_a_series_are_those_of_the_model() {
     for _ in 0..cases {
         let mut records = Vec::new();
         journal.entries.clear();
+        // Every other journal holds only numbers that read two ways and what may follow them.
+        let (heads, tails) = if w.one_in(2) { (&HEADS[..2], &TAILS[..5]) } else { (&HEADS[..], &TAILS[..]) };
         for _ in 0..w.below(6) {
             let mut entry = first.clone();
-            let head = w.of(&HEADS);
-            entry.record.number = format!("{head}{}", w.of(&TAILS));
+            let head = w.of(heads);
+            entry.record.number = format!("{head}{}", w.of(tails));
             entry.record.series = w.one_in(2).then(|| head.to_owned());
             if w.one_in(6) {
                 entry.record.operation = Operation::Cancel;
@@ -989,8 +991,8 @@ fn numbers_after_records_without_a_series_are_those_of_the_model() {
             }));
             journal.entries.push(entry);
         }
-        let stated = (!w.one_in(4)).then(|| w.of(&HEADS));
-        let asked = w.one_in(2).then(|| format!("{}{}", stated.unwrap_or("B"), w.of(&TAILS)));
+        let stated = (!w.one_in(4)).then(|| w.of(heads));
+        let asked = w.one_in(2).then(|| format!("{}{}", stated.unwrap_or("B"), w.of(tails)));
         let request = json!({ "do": "number", "records": records, "usual": "F2026-", "series": stated, "number": asked });
         let model = w.call(&request);
         let date = Stamp::new(NOW).date();

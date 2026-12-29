@@ -25,7 +25,7 @@ The accepted test and the yes are safeguards of this program: no norm that we kn
 
 `agent/src/tests/model.rs` lets the real functions and the model take the same steps, and compares the whole state after each: records, statuses, the next message, notices, gates. The steps are random, with fixed seeds; each test also fails if a kind of case on its list never came up. The answers of the AEAT are made up from its schemas.
 
-To see whether these tests notice anything, `scripts/mutations.py` breaks the program in 27 ways, one at a time. On 29 December 2026 all 27 were noticed. In the first round one was not (`restart`), and the steps that show it were added.
+To see whether these tests notice anything, `scripts/mutations.py` breaks the program in 29 ways, one at a time. On 29 December 2026 all 29 were noticed. At first two were not (`restart` and `settled`), and the steps that show them were added.
 
 | Change | What it breaks | Tests that fail |
 |---|---|---|
@@ -54,8 +54,10 @@ To see whether these tests notice anything, `scripts/mutations.py` breaks the pr
 | `year` | nothing is recorded in the last year itself | 2 |
 | `unsent` | a notice that never left closes the real service | 2 |
 | `restart` | a new yes forgets the notice of this year | 2 |
-| `next` | a number skips one | 1 |
-| `follow` | a number by hand need not follow | 1 |
+| `next` | a number skips one | 2 |
+| `follow` | a number by hand need not follow | 2 |
+| `guess` | a number is given while an old invoice reads two ways | 1 |
+| `settled` | what a later invoice tells about an old one is passed over | 1 |
 
 The comparison also found a mistake in the program: if a person said what the AEAT holds while the program was asking the AEAT the same, the program settled the record a second time. It is corrected, with a test.
 
