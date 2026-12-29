@@ -1,12 +1,13 @@
 //! Decides what a request means for the chain, and seals it. No network.
-use serde::{Deserialize as _, Serialize};
+use serde::Serialize;
 use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text, qr_url, seal, seal_cancellation};
 
 use crate::answer::{DUPLICATE, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
-use crate::input::{CancelRequest, Invoice, SealRequest, StatedRecord, invoice_id};
+use crate::input::{CancelRequest, SealRequest, StatedRecord, invoice_id};
 use crate::journal::{Entry, Event, Journal, Operation, Record, RecordResult, Status, sha256};
+use crate::paper;
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Conflict, code, message)
@@ -50,31 +51,6 @@ impl History {
             Some(last) => Ok(last),
         }
     }
-}
-
-/// An invoice as far as its paper shows it: all of it but the words and the regime that only the record carries.
-fn on_paper(mut invoice: Invoice) -> Invoice {
-    invoice.description.clear();
-    for line in &mut invoice.lines {
-        line.export = false;
-    }
-    invoice
-}
-
-/// A record may be corrected, but never into something else than the invoice that this program printed: what is wrong on
-/// an issued invoice is put right by a corrective one.
-fn keeps_the_paper(journal: &Journal, invoice: &Invoice) -> Result<(), Fail> {
-    let records = journal.entries.iter().filter(|e| e.record.number == invoice.number);
-    let Some(printed) = records.filter_map(|e| e.record.document.as_ref()?.get("invoice")).next_back() else {
-        return Ok(());
-    };
-    let printed = on_paper(Invoice::deserialize(printed)?);
-    if serde_json::to_value(on_paper(invoice.clone()))? == serde_json::to_value(printed)? {
-        return Ok(());
-    }
-    let message = "eso consta en la factura expedida: se cambia con una factura rectificativa, no en el registro (art. 15.1 \
-                   RD 1619/2012). Si la factura no llegó a entregarse, anúlela con «cancel» y expida otra";
-    Err(conflict("on_the_invoice", message))
 }
 
 /// The record already sealed for this request, if any.
@@ -195,7 +171,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
         return Err(Fail::new(Class::InvalidInput, "issueDate", "la fecha de expedición es posterior a hoy"));
     }
     if request.corrects_record {
-        keeps_the_paper(journal, &request.invoice)?;
+        paper::keeps(journal, &request.invoice, request.environment)?;
     }
     let history = history(journal, alta.id())?;
     let correction = match (request.corrects_record, history.last) {

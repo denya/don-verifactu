@@ -10,6 +10,7 @@ mod fail;
 mod input;
 mod issue;
 mod journal;
+mod paper;
 mod pdf;
 mod seal;
 mod send;
@@ -310,6 +311,18 @@ fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file
             ("cancelled".to_owned(), json!(cancelled)),
             ("cancelling".to_owned(), json!(cancelling)),
         ]);
+        // A record that says other than the paper is never shown as fine.
+        if let Some(seq) = paper::mismatch(journal, &entry.record.number).filter(|_| !cancelled) {
+            let message = format!(
+                "el registro {seq} no dice lo mismo que la factura impresa. Si vale lo impreso, pase a «seal» el \
+                 «sealRequest» de «show»; si la factura impresa está mal, expida una rectificativa o anúlela (art. 15 RD \
+                 1619/2012)"
+            );
+            let mut warnings = document.warnings.clone();
+            warnings.push(message.clone());
+            told.insert("warnings".to_owned(), json!(warnings));
+            told.insert("mismatch".to_owned(), json!({ "seq": seq, "message": message }));
+        }
     }
     told
 }
@@ -371,9 +384,14 @@ fn show(home: &Path, env: Env, number: &str) -> Result<Value, Fail> {
         told.insert("records".to_owned(), records.iter().map(|e| describe(e)).collect());
         told.insert("document".to_owned(), serde_json::to_value(&document)?);
         // For a record that the AEAT refused: give it a new requestId, correct it and pass it to «seal».
+        // With a mismatch, what to record again is what the paper says.
+        let invoice = match paper::mismatch(&journal, number) {
+            None => paper::in_force(&journal, document.invoice.clone()),
+            Some(_) => document.invoice.clone(),
+        };
         let again = json!({
             "requestId": format!("{}-{}", entry.record.request_id, records.len().saturating_add(1)),
-            "environment": env, "correctsRecord": true, "invoice": document.invoice,
+            "environment": env, "correctsRecord": true, "invoice": invoice,
         });
         told.insert("sealRequest".to_owned(), again);
     }

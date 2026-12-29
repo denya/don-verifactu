@@ -98,6 +98,8 @@ pub(crate) enum ForeignKind {
     National,
     Residence,
     Other,
+    /// A Spanish tax id that the AEAT does not have in its census («no censado»). With country `ES` only.
+    Unregistered,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -213,6 +215,7 @@ impl Recipient {
                     ForeignKind::National => IdKind::National,
                     ForeignKind::Residence => IdKind::Residence,
                     ForeignKind::Other => IdKind::Other,
+                    ForeignKind::Unregistered => IdKind::Unregistered,
                 },
                 id: Text::new("recipient.id", &f.id)?,
             },

@@ -660,3 +660,111 @@ fn both_weights_have_the_same_characters() {
     let regular = has(include_bytes!("../../assets/NotoSans-subset.ttf"));
     assert_eq!(regular, has(include_bytes!("../../assets/NotoSans-SemiBold-subset.ttf")));
 }
+
+/// Sends the printed invoice again as a correction of its record, changed as told.
+fn record_again(dir: &Path, document: &Document, id: &str, change: &dyn Fn(&mut Value)) -> Result<Entry, Fail> {
+    let mut invoice = serde_json::to_value(&document.invoice).unwrap();
+    change(&mut invoice);
+    let request = json!({ "requestId": id, "environment": "test", "correctsRecord": true, "invoice": invoice });
+    seal_at(dir, request, NOW + 100)
+}
+
+/// Review round 3: the request was compared, not the paper, so a date that prints nothing was refused.
+#[test]
+fn a_correction_is_judged_by_what_the_paper_would_say() {
+    let t = Temp::new("same-paper");
+    let (_, document) = made(&t.0, &order("a"));
+    send(&t.0, &Pretend::says(REJECTED), NOW).unwrap();
+    record_again(&t.0, &document, "a-2", &|i| i["operationDate"] = "2026-12-29".into()).unwrap();
+}
+
+/// Review round 3: after an accepted correction «show» offered the old data again.
+#[test]
+fn show_offers_the_data_in_force() {
+    let t = Temp::new("in-force");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let (entry, document) = made(&dir, &order("a"));
+    send(&dir, &Pretend::says(OK), NOW).unwrap();
+    record_again(&dir, &document, "a-2", &|i| i["description"] = "Consultoría <de> diciembre & más".into()).unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert_eq!(told["sealRequest"]["invoice"]["description"], "Consultoría <de> diciembre & más");
+    assert_eq!(told["mismatch"], Value::Null, "{told}");
+    assert_eq!(crate::invoices(&t.0, Env::Test).unwrap()["invoices"].as_array().unwrap().len(), 1);
+}
+
+/// Changes the events of a journal as an earlier build could have written them, and chains the lines again.
+fn rewrite(dir: &Path, change: &dyn Fn(usize, &mut Value)) {
+    let file = dir.join("journal.jsonl");
+    let mut previous = String::new();
+    let mut out = String::new();
+    for (n, line) in fs::read_to_string(&file).unwrap().lines().enumerate() {
+        let mut stored: Value = serde_json::from_str(&line[65..]).unwrap();
+        change(n, &mut stored);
+        stored["prev"] = previous.clone().into();
+        let json = stored.to_string();
+        previous = crate::journal::sha256(json.as_bytes());
+        writeln!(out, "{previous} {json}").unwrap();
+    }
+    fs::write(file, out).unwrap();
+}
+
+/// Review round 3: an earlier build let the record say 242 € for a paper of 121 €, and «show» gave it as fine.
+#[test]
+fn a_record_that_disagrees_with_the_paper_is_reported() {
+    let t = Temp::new("mismatch");
+    config().save(&t.0).unwrap();
+    let dir = t.0.join("test");
+    let (entry, document) = made(&dir, &order("a"));
+    send(&dir, &Pretend::says(OK), NOW).unwrap();
+    // The earlier build did not compare; without the document there is nothing to compare with.
+    let kept = RefCell::new(Value::Null);
+    rewrite(&dir, &|n, stored| {
+        if n == 0 {
+            *kept.borrow_mut() = stored["event"]["record"]["document"].take();
+        }
+    });
+    record_again(&dir, &document, "a-2", &|i| {
+        i["lines"][0]["baseCents"] = 20_000.into();
+        i["lines"][0]["taxCents"] = 4200.into();
+        i["totalCents"] = 24_200.into();
+    })
+    .unwrap();
+    send(&dir, &Pretend::says(OK), NOW + 100).unwrap();
+    rewrite(&dir, &|n, stored| {
+        if n == 0 {
+            stored["event"]["record"]["document"] = kept.borrow().clone();
+        }
+    });
+    let told = crate::show(&t.0, Env::Test, &entry.record.number).unwrap();
+    assert_eq!(told["mismatch"]["seq"], 1, "{told}");
+    assert!(told["warnings"].to_string().contains("no dice lo mismo"), "{told}");
+    // What is offered for «seal» is what the paper says.
+    assert_eq!(told["sealRequest"]["invoice"]["totalCents"], 12_100);
+}
+
+/// Review round 3: a customer with a tax id that the AEAT does not have in its census could not be named (error 2001, and
+/// errors 1126, 1191 and 1192 allow «no censado» for it).
+#[test]
+fn a_customer_outside_the_census_is_identified_as_07() {
+    let t = Temp::new("census");
+    let outside = |mut request: Value, country: &str| {
+        let customer = request["customer"].as_object_mut().unwrap();
+        customer.remove("nif");
+        customer.insert("foreign".into(), json!({ "country": country, "kind": "unregistered", "id": "00000000T" }));
+        request
+    };
+    let (entry, document) = made(&t.0, &outside(order("a"), "ES"));
+    let xml = &entry.record.xml;
+    assert!(xml.contains("<sf:CodigoPais>ES</sf:CodigoPais><sf:IDType>07</sf:IDType>"), "{xml}");
+    let file = t.0.join("invoice.pdf");
+    fs::write(&file, pdf::render(&document, entry.record.qr_url.as_deref().unwrap(), Env::Test).unwrap()).unwrap();
+    let text = text_of(&file);
+    assert!(text.contains("NIF 00000000T"), "{text}");
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    for reason in ["R2", "R3"] {
+        made(&t.0, &outside(credit(reason, "F2026-0001", reason), "ES"));
+    }
+    assert_eq!(try_issue(&t.0, &outside(order("b"), "FR"), NOW).unwrap_err().code, "recipient");
+}

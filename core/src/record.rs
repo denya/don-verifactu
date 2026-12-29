@@ -12,7 +12,7 @@ pub struct InvoiceId {
     pub date: Date,
 }
 
-/// A foreign identification (list L7 without «no censado»).
+/// An identification other than a Spanish tax id in force in the census (list L7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdKind {
     /// 02: VAT number of another member state.
@@ -25,6 +25,8 @@ pub enum IdKind {
     Residence,
     /// 06: another document.
     Other,
+    /// 07: a Spanish tax id that is not in the census («no censado»).
+    Unregistered,
 }
 
 /// How a customer is identified.
@@ -194,9 +196,14 @@ impl Alta {
         }
         if let Some(Party { id: PartyId::Foreign { country, kind, .. }, .. }) = &parts.recipient
             && country.as_str() == "ES"
-            && *kind != IdKind::Passport
+            && !matches!(kind, IdKind::Passport | IdKind::Unregistered)
         {
-            return fail("recipient", "con país ES solo se admite pasaporte o NIF");
+            return fail("recipient", "con país ES solo se admite pasaporte, «no censado» o NIF (error 1126 de la AEAT)");
+        }
+        if let Some(Party { id: PartyId::Foreign { country, kind: IdKind::Unregistered, .. }, .. }) = &parts.recipient
+            && country.as_str() != "ES"
+        {
+            return fail("recipient", "«no censado» solo con país ES (error 1126 de la AEAT)");
         }
         if matches!(&parts.recipient, Some(Party { id: PartyId::Nif(nif), .. }) if *nif == parts.id.issuer) {
             return fail("recipient", "el destinatario no puede ser el propio emisor (error 1193 de la AEAT)");
@@ -206,11 +213,16 @@ impl Alta {
                 Some(Party { id: PartyId::Foreign { kind, .. }, .. }) => Some(*kind),
                 _ => None,
             };
+            let foreign = foreign.filter(|kind| *kind != IdKind::Unregistered);
             if *code == RectifyCode::R3 && foreign.is_some() {
-                return fail("recipient", "en una R3 el destinatario se identifica con NIF (error 1191 de la AEAT)");
+                return fail(
+                    "recipient",
+                    "en una R3 el destinatario se identifica con NIF o «no censado» (error 1191 de la AEAT)",
+                );
             }
             if *code == RectifyCode::R2 && foreign.is_some_and(|kind| kind != IdKind::Vat) {
-                return fail("recipient", "en una R2 el destinatario se identifica con NIF o NIF-IVA (error 1192 de la AEAT)");
+                let reason = "en una R2 el destinatario se identifica con NIF, «no censado» o NIF-IVA (error 1192 de la AEAT)";
+                return fail("recipient", reason);
             }
             // A corrective invoice is a new one that states which earlier one it corrects.
             if of.iter().any(|other| other.issuer == parts.id.issuer && other.number == parts.id.number) {
@@ -508,6 +520,7 @@ fn write_party(x: &mut Xml, party: &Party) {
                 IdKind::National => "04",
                 IdKind::Residence => "05",
                 IdKind::Other => "06",
+                IdKind::Unregistered => "07",
             };
             x.leaf("IDType", code);
             x.leaf("ID", id.as_str());

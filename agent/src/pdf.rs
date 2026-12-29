@@ -460,6 +460,8 @@ fn parties(sheet: &mut Sheet, document: &Document) {
     if let Some(r) = &invoice.recipient {
         let id = match (&r.nif, &r.foreign) {
             (Some(nif), _) => Some(format!("NIF {nif}")),
+            // A Spanish tax id stays one, though the record identifies it apart.
+            (None, Some(f)) if matches!(f.kind, crate::input::ForeignKind::Unregistered) => Some(format!("NIF {}", f.id)),
             (None, Some(f)) => Some(format!("{} {} ({})", id_name(f.kind), f.id, f.country)),
             (None, None) => None,
         };

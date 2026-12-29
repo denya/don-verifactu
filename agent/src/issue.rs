@@ -557,5 +557,6 @@ pub(crate) fn id_name(kind: ForeignKind) -> &'static str {
         ForeignKind::National => "Documento oficial",
         ForeignKind::Residence => "Certificado de residencia",
         ForeignKind::Other => "Identificación",
+        ForeignKind::Unregistered => "NIF",
     }
 }
