@@ -60,9 +60,9 @@ https://github.com/denya/don-verifactu
 
 ## After `verifactu issue` is merged
 
-Not checked against that code: the branch had no commits when this was written. Check each claim before use.
+Run `python3 assets/render.py --issue` to replace the five cards. The example uses fields from `contracts/issue-simplified.example.json`. Check the merged command and update the README alt text and workflow before release.
 
 - Image headline: `Invoice JSON in` / `PDF with QR out`. Terminal line: `$ verifactu issue`.
 - GitHub description: Don Verifactu (VERI*FACTU) for AI agents: a local Rust CLI. Short JSON in, numbered invoice PDF with the QR code out. Test only: nothing sent to the AEAT yet.
-- README first sentence: `verifactu` is a local Rust CLI for AI agents. It turns short invoice JSON into a numbered invoice PDF with the VERI\*FACTU QR code, and keeps the chained record.
+- README first sentence: `verifactu` is a local Rust CLI for AI agents that use VERI\*FACTU. It turns short invoice JSON into a numbered invoice PDF with the VERI\*FACTU QR code, and keeps the chained record.
 - Posts: replace “a chained XML record and the QR code come back” with “a numbered invoice PDF with the QR code comes back”. Keep the test-only line until the AEAT’s test service has accepted a record.
