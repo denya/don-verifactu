@@ -15,7 +15,7 @@ Anexo 2.c de la declaración responsable. Artículos de la Orden HAC/1177/2024, 
 | 15 Declaración responsable; 13.2 RD 1007/2023 | `verifactu declaration` la muestra. Forma parte de cada versión, y sin una firmada para esa versión el entorno real no se abre | `declarations/` |
 | 16.1, 16.2 Remisión y tiempo de espera | Por orden de generación, hasta 1000 registros por envío, con la espera que indica la AEAT en cada respuesta | `agent/src/send.rs` |
 | 16.4 Incidencias | Un envío con algún registro atrasado o ya intentado lleva la marca de incidencia. `flush` y `status` dicen cuántos faltan; el programa que lo integra muestra el aviso y reintenta cada hora | `agent/src/send.rs` |
-| 17.2 Permanencia hasta el 31 de diciembre | `go-live` lo advierte y exige repetir el mandato con `--accept`, en cada versión | `verifactu go-live` |
+| 17.2 Permanencia hasta el 31 de diciembre | `go-live` lo advierte y no abre nada; solo `go-live --accept`, en cada versión, lo abre | `verifactu go-live` |
 | 20, 21 Código QR y frase | Nivel M, 35 mm, con los textos «QR tributario:» y «VERI\*FACTU»; lo imprime el programa que lo integra | `core/src/qr.rs`, `agent/src/main.rs` |
 
 Además, sin que la norma lo exija a un sistema «VERI\*FACTU»: cada línea del fichero de registros lleva su propio resumen, antes de cada registro se comprueba el enlace de los dos últimos, y `verifactu verify` recalcula la cadena completa.

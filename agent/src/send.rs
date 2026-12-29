@@ -7,14 +7,16 @@ use std::time::Duration;
 use ureq::tls::{ClientCert, TlsConfig};
 use verifactu_core::{Date, Nif, Text};
 
-use crate::answer;
+use crate::answer::{self, Held};
 use crate::config::Issuer;
 use crate::fail::{Class, Fail};
 use crate::input::Env;
-use crate::journal::{Entry, Event, Journal, MAX_RECORDS, RecordResult, Status, UNREADABLE, sha256};
+use crate::journal::{Entry, Event, Journal, REFUSED_CERTIFICATE, REFUSED_MESSAGE, RecordResult, Status, UNREADABLE, sha256};
 
 /// Seconds after which a record leaves late, and the message says so (art. 16.4 of Orden HAC/1177/2024).
 const LATE: i64 = 180;
+/// Records set aside in a row before the fault is taken for one of the whole message.
+const MAX_SET_ASIDE: usize = 2;
 const NS: &str = "https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws";
 
 /// The only two addresses that this program ever sends records to.
@@ -81,7 +83,7 @@ impl Transport for Aeat {
         if (300..400).contains(&status) || status == 401 || status == 403 {
             return Err(Fail::new(
                 Class::Certificate,
-                "refused_certificate",
+                REFUSED_CERTIFICATE,
                 format!("la AEAT no admite el certificado (HTTP {status})"),
             ));
         }
@@ -139,35 +141,56 @@ fn keep(dir: &Path, xml: &str) -> Result<String, Fail> {
     Ok(digest)
 }
 
-/// Asks the AEAT what it holds for each record whose number it already knew, and compares the hash.
+/// Asks the AEAT what it holds for each record that needs it, and compares the hash. One that fails does not stop the others.
 pub(crate) fn settle(dir: &Path, issuer: &Issuer, transport: &impl Transport, now: i64) -> Result<(), Fail> {
-    let open: Vec<Entry> = Journal::open(dir)?.entries.iter().filter(|e| e.status == Status::NeedsReview).cloned().collect();
-    for entry in open {
-        for (year, month) in months(&entry) {
-            let xml = transport.post(&question(issuer, &entry.record.number, &year, &month)?)?;
-            let answer_sha256 = keep(dir, &xml)?;
-            if let Some(result) = answer::held(&xml, &entry)? {
-                Journal::open(dir)?.append(Event::Looked { at: now, answer_sha256, result })?;
-                break;
-            }
+    let entries = Journal::open(dir)?.entries;
+    let mut failed = Ok(());
+    for entry in entries.iter().filter(|e| e.status == Status::NeedsReview) {
+        match look(dir, issuer, transport, &entries, entry) {
+            Ok(Some((answer_sha256, result))) => Journal::open(dir)?.append(Event::Looked { at: now, answer_sha256, result })?,
+            Ok(None) => {}
+            Err(e) => failed = Err(e),
         }
     }
-    Ok(())
+    failed
 }
 
-/// The months under which the AEAT may file an invoice: that of its issue and that of the operation.
-fn months(entry: &Entry) -> Vec<(String, String)> {
-    let operation = entry.record.xml.split("<sf:FechaOperacion>").nth(1).and_then(|rest| rest.split('<').next());
-    let month = |parts: Vec<&str>| match parts[..] {
-        [year, month, _] if year.len() == 4 => Some((year.to_owned(), month.to_owned())),
+/// The answer that settles one record, if there is one.
+fn look(
+    dir: &Path,
+    issuer: &Issuer,
+    transport: &impl Transport,
+    entries: &[Entry],
+    entry: &Entry,
+) -> Result<Option<(String, RecordResult)>, Fail> {
+    let (mut nothing, mut last) = (true, String::new());
+    for (year, month) in months(entries, entry) {
+        let xml = transport.post(&question(issuer, &entry.record.number, &year, &month)?)?;
+        last = keep(dir, &xml)?;
+        match answer::held(&xml, entry)? {
+            Held::Known(result) => return Ok(Some((last, result))),
+            Held::Unclear => nothing = false,
+            Held::Nothing => {}
+        }
+    }
+    // Refused for another reason, and an earlier message did not arrive either. A «duplicate» that is nowhere stays for a person.
+    let refused = nothing && !answer::already_held(entry.code.as_deref());
+    let (code, message) = (entry.code.clone(), entry.message.clone());
+    Ok(refused.then_some((last, RecordResult { seq: entry.record.seq, status: Status::Rejected, code, message })))
+}
+
+/// The months under which the AEAT may file an invoice: that of its issue and those of the operation, which only the records of
+/// the invoice itself give, not that of its cancellation.
+fn months(entries: &[Entry], entry: &Entry) -> Vec<(String, String)> {
+    let same = entries.iter().filter(|e| e.record.number == entry.record.number);
+    let operations = same.filter_map(|e| e.record.xml.split("<sf:FechaOperacion>").nth(1)?.split('<').next());
+    let of_operation = operations.filter_map(|d| match d.split('-').collect::<Vec<_>>()[..] {
         [_, month, year] => Some((year.to_owned(), month.to_owned())),
         _ => None,
-    };
-    let mut months: Vec<_> = [Some(entry.record.issue_date.as_str()), operation]
-        .into_iter()
-        .flatten()
-        .filter_map(|d| month(d.split('-').collect()))
-        .collect();
+    });
+    let of_issue = entry.record.issue_date.split_once('-').and_then(|(year, rest)| Some((year, rest.split_once('-')?.0)));
+    let mut months: Vec<_> = of_issue.map(|(y, m)| (y.to_owned(), m.to_owned())).into_iter().chain(of_operation).collect();
+    months.sort();
     months.dedup();
     months
 }
@@ -183,7 +206,7 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
     // A last message in the future means that the clock was set back: how long ago it was cannot be known.
     let last = journal.last_sent.filter(|t| t.saturating_sub(now) <= 60);
     let left = last.map_or(0, |t| t.saturating_add(journal.wait_seconds).saturating_sub(now).max(0));
-    if left > 0 && sent.len() < MAX_RECORDS {
+    if left > 0 {
         return Ok(Turn::Wait(left));
     }
     let incident = sent.iter().any(|e| e.status == Status::Unknown || now.saturating_sub(e.record.sealed_at) > LATE);
@@ -195,37 +218,39 @@ pub(crate) fn turn(dir: &Path, issuer: &Issuer, transport: &impl Transport, now:
     let answer = transport.post(&body).and_then(|xml| Ok((keep(dir, &xml)?, xml)));
 
     let mut journal = Journal::open(dir)?;
-    let read = answer.and_then(|(digest, xml)| {
-        let sent: Vec<&Entry> = records.iter().filter_map(|seq| journal.entries.get(*seq)).collect();
-        Ok((digest, answer::read(&xml, &sent)?))
-    });
-    match read {
-        Ok((answer_sha256, a)) => {
-            journal.append(Event::Answered {
-                at: now,
-                wait_seconds: a.wait_seconds,
-                csv: a.csv,
-                answer_sha256,
-                results: a.results,
-            })?;
-            Ok(Turn::Answered)
+    let (answer_sha256, read) = match answer {
+        Ok((digest, xml)) => {
+            let sent: Vec<&Entry> = records.iter().filter_map(|seq| journal.entries.get(*seq)).collect();
+            (digest, answer::read(&xml, &sent))
         }
-        // One record that the AEAT cannot read must not hold back the others: the message is halved until it stands alone.
-        Err(fail) if fail.code == UNREADABLE => {
-            let [seq] = records[..] else {
-                journal.append(Event::Failed { at: now, code: fail.code.to_owned(), detail: fail.message })?;
+        Err(fail) => (String::new(), Err(fail)),
+    };
+    let mut fail = match read {
+        Ok(a) => {
+            // Records that the answer leaves out go again, but never at once.
+            let wait_seconds = if a.results.len() < records.len() { a.wait_seconds.max(60) } else { a.wait_seconds };
+            journal.append(Event::Answered { at: now, wait_seconds, csv: a.csv, answer_sha256, results: a.results })?;
+            return Ok(Turn::Answered);
+        }
+        Err(fail) => fail,
+    };
+    // One record that the AEAT cannot read must not hold back the others: the message is halved until it stands alone.
+    if fail.code == UNREADABLE {
+        match records[..] {
+            [seq] if journal.set_aside < MAX_SET_ASIDE => {
+                let arrived = journal.entries.get(seq).is_some_and(|e| e.prior == Status::Unknown);
+                let status = if arrived { Status::NeedsReview } else { Status::Rejected };
+                let code = answer::fault_code(&fail.message).map(str::to_owned);
+                let result = RecordResult { seq, status, code, message: Some(fail.message) };
+                journal.append(Event::SetAside { at: now, answer_sha256, result })?;
                 return Ok(Turn::Answered);
-            };
-            let code = answer::fault_code(&fail.message).map(str::to_owned);
-            let result = RecordResult { seq, status: Status::Rejected, code, message: Some(fail.message) };
-            let wait_seconds = journal.wait_seconds;
-            let answer_sha256 = String::new();
-            journal.append(Event::Answered { at: now, wait_seconds, csv: None, answer_sha256, results: vec![result] })?;
-            Ok(Turn::Answered)
-        }
-        Err(fail) => {
-            journal.append(Event::Failed { at: now, code: fail.code.to_owned(), detail: fail.message.clone() })?;
-            Err(fail)
+            }
+            // One after another: it is not the records. The queue stays as it is and a person is told.
+            [_] => fail.code = REFUSED_MESSAGE,
+            _ => {}
         }
     }
+    let halved = fail.code == UNREADABLE;
+    journal.append(Event::Failed { at: now, code: fail.code.to_owned(), detail: fail.message.clone() })?;
+    if halved { Ok(Turn::Answered) } else { Err(fail) }
 }

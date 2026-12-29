@@ -5,8 +5,8 @@ use verifactu_core::{Correction, InvoiceId, Prior, Rejected, Sealed, Stamp, Text
 use crate::answer::{DUPLICATE, recompute};
 use crate::config::Config;
 use crate::fail::{Class, Fail};
-use crate::input::{CancelRequest, SealRequest, invoice_id};
-use crate::journal::{Entry, Event, Journal, Operation, Record, Status, sha256};
+use crate::input::{CancelRequest, SealRequest, StatedRecord, invoice_id};
+use crate::journal::{Entry, Event, Journal, Operation, Record, RecordResult, Status, sha256};
 
 fn conflict(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Conflict, code, message)
@@ -175,6 +175,21 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
     let request_id = request.request_id;
     store(journal, New { request_id, digest, operation: Operation::Cancel, qr_url: None, stamp, sealed })
+}
+
+/// Settles a record that the program cannot settle, with what a person has seen at the AEAT.
+pub(crate) fn state(journal: &mut Journal, said: &StatedRecord, now: i64) -> Result<Entry, Fail> {
+    let entry = journal.entries.iter().find(|e| e.record.request_id == said.request_id);
+    let entry = entry.ok_or_else(|| conflict("unknown_request", "no hay ningún registro con ese requestId"))?;
+    if entry.status != Status::NeedsReview {
+        return Err(conflict("not_in_review", "el estado de ese registro ya se conoce"));
+    }
+    let status = if said.held { Status::Accepted } else { Status::Rejected };
+    let (seq, code) = (entry.record.seq, entry.code.clone());
+    let result =
+        RecordResult { seq, status, code, message: Some("según la persona, que lo ha consultado en la AEAT".to_owned()) };
+    journal.append(Event::Stated { at: now, result })?;
+    journal.entries.get(seq).cloned().ok_or_else(|| Fail::new(Class::Store, "io", "el registro no se ha guardado"))
 }
 
 /// A record that does not fit in the chain.

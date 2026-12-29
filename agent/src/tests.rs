@@ -88,14 +88,16 @@ struct Pretend {
     verdict: Result<&'static str, (Class, &'static str)>,
     /// A message with this text in it is refused whole.
     unreadable: &'static str,
-    /// What it answers when asked about an invoice: the hash and the state.
-    holds: Option<(String, &'static str)>,
+    /// What it answers when asked about an invoice: the date of issue, the hash (it may be missing) and the state.
+    holds: Vec<(&'static str, Option<String>, &'static str)>,
+    /// The month under which it files them.
+    month: &'static str,
     seen: RefCell<Vec<String>>,
 }
 
 impl Pretend {
     fn says(verdict: &'static str) -> Self {
-        Self { verdict: Ok(verdict), unreadable: "\0", holds: None, seen: RefCell::default() }
+        Self { verdict: Ok(verdict), unreadable: "\0", holds: Vec::new(), month: "", seen: RefCell::default() }
     }
 
     fn fails(class: Class, code: &'static str) -> Self {
@@ -116,9 +118,15 @@ impl Transport for Pretend {
         }
         if body.contains("ConsultaFactuSistemaFacturacion") {
             let number = find(doc.root(), &["NumSerieFactura"]);
-            let found = self.holds.as_ref().map_or_else(String::new, |(hash, state)| format!(
-                "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura></R:IDFactura><R:DatosRegistroFacturacion><R:Huella>{hash}</R:Huella></R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
-            ));
+            let mut found = String::new();
+            for (date, hash, state) in self.holds.iter().filter(|_| find(doc.root(), &["Periodo"]).contains(self.month)) {
+                let hash = hash.as_ref().map(|h| format!("<R:Huella>{h}</R:Huella>")).unwrap_or_default();
+                write!(
+                    found,
+                    "<R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>{date}</f:FechaExpedicionFactura></R:IDFactura><R:DatosRegistroFacturacion>{hash}</R:DatosRegistroFacturacion><R:EstadoRegistro><R:EstadoRegistro>{state}</R:EstadoRegistro></R:EstadoRegistro></R:RegistroRespuestaConsultaFactuSistemaFacturacion>"
+                )
+                .unwrap();
+            }
             return Ok(format!(
                 "<R:RespuestaConsultaFactuSistemaFacturacion xmlns:R=\"r\" xmlns:f=\"f\">{found}</R:RespuestaConsultaFactuSistemaFacturacion>"
             ));
@@ -150,8 +158,10 @@ fn send(dir: &Path, transport: &Pretend, now: i64) -> Result<Turn, Fail> {
     turn(dir, &config().issuer, transport, now)
 }
 
+const TODAY: &str = "29-12-2026";
+
 /// Asks an AEAT that holds this.
-fn ask(dir: &Path, holds: Option<(String, &'static str)>) {
+fn ask(dir: &Path, holds: Vec<(&'static str, Option<String>, &'static str)>) {
     settle(dir, &config().issuer, &Pretend { holds, ..Pretend::says(OK) }, NOW).unwrap();
 }
 
@@ -305,10 +315,16 @@ fn a_lost_answer_is_settled_by_what_the_aeat_holds() {
 
     // «Duplicate» alone says nothing of whose record it is.
     assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::NeedsReview, Status::NeedsReview));
-    ask(&t.0, None);
-    assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::NeedsReview, Status::NeedsReview));
+    let undecided = || assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::NeedsReview, Status::NeedsReview));
+    ask(&t.0, vec![]);
+    undecided();
+    // The hash is optional in the answer, and another program may have used the number on another day.
+    ask(&t.0, vec![(TODAY, None, "Correcto")]);
+    undecided();
+    ask(&t.0, vec![("03-12-2026", Some("B".repeat(64)), "Correcto")]);
+    undecided();
     // The hash is that of F-1: ours for the first, somebody else's for the second.
-    ask(&t.0, Some((ours, "Correcto")));
+    ask(&t.0, vec![("03-12-2026", Some("B".repeat(64)), "Correcto"), (TODAY, Some(ours), "Correcto")]);
     assert_eq!((status(&t.0, 0), status(&t.0, 1)), (Status::Accepted, Status::Rejected));
     let flags = correct(&t.0, "F-2", "c1").unwrap().record.xml;
     assert!(flags.contains("<sf:RechazoPrevio>S</sf:RechazoPrevio>"), "the AEAT does hold a record of F-2");
@@ -316,7 +332,9 @@ fn a_lost_answer_is_settled_by_what_the_aeat_holds() {
     cancel(&t.0, "F-1", "x1").unwrap();
     send(&t.0, &Pretend::says(CANCELLED), NOW + 200).unwrap();
     assert_eq!(status(&t.0, 3), Status::NeedsReview);
-    ask(&t.0, Some((String::new(), "Anulado")));
+    ask(&t.0, vec![("03-12-2026", None, "Anulado")]);
+    assert_eq!(status(&t.0, 3), Status::NeedsReview, "another invoice is the one cancelled");
+    ask(&t.0, vec![(TODAY, None, "Anulado")]);
     assert_eq!(status(&t.0, 3), Status::Accepted);
     assert_eq!(seal::verify(&Journal::open(&t.0).unwrap()), []);
 }
@@ -361,6 +379,95 @@ fn a_record_left_out_of_the_answer_is_sent_again() {
     assert_eq!(answer("").wait_seconds, 3600);
     assert_eq!(answer(&line("")).results[0].status, Status::Accepted, "the reference is optional");
     assert_eq!(answer(&line("<R:RefExterna>7</R:RefExterna>")).results, []);
+}
+
+/// Says that it has read the message and nothing about its records.
+struct Silent;
+
+impl Transport for Silent {
+    fn post(&self, _: &str) -> Result<String, Fail> {
+        Ok("<R:RespuestaRegFactuSistemaFacturacion xmlns:R=\"r\"><R:TiempoEsperaEnvio>0</R:TiempoEsperaEnvio></R:RespuestaRegFactuSistemaFacturacion>".to_owned())
+    }
+}
+
+#[test]
+fn an_answer_that_settles_nothing_is_not_followed_at_once() {
+    let t = Temp::new("hammer");
+    issue(&t.0, "F-1");
+    assert_eq!(turn(&t.0, &config().issuer, &Silent, NOW).unwrap(), Turn::Answered);
+    assert_eq!(turn(&t.0, &config().issuer, &Silent, NOW).unwrap(), Turn::Wait(60));
+}
+
+#[test]
+fn a_fault_of_every_message_does_not_empty_the_queue() {
+    let t = Temp::new("systemic");
+    for n in 1..=5 {
+        issue(&t.0, &format!("F-{n}"));
+    }
+    let mut now = NOW;
+    let aeat = Pretend { unreadable: "Envelope", ..Pretend::says(OK) };
+    let error = loop {
+        now += 100;
+        match send(&t.0, &aeat, now) {
+            Ok(_) => {}
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(error.code, "refused_message");
+    let count = |s: Status| Journal::open(&t.0).unwrap().entries.iter().filter(|e| e.status == s).count();
+    assert_eq!((count(Status::Rejected), count(Status::Queued)), (2, 3));
+    // Once the AEAT reads them again, the rest go on.
+    while send(&t.0, &Pretend::says(OK), now + 100).unwrap() != Turn::Idle {
+        now += 100;
+    }
+    assert_eq!((count(Status::Rejected), count(Status::Accepted)), (2, 3));
+}
+
+#[test]
+fn a_record_that_may_have_arrived_is_not_rejected_unasked() {
+    let t = Temp::new("arrived");
+    let ours = issue(&t.0, "F-1").record.hash;
+    let unreadable = Pretend { unreadable: "Envelope", ..Pretend::says(OK) };
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW).unwrap_err();
+    send(&t.0, &unreadable, NOW + 100).unwrap();
+    assert_eq!(status(&t.0, 0), Status::NeedsReview);
+    ask(&t.0, vec![(TODAY, Some(ours), "Correcto")]);
+    assert_eq!(status(&t.0, 0), Status::Accepted);
+    // The same, and the AEAT holds nothing: the first message did not arrive.
+    issue(&t.0, "F-2");
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW + 200).unwrap_err();
+    send(&t.0, &unreadable, NOW + 300).unwrap();
+    ask(&t.0, vec![]);
+    assert_eq!((status(&t.0, 1), Journal::open(&t.0).unwrap().entries[1].code.as_deref()), (Status::Rejected, Some("4102")));
+}
+
+#[test]
+fn a_cancellation_is_looked_up_in_the_month_of_the_operation_too() {
+    let t = Temp::new("month");
+    let mut request = invoice("F-1");
+    request["invoice"]["operationDate"] = "2026-11-30".into();
+    seal_at(&t.0, request, NOW).unwrap();
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    cancel(&t.0, "F-1", "x1").unwrap();
+    send(&t.0, &Pretend::says(CANCELLED), NOW + 100).unwrap();
+    let aeat = Pretend { holds: vec![(TODAY, None, "Anulado")], month: "11", ..Pretend::says(OK) };
+    settle(&t.0, &config().issuer, &aeat, NOW).unwrap();
+    assert_eq!(status(&t.0, 1), Status::Accepted);
+}
+
+#[test]
+fn a_person_settles_what_the_program_cannot() {
+    let t = Temp::new("person");
+    issue(&t.0, "F-1");
+    let state = |held: bool| {
+        let said = serde_json::from_value(json!({ "requestId": "F-1", "environment": "test", "held": held })).unwrap();
+        seal::state(&mut Journal::open(&t.0).unwrap(), &said, NOW)
+    };
+    assert_eq!(state(true).unwrap_err().code, "not_in_review");
+    send(&t.0, &Pretend::says(DUPLICATE), NOW).unwrap();
+    assert_eq!(state(false).unwrap().status, Status::Rejected);
+    assert_eq!(status(&t.0, 0), Status::Rejected);
+    assert_eq!(state(true).unwrap_err().code, "not_in_review");
 }
 
 #[test]

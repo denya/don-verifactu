@@ -242,3 +242,13 @@ impl InputLine {
         Ok(Line { regime, base: Cents::new(self.base_cents)?, tax })
     }
 }
+
+/// What a person has seen of a record at the AEAT's own site.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StatedRecord {
+    pub(crate) request_id: String,
+    pub(crate) environment: Env,
+    /// Whether this very record is there.
+    pub(crate) held: bool,
+}

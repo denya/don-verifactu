@@ -32,6 +32,10 @@ verifactu flush production --wait              # sends what is pending
 
 **Going live is a commitment** until 31 December of the last year of use (art. 17.2 Orden HAC/1177/2024). The notice to leave (art. 17.3) is not implemented yet.
 
+A record in `needs_review` is one of which this program cannot tell whether the AEAT holds it: the AEAT says that it already had the number, or it refused a repeat of a message whose first answer was lost. `flush` asks the AEAT and settles it when it can; otherwise a person looks at the AEAT's site and says what is there with `verifactu state`.
+
+A message the AEAT cannot read is sent again in halves until the record at fault is alone; that record is set aside and the rest go on. After two records set aside in a row the third refusal is taken as a fault of the messages themselves: the queue stops, keeps everything and answers with an error.
+
 `flush` answers `ok` also when the AEAT could not be reached: look at `pending`, `problems` and `error`.
 
 After an update, rehearse and `go-live --accept` again: each version needs its own accepted test and its own declaration.

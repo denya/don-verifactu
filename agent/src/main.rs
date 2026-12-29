@@ -40,6 +40,7 @@ verifactu <mandato>
   seal [--check]   registra una factura (contracts/seal.example.json); con --check solo la comprueba; no usa la red
   cancel           registra la anulación de una factura expedida por error
   flush <test|production> [--wait]   remite lo pendiente a la AEAT
+  state            lee {\"requestId\",\"environment\",\"held\"}: lo que la persona ha visto en la AEAT de un registro en «needs_review»
   status <test|production>           estado de los registros
   verify <test|production>           recalcula la cadena completa
   go-live --accept                   abre el entorno real; compromete hasta el 31 de diciembre
@@ -155,7 +156,7 @@ fn client(config: &Config, env: Env) -> Result<(Aeat, cert::Summary), Fail> {
     Ok((Aeat::new(env, Some(identity)), summary))
 }
 
-/// Messages that one `flush --wait` sends at most, so that it always ends.
+/// Messages that one `flush` sends at most, so that it always ends.
 const MAX_TURNS: usize = 30;
 
 /// Sends what is pending. Whatever goes wrong with the AEAT is told next to what is still pending.
@@ -189,9 +190,10 @@ fn send_all(config: &Config, dir: &Path, env: Env, wait: bool) -> Result<Option<
     let mut turns = 0;
     let retry_after = loop {
         match send::turn(dir, &config.issuer, &transport, unix()?)? {
-            Turn::Answered => turns = usize::saturating_add(turns, 1),
             Turn::Idle => break None,
-            Turn::Wait(seconds) if wait && turns < MAX_TURNS => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
+            _ if turns >= MAX_TURNS => break Some(60),
+            Turn::Answered => turns = usize::saturating_add(turns, 1),
+            Turn::Wait(seconds) if wait => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
             Turn::Wait(seconds) => break Some(seconds),
         }
     };
@@ -326,6 +328,11 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["cancel"] => {
             let (request, config): (input::CancelRequest, _) = (read_input()?, Config::load(&home)?);
             sealed(&seal::cancel(&mut open(&home, request.environment)?, &config, request, unix()?)?)
+        }
+        ["state"] => {
+            Config::load(&home)?;
+            let said: input::StatedRecord = read_input()?;
+            seal::state(&mut open(&home, said.environment)?, &said, unix()?).map(|e| json!({ "record": describe(&e) }))
         }
         ["flush", name] => flush(&home, env(name)?, false),
         ["flush", name, "--wait"] => flush(&home, env(name)?, true),

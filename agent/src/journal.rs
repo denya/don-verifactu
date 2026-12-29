@@ -66,6 +66,17 @@ pub(crate) enum Event {
         code: String,
         detail: String,
     },
+    /// A record that the AEAT could not read, alone in its message. It leaves the queue.
+    SetAside {
+        at: i64,
+        answer_sha256: String,
+        result: RecordResult,
+    },
+    /// What a person has seen at the AEAT, when the program cannot find out.
+    Stated {
+        at: i64,
+        result: RecordResult,
+    },
     /// What the AEAT holds, asked record by record when its answer was not enough.
     Looked {
         at: i64,
@@ -113,6 +124,8 @@ struct StoredLine {
 pub(crate) struct Entry {
     pub(crate) record: Record,
     pub(crate) status: Status,
+    /// The status before the last message. «Unknown» there means that an earlier one may have arrived.
+    pub(crate) prior: Status,
     pub(crate) csv: Option<String>,
     pub(crate) code: Option<String>,
     pub(crate) message: Option<String>,
@@ -133,13 +146,17 @@ pub(crate) struct Journal {
     pub(crate) wait_seconds: i64,
     /// Records that the next message may carry: fewer after one that the AEAT could not read.
     pub(crate) batch: usize,
-    last_batch: usize,
+    last_message: Vec<usize>,
+    /// Records set aside since the AEAT last answered a message.
+    pub(crate) set_aside: usize,
 }
 
 /// Records that one message may carry (art. 16.2 of Orden HAC/1177/2024).
 pub(crate) const MAX_RECORDS: usize = 1000;
 /// The code of a message that the AEAT could not read because of what some record says.
 pub(crate) const UNREADABLE: &str = "unreadable_record";
+pub(crate) const REFUSED_MESSAGE: &str = "refused_message";
+pub(crate) const REFUSED_CERTIFICATE: &str = "refused_certificate";
 
 fn broken(detail: impl Into<String>) -> Fail {
     Fail::new(Class::Store, "journal_broken", detail)
@@ -169,7 +186,8 @@ impl Journal {
             last_sent: None,
             wait_seconds: 60,
             batch: MAX_RECORDS,
-            last_batch: 0,
+            last_message: Vec::new(),
+            set_aside: 0,
         };
         for (n, line) in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).enumerate() {
             let place = n.saturating_add(1);
@@ -206,26 +224,44 @@ impl Journal {
                     return Err(broken(format!("el registro {} está fuera de orden", record.seq)));
                 }
                 let status = Status::Queued;
-                self.entries.push(Entry { record, status, csv: None, code: None, message: None });
+                self.entries.push(Entry { record, status, prior: status, csv: None, code: None, message: None });
             }
             Event::Sending { at, records, .. } => {
                 self.last_sent = Some(at);
-                self.last_batch = records.len();
-                for seq in records {
-                    self.entry(seq)?.status = Status::Unknown;
+                for seq in &records {
+                    let entry = self.entry(*seq)?;
+                    entry.prior = entry.status;
+                    entry.status = Status::Unknown;
                 }
+                self.last_message = records;
             }
             Event::Failed { code, .. } => {
                 if code == UNREADABLE {
-                    self.batch = self.last_batch.div_ceil(2);
+                    self.batch = self.last_message.len().div_ceil(2);
+                }
+                // With these answers the AEAT took nothing of the message.
+                if [UNREADABLE, REFUSED_MESSAGE, REFUSED_CERTIFICATE].contains(&code.as_str()) {
+                    for seq in self.last_message.clone() {
+                        let entry = self.entry(seq)?;
+                        entry.status = entry.prior;
+                    }
                 }
             }
-            Event::Looked { result, .. } => self.take(result)?,
+            Event::SetAside { result, .. } => {
+                self.batch = MAX_RECORDS;
+                self.set_aside = self.set_aside.saturating_add(1);
+                self.take(result)?;
+            }
+            Event::Looked { result, .. } | Event::Stated { result, .. } => self.take(result)?,
             Event::Answered { wait_seconds, csv, results, .. } => {
                 self.wait_seconds = wait_seconds;
                 self.batch = MAX_RECORDS;
+                self.set_aside = 0;
                 for result in results {
-                    self.entry(result.seq)?.csv.clone_from(&csv);
+                    // The receipt of a message is that of the records that it brought in.
+                    if matches!(result.status, Status::Accepted | Status::AcceptedWithErrors) {
+                        self.entry(result.seq)?.csv.clone_from(&csv);
+                    }
                     self.take(result)?;
                 }
             }
