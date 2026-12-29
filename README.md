@@ -26,37 +26,47 @@
 
 ![Ask for an invoice, preview the JSON with issue --check, approve in chat and get a PDF. The CLI sends the billing record to the AEAT when enabled.](assets/showcase/workflow.png)
 
-The assistant passes [invoice data](contracts/issue-simplified.example.json) to `verifactu issue --check`. The preview records nothing. Check the proposed number, customer if any, taxes and total on your screen. The skill tells the assistant to wait for your approval before issuing a real invoice. The CLI itself has no per-invoice confirmation dialog.
+The assistant passes [invoice data](contracts/issue-simplified.example.json) to `verifactu issue --check`. The preview records nothing. Check the proposed number, customer if any, taxes and total on your screen. The skill tells the assistant to wait for your approval before issuing a real invoice. The command line itself has no per-invoice confirmation dialog; `verifactu mcp` opens one before a real invoice, correction or cancellation.
 
 With `issue`, the PDF can exist even if delivery fails. Look for `status: accepted` to confirm acceptance. A `queued` record is still pending. Keep the same `requestId` if you need to retry.
 
 ## In your assistant
 
-Install the CLI as described in [Use](#use). In Claude Code or Codex, give the assistant [the skill](skills/verifactu/SKILL.md) or copy the `skills/verifactu` folder into its skills directory. Run it on the computer with the CLI installed. For a first test after setup, ask:
+Paste this to Claude Code, Claude Desktop, Codex or the ChatGPT desktop app:
+
+```text
+Install https://github.com/denya/don-verifactu on this computer, connect it to yourself as its AGENTS.md says, and make me a test invoice.
+```
+
+The assistant installs the program and connects it (`verifactu connect` shows the change before it makes it). Then it leads you: who issues, the certificate, the declaration, a test sending, the real service. The certificate, its password and your signature go only through the program's own windows.
+
+It must run on your computer. ChatGPT in a browser cannot reach a program there; a cloud machine can run it for [test invoices only](docs/cloud.md). For a first test after setup, ask:
 
 > Make a simplified test invoice for two printed manuals at €19.99 each plus 4% VAT. Show me the total first. Create the PDF only after I confirm. Do not send the record.
 
 ![Illustration in Claude Code. The preview shows €39.98 plus €1.60 VAT. After approval, issue --no-send writes S2026-0001.pdf and queues the record.](assets/showcase/claude-code.png)
 
-Claude Desktop and ChatGPT desktop need a separate MCP connection. This version does not provide `verifactu mcp`.
+`verifactu mcp` serves the same commands as tools to assistants that speak MCP. An assistant without it can follow [the skill](skills/verifactu/SKILL.md) on the command line.
 
 ## What is kept where
 
 | Where | What |
 |---|---|
 | Your certificate file | The .p12 or .pfx stays where you keep it. The CLI saves its path. |
-| macOS Keychain | You enter the password in the local prompt. The CLI never returns it to the assistant. |
+| Your system's password store | macOS Keychain, Windows Credential Manager or the Linux Secret Service. You type the password in a local prompt, and the program never returns it to the assistant. Where Linux has no such store, you type it each time. |
 | Your computer | One folder holds settings, the declaration, journals, replies and PDFs. Test and production files are separate. |
 | Your assistant | It sees the invoice data you supply and the command results, including the PDF path. Its own privacy settings apply. Never paste the password into chat. |
 | AEAT | When you send, the CLI transmits the billing record. The PDF stays on your computer. |
 
-`setup` returns the folder as `home`. The defaults are `~/Library/Application Support/verifactu` on macOS and `~/.local/share/verifactu` on Linux. `VERIFACTU_HOME` overrides them. On Linux you supply the password command yourself.
+`setup` returns the folder as `home`. The defaults are `~/Library/Application Support/verifactu` on macOS, `~/.local/share/verifactu` on Linux and `%USERPROFILE%\.verifactu` on Windows. `VERIFACTU_HOME` overrides them.
 
-**Same-user access matters.** A program running as your macOS user can read the certificate and ask Keychain for its password. Use a separate account if you need isolation. See [Security](SECURITY.md).
+**Same-user access matters.** A program running as you can read the certificate file, and on Windows and Linux the saved password too. Use a separate account if you need isolation. See [Security](SECURITY.md).
 
 ## En español: una CLI local, todavía solo para pruebas
 
 Pide la factura a tu agente de IA. `verifactu` la numera, calcula los importes, crea el PDF con el código QR y encadena el registro VERI\*FACTU. El envío a la AEAT se hace desde tu equipo con tu propio certificado.
+
+Para instalarla, pega a tu asistente: «Instala https://github.com/denya/don-verifactu en este ordenador, conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba».
 
 Aún no se ha enviado ningún registro a la AEAT, ni siquiera a su entorno de pruebas. Los requisitos y lo que falta están en [CONFORMITY.md](CONFORMITY.md).
 
@@ -69,12 +79,13 @@ Each command writes one JSON object: `{"contract":1,"ok":true,"result":…}` or 
 **By hand:**
 
 ```sh
-cargo install --locked --path agent   # macOS. On Linux, export VERIFACTU_PASSWORD_COMMAND yourself.
+sh scripts/install.sh                 # a released build, checksum verified; Windows: scripts\install.ps1
+cargo install --locked --path agent   # or build it (Rust 1.89 or later); needed until there is a release
 
 echo '{"nif":"…","name":"…","address":"…"}' | verifactu setup
 verifactu issue < contracts/issue.example.json   # a test invoice: number, sums and PDF with QR; no certificate yet
 
-verifactu cert ~/Certificados/mio.p12            # asks the person for the password
+verifactu cert                                   # the person picks the file and types its password
 signer='{"name":"…","nif":"…","address":"…","place":"…","role":"…"}'   # contracts/declare.example.json
 echo "$signer" | verifactu declare               # shows the declaración responsable and what signing it means
 echo "$signer" | verifactu declare --accept      # asks you in a dialog, then signs it
@@ -85,7 +96,7 @@ verifactu issue < invoice.json                   # "environment": "production"
 verifactu flush production --wait                # sends what is pending
 ```
 
-`verifactu doctor` says what is missing, who has to do it and with which command. `verifactu help` lists the rest.
+`verifactu doctor` says what is missing, who has to do it and with which command. `verifactu help` lists the rest. The program runs on macOS, Linux and Windows; its windows use `osascript`, PowerShell, or `zenity` / `kdialog`, and a terminal serves where there is none. [How to get the certificate file](docs/certificate.md).
 
 `issue` numbers the invoice, computes it, records it, writes the PDF and sends it. The invoice is in Spanish and in euros. A program that numbers and prints its own invoices uses `seal` and `cancel` instead, prints the returned QR code, and calls `flush` after each invoice and at least every hour while something is pending.
 
