@@ -16,8 +16,8 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 step() { echo "== $*" >&2; "$@"; }
 
 case "${1:-}" in "" | model) ;; *) fail "unknown argument $1" ;; esac
-for tool in python3 xmllint openssl pdftotext pdftoppm; do
-  command -v "$tool" >/dev/null || fail "$tool is missing (pdftotext and pdftoppm come with poppler)"
+for tool in python3 xmllint openssl pdftotext pdftoppm pdfimages pdffonts; do
+  command -v "$tool" >/dev/null || fail "$tool is missing (those named pdf… come with poppler)"
 done
 export RUSTUP_TOOLCHAIN="$RUST"
 { cargo clippy --version && cargo fmt --version; } >/dev/null 2>&1 ||

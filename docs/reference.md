@@ -136,7 +136,7 @@ scripts/check.sh model   # also the Lean proofs, and the program against the mod
 cargo kani -p verifactu-core
 ```
 
-The tests need `xmllint`, `openssl` and poppler (`pdftotext`, `pdftoppm`).
+The tests need `xmllint`, `openssl` and poppler (`pdftotext`, `pdftoppm`, `pdfimages`, `pdffonts`).
 
 None of this shows that the program complies with the law.
 

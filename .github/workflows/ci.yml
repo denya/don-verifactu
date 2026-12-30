@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The tests read the PDF back (poppler), check the XML (xmllint) and make throwaway certificates (openssl).
       - if: runner.os == 'macOS'
-        # Homebrew has no built poppler for Intel any more and compiles it for 20 minutes or more; conda-forge has one. Only the two
+        # Homebrew has no built poppler for Intel any more and compiles it for 20 minutes or more; conda-forge has one. Only the
         # programs that the tests call come into PATH, so that openssl and the rest stay those of the system.
         run: |
           cd "$RUNNER_TEMP"
@@ -37,7 +37,7 @@ jobs:
           export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
           bin/micromamba create --yes --no-rc --override-channels -c conda-forge -p "$RUNNER_TEMP/poppler" poppler=26.12.0=h59e2a42_2
           mkdir poppler-bin
-          for program in pdftotext pdftoppm; do
+          for program in pdftotext pdftoppm pdfimages pdffonts; do
             printf '#!/bin/sh\nexec "%s" "$@"\n' "$RUNNER_TEMP/poppler/bin/$program" >"poppler-bin/$program"
             chmod +x "poppler-bin/$program"
             "poppler-bin/$program" -v 2>&1 | grep -F "$program version 26.12.0"
