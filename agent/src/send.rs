@@ -46,6 +46,8 @@ pub(crate) trait Transport {
 pub(crate) struct Aeat {
     agent: ureq::Agent,
     url: &'static str,
+    /// What one exchange may take.
+    limit: Duration,
 }
 
 impl Aeat {
@@ -57,17 +59,22 @@ impl Aeat {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(60)))
             .tls_config(TlsConfig::builder().client_cert(certificate).build())
             .build();
-        Self { agent: config.into(), url: endpoint(env) }
+        Self { agent: config.into(), url: endpoint(env), limit: Duration::from_secs(60) }
+    }
+
+    /// The same, for a question that somebody waits for.
+    pub(crate) fn within(self, limit: Duration) -> Self {
+        Self { limit, ..self }
     }
 }
 
 impl Aeat {
     /// Seconds by which this computer's clock is ahead of the AEAT's; an error when there is no answer.
     pub(crate) fn clock_ahead(&self, now: i64) -> Result<Option<i64>, Fail> {
-        let answer = self.agent.get(self.url).call().map_err(|e| Fail::new(Class::Network, "no_answer", e.to_string()))?;
+        let request = self.agent.get(self.url).config().timeout_global(Some(self.limit)).build();
+        let answer = request.call().map_err(|e| Fail::new(Class::Network, "no_answer", e.to_string()))?;
         let date = answer.headers().get("date").and_then(|v| v.to_str().ok()).and_then(http_date);
         Ok(date.map(|theirs| now.saturating_sub(theirs)))
     }
@@ -87,6 +94,7 @@ impl Transport for Aeat {
     fn post(&self, body: &str) -> Result<String, Fail> {
         let network = |e: ureq::Error| Fail::new(Class::Network, "no_answer", e.to_string());
         let request = self.agent.post(self.url).header("Content-Type", "text/xml; charset=utf-8").header("SOAPAction", "\"\"");
+        let request = request.config().timeout_global(Some(self.limit)).build();
         let mut response = request.send(body).map_err(network)?;
         let status = response.status().as_u16();
         // The AEAT redirects to an error page when it does not take the certificate.
@@ -117,6 +125,44 @@ pub(crate) fn question(issuer: &Issuer, number: &str, year: &str, month: &str) -
     Ok(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:con=\"{NS}/ConsultaLR.xsd\" xmlns:sf=\"{NS}/SuministroInformacion.xsd\"><s:Header/><s:Body><con:ConsultaFactuSistemaFacturacion><con:Cabecera><sf:IDVersion>1.0</sf:IDVersion>{obliged}</con:Cabecera><con:FiltroConsulta><con:PeriodoImputacion><sf:Ejercicio>{year}</sf:Ejercicio><sf:Periodo>{month}</sf:Periodo></con:PeriodoImputacion><con:NumSerieFactura>{number}</con:NumSerieFactura></con:FiltroConsulta></con:ConsultaFactuSistemaFacturacion></s:Body></s:Envelope>"
     ))
+}
+
+/// Months under which the AEAT may have filed an invoice issued between `first` and `today`, the latest first. It files by the
+/// day of the operation, which may be of the month before.
+pub(crate) fn months_since(first: Date, today: Date) -> Vec<(String, String)> {
+    const MOST: usize = 13;
+    let split = |date: Date| -> Option<(i64, i64)> {
+        let iso = date.iso();
+        let (year, rest) = iso.split_once('-')?;
+        Some((year.parse().ok()?, rest.split_once('-')?.0.parse().ok()?))
+    };
+    let (Some(first), Some((mut year, mut month))) = (split(first), split(today)) else { return Vec::new() };
+    let mut months = Vec::new();
+    while months.len() < MOST {
+        months.push((format!("{year:04}"), format!("{month:02}")));
+        // The month before the first one is the last to be asked about.
+        if (year, month) < first {
+            break;
+        }
+        (year, month) = if month > 1 { (year, month.saturating_sub(1)) } else { (year.saturating_sub(1), 12) };
+    }
+    months
+}
+
+/// The date of the invoice with this number that the AEAT holds in those months, if there is one.
+pub(crate) fn date_held(
+    issuer: &Issuer,
+    transport: &impl Transport,
+    number: &str,
+    months: &[(String, String)],
+) -> Result<Option<String>, Fail> {
+    for (year, month) in months {
+        let xml = transport.post(&question(issuer, number, year, month)?)?;
+        if let Some(date) = answer::date_held(&xml, &issuer.nif, number)? {
+            return Ok(Some(date));
+        }
+    }
+    Ok(None)
 }
 
 /// `end` is the last day as VERI\*FACTU, when the person has given notice of it (art. 17.3 of the Order).

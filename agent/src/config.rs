@@ -150,7 +150,7 @@ impl Config {
     }
 
     /// Whether the test service has itself accepted a record of this version. The word of a person is not a test.
-    fn tested(&self) -> bool {
+    pub(crate) fn tested(&self) -> bool {
         let dir = self.home.join("test");
         let version = format!("<sf:Version>{}</sf:Version>", env!("CARGO_PKG_VERSION"));
         // Looking does not make the journal.
@@ -185,7 +185,12 @@ impl Config {
         if env == Env::Test || self.is_live() {
             Ok(())
         } else {
-            Err(Fail::new(Class::Setup, "not_live", "el entorno real está cerrado: vea «verifactu doctor»"))
+            let message = if self.declared.is_none() && self.live.is_some() {
+                "el programa se ha actualizado: «verifactu go-live --accept» pregunta una vez a la persona y se sigue facturando"
+            } else {
+                "el entorno real está cerrado: vea «verifactu doctor»"
+            };
+            Err(Fail::new(Class::Setup, "not_live", message))
         }
     }
 

@@ -4,14 +4,14 @@
 //! is never burnt or used twice, and the same request finds its invoice again after any interruption.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verifactu_core::{Cents, Date, Text};
+use verifactu_core::{Cents, Date, Nif, Text};
 
 use crate::config::Config;
 use crate::content::percent;
 use crate::fail::{Class, Fail};
 use crate::fonts::Fonts;
 use crate::input::{
-    Env, Foreign, ForeignKind, InputLine, Invoice, InvoiceType, Recipient, Rectifies, Reference, SealRequest, Treatment,
+    Env, Foreign, ForeignKind, InputLine, Invoice, InvoiceType, Recipient, Rectifies, Reference, SealRequest, Treatment, tidy_nif,
 };
 use crate::journal::{Entry, Journal, Operation, Status, sha256};
 use crate::seal;
@@ -552,9 +552,28 @@ fn customer(
             if let Some(f) = &foreign {
                 printed::<20>(drawn, "customer.id", &f.id)?;
             }
-            let recipient = Recipient { name, nif: c.nif.clone(), foreign };
+            let nif = c.nif.as_deref().map(tidy_nif);
+            if let Some(nif) = nif.as_deref().filter(|nif| Nif::new(nif).is_err()) {
+                let message = format!(
+                    "«{nif}» no es un NIF válido: su letra o cifra de control no cuadra. Que la persona lo compruebe; si el cliente \
+                     es de otro país, va en «foreign», no en «nif»"
+                );
+                return Err(invalid("nif", message));
+            }
+            let recipient = Recipient { name, nif, foreign };
             (Some(recipient), Some(printed::<250>(drawn, "customer.address", address)?))
         }
+    })
+}
+
+/// A date of issue that belongs to an earlier month, and so perhaps to a tax return that has been filed.
+fn past_month(issued: &str, today: &str) -> Option<String> {
+    // «AAAA-MM» of both: dates of this form are in order as texts.
+    (issued.get(..7) < today.get(..7)).then(|| {
+        format!(
+            "la fecha de expedición, {issued}, es de un mes que ya pasó: es la del día en que se expide la factura (art. 6.1.b RD \
+             1619/2012); la del servicio o la entrega va en «operationDate»"
+        )
     })
 }
 
@@ -576,6 +595,7 @@ fn draft(
     };
     let date = Date::parse("issueDate", &issue_date)?;
     let mut warnings = Vec::new();
+    warnings.extend(past_month(&issue_date, &seal::stamp(journal, now)?.date().iso()));
     let asked = (request.series.as_deref(), request.number.as_deref());
     let (number, series) = number(journal, asked, sort, date, &mut warnings)?;
     if request.environment == Env::Production && request.number.is_none() {

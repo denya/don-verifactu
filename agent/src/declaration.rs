@@ -157,18 +157,18 @@ impl Release {
             role: Role::Author,
             contact: self.contact.clone(),
         };
-        let text = self.fill(Some(&signer), self.signed_on.as_deref());
+        let text = self.fill(VERSION, Some(&signer), self.signed_on.as_deref());
         Some(Declaration { name, nif, digest: sha256(text.as_bytes()), text, source: Source::Release })
     }
 
     /// The text with these data, or with the blanks of a draft. One pass over the template: what the signer wrote is never
     /// read again, so a name with braces stays a name.
-    fn fill(&self, signer: Option<&Signer>, signed_on: Option<&str>) -> String {
+    fn fill(&self, version: &str, signer: Option<&Signer>, signed_on: Option<&str>) -> String {
         let or = |value: Option<&str>| value.unwrap_or("[PENDIENTE]").to_owned();
         let values = [
             ("system", self.system.clone()),
             ("id", self.id.clone()),
-            ("version", VERSION.to_owned()),
+            ("version", version.to_owned()),
             ("producer", or(signer.map(|s| s.name.as_str()))),
             ("nif", or(signer.map(|s| s.nif.as_str()))),
             ("address", or(signer.map(|s| s.address.as_str()))),
@@ -205,7 +205,7 @@ pub(crate) fn current(home: &Path) -> Result<Option<Declaration>, Fail> {
 
 /// A text that says that it is not signed.
 pub(crate) fn draft() -> Result<String, Fail> {
-    let text = Release::load()?.fill(None, None);
+    let text = Release::load()?.fill(VERSION, None, None);
     Ok(format!("BORRADOR SIN VALIDEZ: nadie ha firmado esta versión\n\n{text}"))
 }
 
@@ -219,8 +219,69 @@ fn local(release: &Release, home: &Path) -> Option<Declaration> {
     let stored: Stored = serde_json::from_slice(&fs::read(file_of(home)).ok()?).ok()?;
     let Stored { signer, signed_on, signed_version, text, digest } = stored;
     let whole = signed_version == VERSION && signer.check().is_ok() && !signed_on.is_empty();
-    let unchanged = text == release.fill(Some(&signer), Some(&signed_on)) && digest == sha256(text.as_bytes());
+    let unchanged = text == release.fill(VERSION, Some(&signer), Some(&signed_on)) && digest == sha256(text.as_bytes());
     (whole && unchanged).then_some(Declaration { name: signer.name, nif: signer.nif, text, digest, source: Source::Local })
+}
+
+/// What somebody signed here for another version: with the same data they sign this one.
+#[derive(Debug)]
+pub(crate) struct Earlier {
+    pub(crate) signer: Signer,
+    pub(crate) version: String,
+    signed_on: String,
+    /// Whether this version declares the same, but for its number and the day.
+    same: bool,
+}
+
+/// `0.10.2` comes after `0.9.0`.
+fn order(version: &str) -> Vec<u32> {
+    version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
+}
+
+/// The whole and unchanged declaration of the latest other version, if there is one.
+pub(crate) fn earlier(home: &Path) -> Result<Option<Earlier>, Fail> {
+    let release = Release::load()?;
+    let files = match fs::read_dir(home.join("declarations")) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let read = |path: PathBuf| -> Option<Earlier> {
+        let Stored { signer, signed_on, signed_version: version, text, digest } =
+            serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let whole = version != VERSION && signer.check().is_ok() && digest == sha256(text.as_bytes());
+        let same = text == release.fill(&version, Some(&signer), Some(&signed_on));
+        whole.then_some(Earlier { signer, version, signed_on, same })
+    };
+    Ok(files.filter_map(|file| read(file.ok()?.path())).max_by_key(|e| order(&e.version)))
+}
+
+impl Earlier {
+    /// What signing again means, for the one question after an update.
+    pub(crate) fn question(&self) -> String {
+        let signer = &self.signer;
+        let text = if self.same {
+            format!(
+                "El texto es el que firmó el {} para la versión {}: cambian la versión y la fecha.",
+                self.signed_on, self.version
+            )
+        } else {
+            format!("El texto ha cambiado desde el de la versión {}: lo muestra «verifactu go-live».", self.version)
+        };
+        format!(
+            "Firma de nuevo la declaración responsable: la ley pide una por versión (art. 13.2 RD 1007/2023).\n{} (NIF {})\n{}\n{}\n\n{}\n\n{text}",
+            signer.name,
+            signer.nif,
+            signer.address,
+            signer.place,
+            signer.role.sentence()
+        )
+    }
+
+    /// The text to be signed, when the person has not seen it yet.
+    pub(crate) fn news(&self, now: i64) -> Result<Option<String>, Fail> {
+        if self.same { Ok(None) } else { self.signer.text(now).map(Some) }
+    }
 }
 
 impl Signer {
@@ -275,7 +336,7 @@ impl Signer {
             let message = "esta versión ya trae la declaración de su productor, que es la que vale";
             return Err(Fail::new(Class::Conflict, "release_declared", message));
         }
-        Ok(release.fill(Some(self), Some(&signing_day(now))))
+        Ok(release.fill(VERSION, Some(self), Some(&signing_day(now))))
     }
 }
 

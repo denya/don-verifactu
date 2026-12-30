@@ -177,6 +177,17 @@ pub(crate) fn held(xml: &str, entry: &Entry) -> Result<Held, Fail> {
     }
 }
 
+/// The date of the invoice of this number that the AEAT holds, whoever recorded it and whether or not it was cancelled later.
+pub(crate) fn date_held(xml: &str, issuer: &str, number: &str) -> Result<Option<String>, Fail> {
+    let doc = parse(xml)?;
+    let root = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "RespuestaConsultaFactuSistemaFacturacion")
+        .ok_or_else(|| unreadable("la respuesta no es la de la consulta"))?;
+    let found = root.children().filter_map(|n| Named::read(child(n, "IDFactura")?, "", ""));
+    Ok(found.into_iter().find(|n| n.issuer == issuer && n.number == number).map(|n| n.date))
+}
+
 /// A record as the next one names it (art. 7 of Orden HAC/1177/2024): its invoice and its digest, as the XML writes them.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Named {

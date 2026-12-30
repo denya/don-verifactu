@@ -35,7 +35,7 @@ verifactu numbers Spanish invoices on this computer, records them in VERI*FACTU,
 record to the AEAT with the user's certificate. Every tool answers {\"ok\":true,\"result\":…} or {\"ok\":false,\"error\":…}. \
 Messages are in Spanish: explain them in the user's language. Amounts are integer cents; 2100 is 21 %.
 
-Start with `doctor` and follow its `steps` (their commands are these tools: setup, choose_certificate, declare, rehearse, \
+Start with `doctor` and follow its `steps` (their commands are these tools: setup, choose_certificate, declare, \
 go_live). After `setup` a test invoice already works, with no certificate: issue one with environment \"test\" and give the user \
 the PDF at `file`. A test invoice made without a certificate, or with send=false, is never sent. None is ever given to a customer.
 
@@ -205,7 +205,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "rehearse",
-            "Sends a made-up invoice of 1.21 euros to the AEAT's test service with the certificate. No legal effect.",
+            "Sends a made-up invoice of 1.21 euros to the AEAT's test service with the certificate. No legal effect. go_live does it by itself.",
             json!({}),
             &[],
             false,
@@ -213,7 +213,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "go_live",
-            "Opens the real service. Without accept: says what it commits to (nothing until 6 October 2028, a trial period; from then on, until 31 December of each year of use); tell the user. With accept=true, only after their yes: they confirm in the program's window.",
+            "Opens the real service. Without accept: says what it commits to (nothing until 6 October 2028, a trial period; from then on, until 31 December of each year of use); tell the user. With accept=true, only after their yes: it tries this version on the AEAT's test service and they confirm in the program's window. After an update (step `update` of doctor) call it with accept=true at once, telling them that a window will open: one question signs the new version's declaration and keeps the real service open.",
             json!({ "accept": flag("Ask the user in a window") }),
             &[],
             false,
@@ -235,7 +235,7 @@ fn invoicing() -> Vec<Tool> {
     vec![
         tool(
             "preview_invoice",
-            "Computes number, taxes and total and records nothing. Show the user number, date, customer with `customerDetails`, lines, `summary`, total and warnings. Returns «approved», to pass to issue_invoice after their yes.",
+            "Computes number, taxes and total, asks the AEAT whether a real number is already used (`used_at_aeat`), and records nothing. Show the user number, date, customer with `customerDetails`, lines, `summary`, total and warnings. Returns «approved», to pass to issue_invoice after their yes.",
             invoice_request(),
             REQUEST_NEEDS,
             true,

@@ -1734,3 +1734,51 @@ fn what_cannot_be_drawn_can_still_be_issued_without_a_pdf() {
     assert!(crate::fonts::check(CHINESE).is_ok());
     assert!(crate::fonts::check(&forbidden).unwrap_err().message.contains("no permite"));
 }
+
+#[test]
+fn a_date_of_an_earlier_month_is_told() {
+    let t = Temp::new("past-month");
+    let warned = |date: &str| {
+        let mut request = order("a");
+        request["issueDate"] = date.into();
+        let journal = Journal::open(&t.0.join("test")).unwrap();
+        let config = Config { home: t.0.clone(), ..config() };
+        let document = preview(&journal, &config, Some(ADDRESS), &serde_json::from_value(request).unwrap(), NOW).unwrap();
+        document.warnings.iter().any(|w| w.contains("mes que ya pasó"))
+    };
+    assert!(!warned("2026-12-29") && !warned("2026-12-01"));
+    assert!(warned("2026-11-30") && warned("2025-12-31"));
+}
+
+#[test]
+fn the_tax_id_of_a_customer_is_tidied_or_named_in_the_refusal() {
+    let t = Temp::new("tidy");
+    let mut request = order("a");
+    request["customer"]["nif"] = "ES 89890002-e".into();
+    let (entry, _) = made(&t.0.join("test"), &request);
+    assert!(entry.record.xml.contains("<sf:NIF>89890002E</sf:NIF>"));
+    let mut wrong = order("b");
+    wrong["customer"]["nif"] = "89890002A".into();
+    let refused = try_issue(&t.0.join("test"), &wrong, NOW).unwrap_err();
+    assert!(refused.code == "nif" && refused.message.contains("«89890002A»") && refused.message.contains("«foreign»"));
+}
+
+/// A corrective invoice is filed under the day of the operation that it corrects, whenever that was.
+#[test]
+fn the_aeat_is_asked_about_the_months_where_a_number_can_be() {
+    let t = Temp::new("months");
+    let dir = t.0.join("test");
+    let months = |request: &Value| {
+        let config = Config { home: t.0.clone(), ..config() };
+        let journal = Journal::open(&dir).unwrap();
+        let request = serde_json::from_value(request.clone()).unwrap();
+        let document = preview(&journal, &config, Some(ADDRESS), &request, NOW).unwrap();
+        crate::months_of(&journal, &document, NOW).unwrap()
+    };
+    assert_eq!(months(&order("a")).len(), 13, "the whole year and the month before, when the series starts here");
+    made(&dir, &order("a"));
+    let of = |year: &str, month: &str| (year.to_owned(), month.to_owned());
+    assert_eq!(months(&order("b")), [of("2026", "12"), of("2026", "11")]);
+    made(&dir, &credit("c", "F2026-0001", "R1"));
+    assert_eq!(months(&credit("d", "F2026-0001", "R1")).len(), 13);
+}

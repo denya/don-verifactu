@@ -912,3 +912,67 @@ fn a_certificate_file_opens_only_with_its_password() {
     assert_eq!(summary.tax_ids, ["89890001K"]);
     assert_eq!(cert::open(&t.0.join("me.p12"), "otra").err().unwrap().code, "cannot_open");
 }
+
+/// Denis, 30 December 2026: two computers gave out the same number, and nobody noticed.
+#[test]
+fn a_number_that_the_aeat_has_is_not_used_again() {
+    let day = |text: &str| verifactu_core::Date::parse("d", text).unwrap();
+    let months = |first: &str, today: &str| -> Vec<String> {
+        crate::send::months_since(day(first), day(today)).into_iter().map(|(year, month)| format!("{year}-{month}")).collect()
+    };
+    assert_eq!(months("2026-12-29", "2026-12-30"), ["2026-12", "2026-11"]);
+    assert_eq!(months("2026-12-29", "2027-01-02"), ["2027-01", "2026-12", "2026-11"]);
+    let whole = months("2026-01-01", "2026-12-30");
+    assert_eq!((whole.len(), whole.last().unwrap().as_str()), (13, "2025-12"));
+    assert_eq!(months("2020-01-01", "2026-12-30").len(), 13, "it always ends");
+
+    let issuer = config().issuer;
+    let ask = |aeat: &Pretend| {
+        crate::send::date_held(&issuer, aeat, "F2026-0004", &crate::send::months_since(day("2026-10-01"), day("2026-12-30")))
+    };
+    let nothing = Pretend::says(OK);
+    assert_eq!(ask(&nothing).unwrap(), None);
+    assert_eq!(nothing.seen.borrow().len(), 4);
+    // A cancelled invoice has used its number too.
+    for state in ["Correcto", "Anulado"] {
+        let aeat = Pretend { holds: vec![("05-11-2026", None, state)], month: "11", ..Pretend::says(OK) };
+        assert_eq!(ask(&aeat).unwrap().as_deref(), Some("05-11-2026"));
+        assert_eq!(aeat.seen.borrow().len(), 2, "it stops when it knows");
+    }
+    assert_eq!(ask(&Pretend::fails(Class::Network, "no_answer")).unwrap_err().code, "no_answer");
+    // An answer about another number says nothing of this one.
+    let other = question_answer("F2026-00040");
+    assert_eq!(crate::answer::date_held(&other, &issuer.nif, "F2026-0004").unwrap(), None);
+    assert!(crate::answer::date_held(&other, &issuer.nif, "F2026-00040").unwrap().is_some());
+
+    let t = Temp::new("used-at-aeat");
+    let request = json!({ "requestId": "a", "environment": "test", "simplified": true,
+                          "lines": [{ "description": "Café", "unitPriceCents": 150, "rateBps": 1000 }] });
+    let settings = Config { home: t.0.clone(), ..config() };
+    let journal = Journal::open(&t.0.join("test")).unwrap();
+    let document = crate::issue::preview(&journal, &settings, None, &serde_json::from_value(request).unwrap(), NOW).unwrap();
+    let mut told = json!({ "warnings": [] });
+    crate::free_at_aeat(&document, Ok(None), &mut told).unwrap();
+    assert_eq!(told, json!({ "warnings": [], "numberAskedAtAeat": true }));
+    let refused = crate::free_at_aeat(&document, Ok(Some("05-11-2026".to_owned())), &mut told).unwrap_err();
+    assert!(refused.code == "used_at_aeat" && refused.message.contains("S2026-0001, del 05-11-2026"), "{refused:?}");
+    // Without an answer the person decides.
+    crate::free_at_aeat(&document, Err(Fail::new(Class::Network, "no_answer", "sin red")), &mut told).unwrap();
+    assert!(told["numberAskedAtAeat"] == false && told["warnings"][0].as_str().unwrap().contains("sin red"));
+}
+
+fn question_answer(number: &str) -> String {
+    let issuer = config().issuer.nif;
+    format!(
+        "<R:RespuestaConsultaFactuSistemaFacturacion xmlns:R=\"r\" xmlns:f=\"f\"><R:RegistroRespuestaConsultaFactuSistemaFacturacion><R:IDFactura><f:IDEmisorFactura>{issuer}</f:IDEmisorFactura><f:NumSerieFactura>{number}</f:NumSerieFactura><f:FechaExpedicionFactura>05-11-2026</f:FechaExpedicionFactura></R:IDFactura></R:RegistroRespuestaConsultaFactuSistemaFacturacion></R:RespuestaConsultaFactuSistemaFacturacion>"
+    )
+}
+
+#[test]
+fn a_tax_id_is_read_as_people_write_it() {
+    for said in ["89890001K", "ES89890001K", " 89890001-k", "89.890.001 K", "es 89890001 k"] {
+        assert_eq!(crate::input::tidy_nif(said), "89890001K", "{said}");
+    }
+    // One that is wrong is named as it was said.
+    assert_eq!(crate::input::tidy_nif("ES 89890001-A"), "ES 89890001-A");
+}

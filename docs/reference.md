@@ -18,14 +18,13 @@ verifactu cert                                   # the person picks the file and
 signer='{"name":"…","nif":"…","address":"…","place":"…","role":"…"}'   # contracts/declare.example.json
 echo "$signer" | verifactu declare               # shows the declaración responsable and what signing it means
 echo "$signer" | verifactu declare --accept      # asks you in a dialog, then signs it
-verifactu rehearse                               # a made-up invoice, to the AEAT's test service
-verifactu go-live --accept                       # asks you, then opens the real service
+verifactu go-live --accept                       # a made-up invoice to the AEAT's test service, then asks you and opens the real one
 
 verifactu issue < invoice.json                   # "environment": "production"
 verifactu flush production --wait                # sends what is pending
 ```
 
-`verifactu doctor` says what is missing, who has to do it and with which command. `verifactu help` lists the rest.
+`verifactu doctor` says what is missing, who has to do it and with which command. In `ready`, `local` stands for test invoices that stay on this computer, `test` for sending to the AEAT's test service, and `production` for real invoices. `verifactu help` lists the rest.
 
 The program's windows use `osascript` on macOS, PowerShell on Windows, and `zenity` or `kdialog` on Linux. If there is none, it asks in the terminal.
 
@@ -38,6 +37,8 @@ Released builds: macOS and Linux on arm64 and x86_64, Windows on x86_64.
 `issue` numbers the invoice, computes it, records it, writes the PDF and sends the record. The invoice is in Spanish and in euros.
 
 - `verifactu issue --check` records nothing. It returns the number and the totals to show the person, and `approved`, which a real invoice must carry.
+- For a real invoice, `--check` also asks the AEAT whether it already has that number, from another computer or another VERI\*FACTU program. If so, it answers `used_at_aeat` and nothing is issued. If the AEAT cannot be asked, a warning says so and you decide. The AEAT only knows invoices that were sent to it.
+- A Spanish tax id may come as people write it, with `ES`, spaces, dots or dashes. `seal` takes it only as the law writes it.
 - The command line has no confirmation window for each invoice. `verifactu mcp` opens one before a real invoice, correction or cancellation.
 - `issue --check` also returns what the person should see before a yes: the customer's tax id and address (`customerDetails`), the lines, the sums and the date of the operation.
 - The PDF can exist even if sending failed. `status: accepted` means that the AEAT has the record. `queued` means that it is still pending. `local` is a test invoice made without a certificate or with `--no-send`: it stays on this computer and is never sent, not even with later ones.
@@ -107,7 +108,9 @@ Nothing is registered or uploaded. The declaration stays on your computer, and `
 
 The program refuses the real service until the person who issues the invoices has signed a declaration and the AEAT's test service has accepted a record from this version.
 
-After an update, run `declare`, `rehearse` and `go-live --accept` again. Each version needs its own declaration and its own accepted test. The macOS programs are signed and notarized, so an update reads the saved password without a question. If it was saved by one of the first releases, which were not signed, or by a program you built, macOS asks once in its own window: type the password of your Mac and choose «Always Allow».
+**After an update**, run `go-live --accept` once. Each version needs a declaration of its own, «por pequeña variación que introduzca» ([AEAT's FAQ](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/certificacion-sistemas-informaticos-declaracion-responsable.html)). So the program sends its made-up invoice to the test service and then asks you one question, in its own window: you sign the declaration of the new version with the data of the last one, and the real service stays open. If the text of the declaration has changed, `go-live` without `--accept` shows it. To sign as somebody else, use `declare`.
+
+The macOS programs are signed and notarized, so an update reads the saved password without a question. If it was saved by one of the first releases, which were not signed, or by a program you built, macOS asks once in its own window: type the password of your Mac and choose «Always Allow».
 
 ## Leaving VERI\*FACTU
 

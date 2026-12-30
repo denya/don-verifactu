@@ -78,12 +78,11 @@ Say "I want to issue real invoices". The agent leads, and the program opens a wi
 
 1. **Certificate.** Pick the `.p12` or `.pfx` file and type its password. [How to get the file](docs/certificate.md).
 2. **Declaration.** The program fills in your *declaración responsable* and you sign it in a window. [What it says](docs/reference.md#who-signs-the-declaración-responsable).
-3. **Test.** The agent sends a made-up invoice to the AEAT's test service.
-4. **On.** You confirm, and the next invoice can be real.
+3. **On.** The program tries itself out on the AEAT's test service, you confirm, and the next invoice can be real.
 
 Until 6 October 2028 you can stop whenever you like: the AEAT calls it a [trial period](docs/reference.md#the-commitment). From then on, VERI\*FACTU stays on until 31 December of each year in which you use it.
 
-After an update, repeat steps 2 to 4.
+**To update,** say "Update Don Verifactu". The agent installs the new version, and you confirm once, in one window.
 
 ## Where your invoices are kept
 
@@ -97,7 +96,7 @@ One folder holds the records, the AEAT's replies and the PDFs. Test and real inv
 
 The numbering and the record chain live there, so:
 
-- **Back it up.** Never go on from an old copy: numbers would repeat.
+- **Back it up.** Never go on from an old copy: numbers would repeat. Before each real invoice the program asks the AEAT whether the number is free.
 - **One folder, on one computer, for each taxpayer.** A synced folder makes two chains.
 - **Do not edit it.**
 
@@ -133,7 +132,7 @@ conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba.
 
 Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
 
-Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado, la declaración responsable y un envío de prueba. Hasta el 6 de octubre de 2028 puedes dejarlo en cualquier momento.
+Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado y la declaración responsable, y el programa hace antes un envío de prueba. Para actualizar, di «Actualiza Don Verifactu»: confirmas una vez, en una ventana. Hasta el 6 de octubre de 2028 puedes dejarlo en cualquier momento.
 
 Las facturas se guardan en una carpeta de tu ordenador: haz copia y no sigas nunca desde una copia antigua. Si ya facturas con otro programa, usa aquí otra serie o di el último número de la tuya. Los requisitos: [CONFORMITY.md](CONFORMITY.md).
 

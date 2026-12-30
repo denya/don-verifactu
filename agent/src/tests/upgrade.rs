@@ -172,3 +172,87 @@ fn a_late_answer_does_not_bring_an_old_notice_back() {
     drop(journal);
     assert_eq!(standing(&t.0, NEXT_YEAR + 2), ("none".to_owned(), None));
 }
+
+/// The made-up invoice of `rehearse`, sent to a pretend AEAT that answers `verdict`.
+fn rehearsed(verdict: &'static str) -> impl Fn(&Path) -> Result<Value, Fail> {
+    move |home| {
+        let test = home.join("test");
+        let before = Journal::open(&test).unwrap().entries.len();
+        issue(&test, &format!("ENSAYO-{before}"));
+        // Each one after the pause that the AEAT asked for.
+        send(&test, &Pretend::says(verdict), NOW + 1000 * i64::try_from(before).unwrap()).unwrap();
+        Ok(json!({ "record": { "status": "rejected", "errorMessage": "NIF no identificado" }, "flush": {} }))
+    }
+}
+
+/// The items of `steps`, for what is missing now.
+fn to_do(home: &Path) -> Vec<String> {
+    let config = Config::load(home).unwrap();
+    crate::steps(&config, &config.blockers()).unwrap().into_iter().map(str::to_owned).collect()
+}
+
+/// Denis, 30 December 2026: three steps after every update were too many. The law asks for a declaration for each version; the
+/// rest the program does by itself, and asks once.
+#[test]
+fn an_update_takes_one_question() {
+    let t = left_by(VERSIONS[1], true, "update");
+    let said = RefCell::new(Vec::new());
+    let ask = |question: &str, _: &str| -> Result<(), Fail> {
+        said.borrow_mut().push(question.to_owned());
+        Ok(())
+    };
+    assert_eq!(to_do(&t.0), ["update"]);
+    let config = Config::load(&t.0).unwrap();
+    assert!(config.admits(Env::Production).unwrap_err().message.contains("go-live --accept"));
+    // Nothing is signed or asked while the AEAT does not take a record of this version.
+    let refused = crate::open_real(&t.0, true, &rehearsed(REJECTED), &ask, NOW).unwrap_err();
+    assert_eq!(refused.code, "not_tested");
+    assert!(refused.message.contains("NIF no identificado") && said.borrow().is_empty());
+    assert_eq!(crate::open_real(&t.0, false, &rehearsed(OK), &ask, NOW).unwrap_err().code, "not_accepted");
+    assert!(said.borrow().is_empty() && Config::load(&t.0).unwrap().declared.is_none());
+    // A no leaves everything as it was.
+    let no = |_: &str, _: &str| -> Result<(), Fail> { Err(crate::consent::refused()) };
+    assert_eq!(crate::open_real(&t.0, true, &rehearsed(OK), &no, NOW).unwrap_err().code, "not_confirmed");
+    assert!(!Config::load(&t.0).unwrap().is_live() && Config::load(&t.0).unwrap().declared.is_none());
+
+    crate::open_real(&t.0, true, &|_| panic!("it is tested already"), &ask, NOW).unwrap();
+    assert!(Config::load(&t.0).unwrap().is_live() && to_do(&t.0).is_empty());
+    let stored: Value = serde_json::from_slice(&fs::read(t.0.join("declarations/0.2.0.json")).unwrap()).unwrap();
+    let [question] = &said.borrow()[..] else { panic!("{said:?}") };
+    let named = |field: &str| question.contains(stored["signer"][field].as_str().unwrap());
+    assert!(["name", "nif", "address", "place"].into_iter().all(named), "{question}");
+    assert!(question.contains(env!("CARGO_PKG_VERSION")) && question.contains("sigue abierto"), "{question}");
+}
+
+/// Whoever never went live, or has left, hears what it commits to; a text that says something else is shown before it is signed.
+#[test]
+fn an_update_says_what_is_new_to_the_person() {
+    let t = left_by(VERSIONS[1], true, "update-news");
+    let file = t.0.join("declarations/0.2.0.json");
+    let mut stored: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let told = || crate::open_real(&t.0, false, &rehearsed(OK), &YES, NOW).unwrap_err().message;
+    let mut write = |text: String| {
+        stored["digest"] = crate::journal::sha256(text.as_bytes()).into();
+        stored["text"] = text.into();
+        fs::write(&file, stored.to_string()).unwrap();
+    };
+    let signer: crate::declaration::Signer =
+        serde_json::from_value(serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["signer"].clone()).unwrap();
+    let now = signer.text(NOW).unwrap();
+    let day = verifactu_core::Stamp::new(NOW).date().to_string();
+    let signed_on = serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["signedOn"].as_str().unwrap().to_owned();
+    write(now.replace(env!("CARGO_PKG_VERSION"), "0.2.0").replace(&day, &signed_on));
+    assert!(told().contains("cambian la versión y la fecha") && !told().contains(&now));
+    write("OTRO TEXTO".to_owned());
+    assert!(told().contains("El texto ha cambiado") && told().contains(&now));
+
+    let mut config = Config::load(&t.0).unwrap();
+    config.live = None;
+    config.save(&t.0).unwrap();
+    assert_eq!(to_do(&t.0), ["go-live"]);
+    assert!(told().contains("6 de octubre de 2028") && told().contains("Navarra"));
+    // A signature that somebody edited is nobody's.
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace("OTRO TEXTO", "OTRO")).unwrap();
+    assert_eq!(to_do(&t.0), ["declaration", "go-live"]);
+    assert_eq!(crate::open_real(&t.0, true, &|_| panic!("nothing to test yet"), &YES, NOW).unwrap_err().code, "not_ready");
+}

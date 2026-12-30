@@ -80,6 +80,11 @@ pub(crate) fn opens(journal: &Journal, series: &str, number: &str) -> Option<Str
     })
 }
 
+/// The day of the last invoice of a series that was issued here.
+pub(crate) fn last_day<'a>(journal: &'a Journal, series: &str) -> Option<&'a str> {
+    journal.entries.iter().filter(|e| kept(e) == Some(series)).map(|e| e.record.issue_date.as_str()).max()
+}
+
 /// The digits that follow a series in the number of an invoice that keeps it. Only a record that registers one counts.
 fn counter<'a>(entry: &'a Entry, series: &str) -> Option<&'a str> {
     if entry.record.operation != Operation::Alta || kept(entry) != Some(series) {

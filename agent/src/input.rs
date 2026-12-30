@@ -258,3 +258,11 @@ pub(crate) struct StatedRecord {
     /// Whether this very record is there.
     pub(crate) held: bool,
 }
+
+/// A Spanish tax id as people write it, «ES B-1234567 4», as the law writes it. What is not one stays as it was said, for the
+/// refusal to name it.
+pub(crate) fn tidy_nif(said: &str) -> String {
+    let bare: String = said.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase();
+    let right = [bare.as_str(), bare.strip_prefix("ES").unwrap_or_default()].into_iter().find(|nif| Nif::new(nif).is_ok());
+    right.unwrap_or(said).to_owned()
+}

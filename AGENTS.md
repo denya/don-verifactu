@@ -40,12 +40,15 @@ One step at a time. `verifactu doctor` (MCP: `doctor`) says what is missing and 
 |---|---|---|
 | Certificate | `cert`, `choose_certificate` | picks the `.p12` / `.pfx` and types its password in the program's own windows ([how to get the file](docs/certificate.md)) |
 | Declaración responsable | `declare`, `declare` | reads all of it, then signs in the program's window |
-| Test sending | `rehearse`, `rehearse` | nothing; go on only if the AEAT accepted it |
-| Real service | `go-live --accept`, `go_live` | hears the commitment, then confirms in the program's window |
+| Real service | `go-live --accept`, `go_live` | hears the commitment, then confirms in the program's window; before that the program sends a made-up invoice to the AEAT's test service by itself |
 
 Never ask for the password or open the certificate file. Never say yes for the person.
 
+**To update:** get the latest version of this repository, run the install script again, then `go-live --accept` (`go_live` with `accept`). Say in one sentence that a window will open: they confirm once, and the real service stays open.
+
 # To change the program
+
+**What it is, and no more:** it issues invoices, walks their series, records and sends them, and the same request always gives the same invoice. It is not accounting software and does not manage anybody's files: no exports for an accountant, no list of customers, no recurring invoices, no tracking of payments. All that belongs in the assistant, in a skill or in the program that calls this one.
 
 Before every push: `scripts/check.sh`, the same file that the CI runs. If the change touches numbering, the journal, the queue, sending, leaving or `formal/`: `scripts/check.sh model`, which also compares the program with the Lean model. On a machine that is in use, put `CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1` before it. If you rename or move a function or a test, its row in `formal/TRACEABILITY.md` moves with it, in the same commit. Kani, Windows and Intel macOS are left to the CI; it does not run the tests on arm64 macOS, so run them on such a Mac if the change depends on the system.
 
