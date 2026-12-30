@@ -44,8 +44,14 @@ impl From<std::io::Error> for Fail {
     }
 }
 
+impl From<&serde_json::Error> for Fail {
+    fn from(e: &serde_json::Error) -> Self {
+        Self::new(Class::InvalidInput, "json", e.to_string())
+    }
+}
+
 impl From<serde_json::Error> for Fail {
     fn from(e: serde_json::Error) -> Self {
-        Self::new(Class::InvalidInput, "json", e.to_string())
+        Self::from(&e)
     }
 }

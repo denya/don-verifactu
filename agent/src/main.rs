@@ -28,6 +28,7 @@ mod style;
 mod system;
 #[cfg(test)]
 mod tests;
+mod tidy;
 mod window;
 
 use std::fmt::Write as _;
@@ -67,7 +68,8 @@ const NOT_FOR: &str = "Este programa no es para quien lleva los libros de IVA po
 const HELP: &str = "\
 verifactu <comando>      (--version: la versión)
 
-  setup            lee {\"nif\",\"name\",\"address\"}; una vez por instalación (repetirlo solo cambia el domicilio)
+  setup            lee {\"nif\",\"name\",\"address\"}; una vez por instalación (repetirlo con el mismo NIF cambia el nombre o
+                   el domicilio de las facturas que se expidan desde entonces)
   cert [fichero]   elige el certificado .p12/.pfx (sin ruta, en la ventana del sistema); la contraseña la escribe la
                    persona, no el asistente
   doctor           qué falta para el entorno de pruebas y para el real
@@ -79,7 +81,8 @@ verifactu <comando>      (--version: la versión)
                    lo que haga falta y --no-wait nada. Con --no-send una factura real queda pendiente de envío; una de
                    prueba, como cualquiera hecha sin certificado, se queda en este equipo y no se envía nunca
   style            lee {\"logo\",\"accent\",\"iban\",\"email\",\"phone\",\"fonts\"} y con ello viste las facturas que se expidan desde ahora
-                   (sustituye lo anterior; {} lo quita todo). Nada de esto entra en el registro VERI*FACTU
+                   (lo que no se dice sigue como está, \"\" lo quita y {} solo muestra lo que hay). Nada de esto entra en
+                   el registro VERI*FACTU
   invoices <test|production>         las facturas expedidas con «issue»
   show <test|production> <número>    una de ellas: datos, registros, PDF y la petición para corregir su registro
   check-pdf <número> <fichero> [test|production]   compara con su registro un PDF hecho por otro programa: número,
@@ -127,7 +130,7 @@ fn unix() -> Result<i64, Fail> {
 fn read_input<T: for<'a> Deserialize<'a>>() -> Result<T, Fail> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
-    Ok(serde_json::from_str(&text)?)
+    input::parsed(&text)
 }
 
 fn dir(home: &Path, env: Env) -> PathBuf {
@@ -231,9 +234,9 @@ struct Setup {
     address: Option<String>,
 }
 
-fn setup(home: &Path) -> Result<Value, Fail> {
-    let Setup { nif, name, address } = read_input()?;
-    let nif = input::tidy_nif(&nif);
+fn setup(home: &Path, said: Setup) -> Result<Value, Fail> {
+    let (nif, name) = (input::tidy_nif(&said.nif), tidy::field("name", &said.name));
+    let address = said.address.map(|address| tidy::field("address", &address)).filter(|address| !address.is_empty());
     verifactu_core::Nif::new(&nif)?;
     verifactu_core::Text::<120>::new("name", &name)?;
     if let Some(address) = &address {
@@ -241,11 +244,19 @@ fn setup(home: &Path) -> Result<Value, Fail> {
         style::fonts(home)?.require("address", address)?;
     }
     match Config::load(home) {
-        Ok(old) if old.issuer.nif == nif && old.issuer.name == name && address.is_some() => {
-            config::save_address(home, address.as_deref().unwrap_or_default())?;
+        Ok(mut old) if old.issuer.nif == nif => {
+            if old.issuer.name != name {
+                old.issuer.name = name;
+                old.save(home)?;
+            }
+            address.map_or(Ok(()), |address| config::save_address(home, &address))?;
             return Ok(json!({ "issuer": old.issuer, "installation": old.installation, "home": home }));
         }
-        Ok(old) => return Err(Fail::new(Class::Conflict, "already_set_up", format!("ya configurado para {}", old.issuer.nif))),
+        Ok(old) => {
+            let message =
+                format!("ya configurado para {}: otro emisor lleva su propia carpeta, en VERIFACTU_HOME", old.issuer.nif);
+            return Err(Fail::new(Class::Conflict, "already_set_up", message));
+        }
         Err(e) if e.code == "not_set_up" => {}
         Err(e) => return Err(e),
     }
@@ -514,7 +525,7 @@ fn free_at_aeat(document: &Document, held: Result<Option<String>, Fail>, told: &
 }
 
 fn issue_invoice(home: &Path, check: bool, send: bool, patience: Patience) -> Result<Value, Fail> {
-    let request: IssueRequest = read_input()?;
+    let request = read_input::<IssueRequest>()?.cleared();
     let env = request.environment;
     // The journal is free again before the network is used.
     let (mut journal, config) = locked(home, env)?;
@@ -659,6 +670,18 @@ fn said_of(journal: &Journal, request: &input::SealRequest) -> Vec<String> {
         series::of_number(journal, request.series.as_deref(), number, date.year(), &mut said).map(drop).unwrap_or_default();
     }
     said
+}
+
+/// An invoice is not cancelled under a corrective one that stands: that one would correct an invoice that never was.
+fn uncorrected(journal: &Journal, request: &input::CancelRequest) -> Result<(), Fail> {
+    if journal.entries.iter().any(|e| e.record.request_id == request.request_id) {
+        return Ok(());
+    }
+    let Some(paper::Correction { number, .. }) = paper::corrections(journal, &request.number).pop() else {
+        return Ok(());
+    };
+    let message = format!("la {number} rectifica esta factura: si ninguna de las dos debió expedirse, anule antes la {number}");
+    Err(Fail::new(Class::Conflict, "corrected", message))
 }
 
 /// `seal --check`.
@@ -1066,7 +1089,7 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
     };
     let home = home()?;
     match args {
-        ["setup"] => setup(&home),
+        ["setup"] => setup(&home, read_input()?),
         ["cert"] => choose_certificate(&home, None),
         ["cert", path] => choose_certificate(&home, Some(path)),
         ["connect", rest @ ..] => connect::run(rest),
@@ -1100,6 +1123,7 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["cancel"] => {
             let request: input::CancelRequest = read_input()?;
             let (mut journal, config) = locked(&home, request.environment)?;
+            uncorrected(&journal, &request)?;
             sealed(&seal::cancel(&mut journal, &config, request, unix()?)?)
         }
         ["state"] => {

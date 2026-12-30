@@ -259,6 +259,37 @@ pub(crate) struct StatedRecord {
     pub(crate) held: bool,
 }
 
+/// The field that was being read at this place of a JSON text: the last one named before it.
+fn field_at(text: &str, line: usize, column: usize) -> Option<&str> {
+    let before = text.split_inclusive('\n').take(line.saturating_sub(1)).fold(0_usize, |all, l| all.saturating_add(l.len()));
+    let end = before.saturating_add(column).min(text.len());
+    let read = (0..=end).rev().find_map(|end| text.get(..end))?;
+    let (mut open, mut escaped, mut closed, mut last) = (None, false, None, None);
+    for (at, c) in read.char_indices() {
+        match (open, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), '\\') => escaped = true,
+            (Some(from), '"') => (open, closed) = (None, read.get(from..at)),
+            (None, '"') => open = at.checked_add(1),
+            (None, ':') => last = closed.take(),
+            _ => {}
+        }
+    }
+    last
+}
+
+/// A request from its JSON. A value of the wrong type is refused by the name of its field.
+pub(crate) fn parsed<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, Fail> {
+    serde_json::from_str(text).map_err(|e| {
+        let refused = Fail::from(&e);
+        // A field that is missing, unknown or repeated is in the message.
+        let named = !e.is_data() || refused.message.contains(" field `");
+        let field = field_at(text, e.line(), e.column()).filter(|_| !named);
+        let message = field.map(|field| format!("«{field}»: {}", refused.message));
+        Fail { message: message.unwrap_or_else(|| refused.message.clone()), ..refused }
+    })
+}
+
 /// A Spanish tax id as people write it, «ES B-1234567 4», as the law writes it. What is not one stays as it was said, for the
 /// refusal to name it.
 pub(crate) fn tidy_nif(said: &str) -> String {

@@ -122,8 +122,8 @@ fn invoice_request() -> Value {
             "reason": { "type": "string", "enum": ["R1", "R2", "R3", "R4", "R5"],
                         "description": "R1 discount, return, price, void, error of law; R2 the customer is in insolvency; R3 unpaid debt that meets art. 80.Cuatro LIVA (ask); R4 other; R5 any correction of a simplified one" },
             "explanation": text("What changes and why") } },
-        "series": text("What goes before the running number; by default F, S or R and the year"),
-        "number": text("Whole series and number, only if the user keeps their own count"),
+        "series": text("What goes before the running number; by default F, S or R and the year. If the user has a series of their own, give it every time"),
+        "number": text("Whole series and number, only if the user keeps their own count; the running number goes last, «2026/15»"),
         "issueDate": text("AAAA-MM-DD; today when left out"),
         "operationDate": text("AAAA-MM-DD, if the supply was on another day. On a credit note leave it out: it is that of the invoice corrected"),
         "description": text("What the record says the invoice is for"),
@@ -168,7 +168,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "setup",
-            "Set who issues, once per installation (repeating with the same nif and name only changes the address). Ask the user; never guess. Ask first whether they keep their VAT books through the SII or are taxed by the Basque Country or Navarre, the Canary Islands, Ceuta or Melilla: this program is not for them.",
+            "Set who issues, once per installation (repeating with the same nif changes the name or the address of the invoices from then on). Ask the user; never guess. Ask first whether they keep their VAT books through the SII or are taxed by the Basque Country or Navarre, the Canary Islands, Ceuta or Melilla: this program is not for them.",
             json!({ "nif": text("Tax id"), "name": text("Exactly as the AEAT has it"), "address": text("Postal address") }),
             &["nif", "name"],
             false,
@@ -197,7 +197,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "set_style",
-            "Logo, colour, IBAN and contacts for the invoices issued from now on. It replaces all that was set: give everything that is to stay.",
+            "Logo, colour, IBAN and contacts for the invoices issued from now on. What you leave out stays as it is, an empty text (or list of fonts) takes it away, and no arguments shows what is set.",
             look(),
             &[],
             false,
@@ -403,10 +403,12 @@ fn real(arguments: &Value) -> bool {
 /// Lines of the invoice that the window has room for.
 const MOST_LINES: usize = 8;
 
-/// The beginning of a long description.
-fn short(text: &str) -> String {
-    const MOST: usize = 60;
-    let cut: String = text.chars().take(MOST).collect();
+/// Notes and the like that the window has room for.
+const MOST_WORDS: usize = 5;
+
+/// The beginning of a long text.
+fn short(text: &str, most: usize) -> String {
+    let cut: String = text.chars().take(most).collect();
     if cut.len() == text.len() { cut } else { format!("{cut}…") }
 }
 
@@ -425,7 +427,7 @@ fn to_issue(check: &Value, arguments: &Value, send: bool) -> String {
         .take(MOST_LINES)
         .map(|line| {
             let (quantity, amount) = (field(line, "/quantity"), field(line, "/amount/text"));
-            format!("· {quantity} × {}: {amount}", short(field(line, "/description")))
+            format!("· {quantity} × {}: {amount}", short(field(line, "/description"), 60))
         })
         .collect();
     let more = lines.len().saturating_sub(MOST_LINES);
@@ -436,11 +438,19 @@ fn to_issue(check: &Value, arguments: &Value, send: bool) -> String {
     let (shown, sums) = (shown.join("\n"), sums.join("\n"));
     let corrects = arguments.pointer("/corrects/number").and_then(Value::as_str);
     let corrects = corrects.map(|n| format!("\nRectifica: {n}")).unwrap_or_default();
+    // The person's own words on the paper: why it corrects, and the notes.
+    let paragraphs = list("/result/paragraphs");
+    let explained = paragraphs.iter().filter(|p| field(p, "/kind") == "explanation").map(|p| field(p, "/text").to_owned());
+    let notes = list("/result/notes").into_iter().filter_map(|note| note.as_str().map(|note| format!("Nota: {note}")));
+    let said: Vec<String> = explained.chain(notes).collect();
+    let more = said.len().saturating_sub(MOST_WORDS);
+    let mut words: String = said.iter().take(MOST_WORDS).flat_map(|said| ["\n".to_owned(), short(said, 160)]).collect();
+    words.extend((more > 0).then(|| format!("\nY {more} notas más")));
     let pay = check.pointer("/result/payment/lines").and_then(Value::as_array).into_iter().flatten();
     let pay: String = pay.filter_map(Value::as_str).flat_map(|line| ["\n", line]).collect();
     let mut question = format!(
         "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}{operated}\nCliente: {customer}{corrects}\n\n{shown}\n\n{sums}\nTotal: {}\nA \
-         pagar: {}{pay}\n\nQueda registrada en VERI*FACTU{}.",
+         pagar: {}{pay}{words}\n\nQueda registrada en VERI*FACTU{}.",
         field(check, "/result/number"),
         field(check, "/result/issueDate"),
         euros(check, "/result/totals/totalCents"),
@@ -457,11 +467,17 @@ fn to_issue(check: &Value, arguments: &Value, send: bool) -> String {
 
 /// `issue`, and before a real invoice the question with what `issue --check` computes now.
 fn issue(mut arguments: Map<String, Value>) -> Value {
-    let flags = |name: &str, arguments: &mut Map<String, Value>, default: bool| {
-        arguments.remove(name).and_then(|v| v.as_bool()).unwrap_or(default)
+    // «"false"» is not false: an invoice that was to wait would leave.
+    let flag = |said: Option<Value>, default: bool| match said {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(said)) => Ok(said),
+        Some(_) => Err(refusal("invalid_input", "json", "«send» y «wait» son true o false, sin comillas")),
     };
-    let send = flags("send", &mut arguments, true);
-    let wait = flags("wait", &mut arguments, false);
+    let (send, wait) = (flag(arguments.remove("send"), true), flag(arguments.remove("wait"), false));
+    let (send, wait) = match (send, wait) {
+        (Ok(send), Ok(wait)) => (send, wait),
+        (Err(no), _) | (_, Err(no)) => return no,
+    };
     let mut args = vec!["issue"];
     args.extend((!send).then_some("--no-send"));
     args.push(if wait { "--wait" } else { "--no-wait" });
@@ -814,6 +830,9 @@ mod tests {
                                         "operationDate": "2026-12-01",
                                         "lines": [{ "description": "Consultoría", "quantity": "2,5", "amount": { "text": "100,00 €" } }],
                                         "summary": [{ "label": "IVA 21 %", "text": "21,00 €" }],
+                                        "paragraphs": [{ "kind": "cause", "text": "por diferencias" },
+                                                       { "kind": "explanation", "text": "Descuento acordado" }],
+                                        "notes": ["Pago en 30 días"],
                                         "payment": { "lines": ["IBAN  ES82 0000 0000 0000 0000 0000"] } } });
         let question = to_issue(&check, &json!({}), true);
         for said in
@@ -824,6 +843,16 @@ mod tests {
         assert!(to_issue(&json!({}), &json!({}), true).contains("sin cliente"));
         assert!(question.ends_with("Atención: se lee de dos maneras"), "{question}");
         assert!(question.contains("\nIBAN  ES82 0000"), "{question}");
+        assert!(question.contains("\nDescuento acordado\nNota: Pago en 30 días\n"), "{question}");
+        assert!(!question.contains("por diferencias"), "{question}");
+    }
+
+    #[test]
+    fn a_flag_that_is_not_one_is_refused() {
+        for (name, value) in [("send", json!("false")), ("wait", json!(1))] {
+            let answer = issue(Map::from_iter([(name.to_owned(), value)]));
+            assert_eq!(answer.pointer("/error/class"), Some(&json!("invalid_input")), "{answer}");
+        }
     }
 
     #[test]

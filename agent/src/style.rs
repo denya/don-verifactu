@@ -12,6 +12,7 @@ use crate::fail::{Class, Fail};
 use crate::fonts::{self, Fonts};
 use crate::journal::sha256;
 use crate::logo;
+use crate::tidy;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,7 +93,7 @@ fn settings(home: &Path) -> Result<Style, Fail> {
 }
 
 fn text<const MAX: usize>(field: &'static str, value: &str, fonts: &Fonts) -> Result<String, Fail> {
-    let value = Text::<MAX>::new(field, value)?.as_str().to_owned();
+    let value = Text::<MAX>::new(field, &tidy::field(field, value))?.as_str().to_owned();
     fonts.require(field, &value)?;
     Ok(value)
 }
@@ -193,6 +194,10 @@ fn check(home: &Path, said: &Style, mut base: Style) -> Result<Chosen, Fail> {
     if let Some(value) = &said.reference {
         base.reference = given(&said.reference).map(|_| text::<70>("reference", value, &drawn)).transpose()?;
     }
+    // What stays from before still has to be drawn if the fonts are others now.
+    for (field, kept) in [("email", &base.email), ("phone", &base.phone)] {
+        kept.as_deref().map_or(Ok(()), |kept| drawn.require(field, kept))?;
+    }
     Ok(Chosen { style: base, copies, warnings })
 }
 
@@ -211,12 +216,13 @@ pub(crate) fn keep(home: &Path, copies: &[Copied]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `verifactu style`: replaces the settings by what is said, checked.
+/// `verifactu style`: puts what is said, checked, over the settings. An empty text or list takes a thing away; saying
+/// nothing changes nothing and shows them.
 pub(crate) fn set(home: &Path, said: &Style) -> Result<Chosen, Fail> {
     if said.due_date.is_some() || said.reference.is_some() {
         return Err(invalid("print", "«dueDate» y «reference» son de una factura: van en «print» de su petición"));
     }
-    let chosen = check(home, said, Style::default())?;
+    let chosen = check(home, said, settings(home)?)?;
     keep(home, &chosen.copies)?;
     write(home, "style.json", &serde_json::to_vec_pretty(&chosen.style)?)?;
     Ok(chosen)

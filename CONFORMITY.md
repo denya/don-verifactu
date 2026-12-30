@@ -32,7 +32,7 @@ Además, sin que la norma lo exija a un sistema «VERI\*FACTU»: cada línea del
 - No comprueba si el emisor está fuera de VERI\*FACTU por llevar sus libros en el SII (art. 3.3 RD 1007/2023) o por tributar en el País Vasco o Navarra: lo dice antes de configurarlo y antes de abrir el entorno real.
 - No comprueba si se cumplen las condiciones y los plazos del art. 80.Tres y 80.Cuatro de la Ley 37/1992 para rebajar la cuota de una factura impagada (R2, R3): los recuerda en «warnings».
 - La remisión en respuesta a un requerimiento (arts. 18 y 19), propia de los sistemas que no son «VERI\*FACTU».
-- Autorizaciones y resoluciones de no aplicación (art. 12), las autorizaciones de facturas simplificadas del art. 4.3 RD 1619/2012, facturas por terceros o por el destinatario, y recargo de equivalencia.
+- Autorizaciones y resoluciones de no aplicación (art. 12), las autorizaciones de facturas simplificadas del art. 4.3 RD 1619/2012, facturas por terceros o por el destinatario, recargo de equivalencia y regímenes especiales del IVA: cada registro dice régimen general o exportación.
 - `issue` escribe la factura solo en castellano y en euros, y no hace facturas rectificativas por sustitución ni la que sustituye a simplificadas (F3).
 
 El entorno real no se abre hasta que el de pruebas de la AEAT haya aceptado un registro de esa misma versión.

@@ -107,6 +107,43 @@ pub(crate) fn mismatch(journal: &Journal, number: &str) -> Option<usize> {
     records.iter().skip(in_force).find(other).map(|e| e.record.seq)
 }
 
+/// A corrective invoice, and what it adds to the total of the one that it corrects when it states the differences.
+pub(crate) struct Correction {
+    pub(crate) number: String,
+    pub(crate) adds: Option<i64>,
+}
+
+/// The total of a record, in cents.
+pub(crate) fn total(record_xml: &str) -> Option<i64> {
+    let said = record_xml.split("<sf:ImporteTotal>").nth(1)?.split('<').next()?;
+    said.replace('.', "").parse().ok()
+}
+
+/// Whether an invoice is cancelled, or on its way to it.
+pub(crate) fn cancelled(journal: &Journal, number: &str) -> bool {
+    let cancels = |e: &Entry| e.record.operation == Operation::Cancel && e.status != Status::Rejected;
+    journal.entries.iter().any(|e| e.record.number == number && cancels(e))
+}
+
+/// The corrective invoices of this one that stand.
+pub(crate) fn corrections(journal: &Journal, number: &str) -> Vec<Correction> {
+    // The records are of this program: their tags are always written the same way, and a number needs no escape.
+    let named = format!("<sf:NumSerieFactura>{number}</sf:NumSerieFactura>");
+    let corrects = |xml: &str| {
+        let list = xml.split("<sf:FacturasRectificadas>").nth(1).and_then(|rest| rest.split("</sf:FacturasRectificadas>").next());
+        list.is_some_and(|list| list.contains(&named))
+    };
+    let mut all: Vec<Correction> = Vec::new();
+    for Entry { record, .. } in journal.entries.iter().filter(|e| e.record.operation == Operation::Alta) {
+        let seen = all.iter().any(|c| c.number == record.number);
+        if !seen && corrects(&record.xml) && !cancelled(journal, &record.number) {
+            let by_difference = record.xml.contains("<sf:TipoRectificativa>I<");
+            all.push(Correction { number: record.number.clone(), adds: total(&record.xml).filter(|_| by_difference) });
+        }
+    }
+    all
+}
+
 /// The printed invoice with what only the records say, taken from the record in force: the last one that the AEAT holds,
 /// or else the last one that it has not refused.
 pub(crate) fn in_force(journal: &Journal, mut invoice: Invoice) -> Invoice {

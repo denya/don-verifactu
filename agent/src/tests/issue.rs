@@ -306,6 +306,8 @@ fn an_unpaid_invoice_lowers_the_tax_alone() {
     let t = Temp::new("unpaid");
     let mut sold = order("a");
     sold["lines"][0]["unitPriceCents"] = 100_000.into();
+    let book = json!({ "description": "Libro", "unitPriceCents": 1000, "rateBps": 400 });
+    sold["lines"].as_array_mut().unwrap().push(book);
     number(&t.0, &sold);
     let mut unpaid = credit("b", "F2026-0001", "R3");
     unpaid["lines"][0]["unpaidBaseCents"] = 100_000.into();
@@ -1110,8 +1112,8 @@ fn a_series_never_starts_again_behind_the_back() {
     let refused = try_issue(&t.0, &ordered("c", Some("A-"), None), NOW).unwrap_err();
     assert!(refused.message.contains("A-0007-bis") && refused.message.contains("«number»"), "{}", refused.message);
     // A new series beside others of the year is said aloud.
-    let warnings = made(&t.0, &ordered("d", None, Some("0018/2026"))).1.warnings;
-    assert!(said(&warnings, "se abre la serie «0018/»"), "{warnings:?}");
+    let warnings = made(&t.0, &ordered("d", None, Some("18/2025"))).1.warnings;
+    assert!(said(&warnings, "se abre la serie «18/»"), "{warnings:?}");
 }
 
 /// The invoices of another program are not seen here: the first of a series says so, the next ones do not.
@@ -1562,11 +1564,15 @@ fn how_an_invoice_looks_stays_as_it_was_printed() {
     down["lines"] = json!([{ "description": "Descuento", "unitPriceCents": -1000, "rateBps": 2100 }]);
     let (entry, document) = made_in(home, &down);
     assert_eq!(crate::files::handed(home, Env::Test, &entry, &document).unwrap()["payment"], Value::Null);
-    crate::style::set(home, &serde_json::from_value(json!({ "accent": "#000" })).unwrap()).unwrap();
+    // What is not said stays, an empty text takes it away, and saying nothing only shows.
+    let set = |said: Value| crate::style::set(home, &serde_json::from_value(said).unwrap()).unwrap().style;
+    let kept = set(json!({ "logo": "", "email": "" }));
+    assert_eq!((kept.logo.as_deref(), kept.accent.as_deref(), kept.email.as_deref()), (None, Some("#000"), None));
+    assert!(kept.iban.is_some());
+    assert_eq!(set(json!({})), kept);
     // The same request again is the same invoice, and a new one is printed as things are now.
     assert_eq!(made_in(home, &request).1.style, Some(style));
-    let next = made_in(home, &order("b")).1.style.unwrap();
-    assert_eq!((next.accent.as_deref(), next.logo, next.iban), (Some("#000"), None, None));
+    assert_eq!(made_in(home, &order("b")).1.style, Some(kept));
 }
 
 #[test]
@@ -1781,4 +1787,125 @@ fn the_aeat_is_asked_about_the_months_where_a_number_can_be() {
     assert_eq!(months(&order("b")), [of("2026", "12"), of("2026", "11")]);
     made(&dir, &credit("c", "F2026-0001", "R1"));
     assert_eq!(months(&credit("d", "F2026-0001", "R1")).len(), 13);
+}
+
+/// Second look of 30 December: a corrective invoice could take back any amount, and twice.
+#[test]
+fn a_correction_beyond_its_invoice_is_refused_or_told() {
+    let t = Temp::new("beyond");
+    number(&t.0, &order("a"));
+    let mut unpaid = credit("b", "F2026-0001", "R3");
+    unpaid["lines"][0]["unpaidBaseCents"] = 10_001.into();
+    let error = try_issue(&t.0, &unpaid, NOW).unwrap_err();
+    assert_eq!(error.code, "lines.unpaidBaseCents");
+    assert!(error.message.contains("100,00 €") && error.message.contains("100,01 €"), "{}", error.message);
+    // A rate that the invoice does not have was not left unpaid either.
+    unpaid["lines"][0] = json!({ "description": "Libro", "unpaidBaseCents": 1, "rateBps": 400 });
+    assert_eq!(try_issue(&t.0, &unpaid, NOW).unwrap_err().code, "lines.unpaidBaseCents");
+
+    assert_eq!(made(&t.0, &credit("c", "F2026-0001", "R1")).1.warnings, Vec::<String>::new());
+    let warnings = made(&t.0, &credit("d", "F2026-0001", "R1")).1.warnings;
+    assert!(said(&warnings, "ya está rectificada por R2026-0001 (-121,00 €)"), "{warnings:?}");
+    assert!(said(&warnings, "F2026-0001 es de 121,00 € y con sus rectificativas queda en -121,00 €"), "{warnings:?}");
+    // A cancelled correction no longer counts.
+    send(&t.0, &Pretend::says(OK), NOW).unwrap();
+    for (number, id) in [("R2026-0001", "x"), ("R2026-0002", "y")] {
+        cancel(&t.0, number, id).unwrap();
+    }
+    assert_eq!(made(&t.0, &credit("e", "F2026-0001", "R1")).1.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn an_invoice_is_not_cancelled_under_its_correction() {
+    let t = Temp::new("under");
+    number(&t.0, &order("a"));
+    number(&t.0, &credit("b", "F2026-0001", "R1"));
+    let journal = Journal::open(&t.0).unwrap();
+    let cancels = |id: &str, number: &str| {
+        let request = json!({ "requestId": id, "environment": "test", "number": number, "issueDate": "2026-12-29" });
+        crate::uncorrected(&journal, &serde_json::from_value(request).unwrap()).map_err(|e| (e.code, e.message))
+    };
+    let (code, message) = cancels("c", "F2026-0001").unwrap_err();
+    assert_eq!(code, "corrected");
+    assert!(message.contains("anule antes la R2026-0001"), "{message}");
+    assert!(cancels("c", "R2026-0001").is_ok());
+}
+
+#[test]
+fn a_corrected_invoice_is_named_as_it_is_written() {
+    let t = Temp::new("named");
+    number(&t.0, &order("a"));
+    for typed in ["F2026-1", "f2026-0001"] {
+        let error = try_issue(&t.0, &credit("b", typed, "R1"), NOW).unwrap_err();
+        assert_eq!(error.code, "corrects.number");
+        assert!(error.message.contains("¿es la F2026-0001, del 2026-12-29?"), "{}", error.message);
+    }
+    // Of another day, it is an invoice of another program.
+    let mut elsewhere = credit("c", "F2026-1", "R1");
+    elsewhere["corrects"]["issueDate"] = "2026-03-02".into();
+    made(&t.0, &elsewhere);
+}
+
+#[test]
+fn a_number_that_ends_in_the_year_is_refused_with_the_right_form() {
+    let t = Temp::new("yearlast");
+    let with = |id: &str, series: Option<&str>, number: &str| {
+        try_issue(&t.0, &ordered(id, series, Some(number)), NOW).map(|e| e.record.number).map_err(|e| (e.code, e.message))
+    };
+    for (typed, right) in [("15/2026", "«2026/15»"), ("15/26", "«2026/15»"), ("FA-15-2026", "«FA-2026/15»")] {
+        let (code, message) = with("a", None, typed).unwrap_err();
+        assert_eq!(code, "number");
+        assert!(message.contains(right), "{message}");
+    }
+    // The year first, a year that is not this one, and a series that the person names.
+    assert_eq!(with("b", None, "2026/26").unwrap(), "2026/26");
+    assert_eq!(with("c", None, "7/2025").unwrap(), "7/2025");
+    assert_eq!(with("d", Some("15/"), "15/2026").unwrap(), "15/2026");
+}
+
+#[test]
+fn pasted_and_empty_fields_do_no_harm() {
+    let t = Temp::new("pasted");
+    let mut request = order("a");
+    request["customer"]["name"] = "Disen\u{303}o\u{A0}y Gra\u{301}ficos\u{200B}".into();
+    request["customer"]["address"] = "Calle Mayor 1,\n28013 Madrid".into();
+    request["lines"][0]["description"] = "O\u{FB01}cina\nde diciembre".into();
+    for empty in ["series", "number", "issueDate", "operationDate", "simplifiedActivity", "description", "approved"] {
+        request[empty] = "".into();
+    }
+    request["notes"] = json!([" ", "Gracias"]);
+    let request = serde_json::from_value::<IssueRequest>(request).unwrap().cleared();
+    let entry = run(&mut Journal::open(&t.0).unwrap(), &config(), Some(ADDRESS), &request, NOW).unwrap();
+    let document = Document::load(&entry).unwrap().unwrap();
+    assert_eq!(document.invoice.number, "F2026-0001");
+    assert_eq!(document.invoice.recipient.unwrap().name, "Diseño y Gráficos");
+    assert_eq!(document.customer_address.as_deref(), Some("Calle Mayor 1, 28013 Madrid"));
+    assert_eq!(
+        (document.items[0].description.as_str(), document.invoice.description.as_str()),
+        ("Oficina de diciembre", "Oficina de diciembre")
+    );
+    assert_eq!(document.notes, ["Gracias"]);
+}
+
+#[test]
+fn a_refusal_names_the_field_and_the_invoice() {
+    let read = |text: &str| crate::input::parsed::<IssueRequest>(text).unwrap_err().message;
+    let message = read(
+        "{\"requestId\":\"a\",\n\"environment\":\"test\",\"lines\":[{\"description\":\"\u{f1} \\\" b\",\"unitPriceCents\":\"100\"}]}",
+    );
+    assert!(message.starts_with("«unitPriceCents»: invalid type"), "{message}");
+    assert!(read("{\"requestId\":\"a\",\"lineas\":[]}").starts_with("unknown field `lineas`"));
+    assert!(read("{\"requestId\"").starts_with("EOF"));
+
+    let t = Temp::new("refusal");
+    number(&t.0, &order("a"));
+    let mut other = order("a");
+    other["lines"][0]["unitPriceCents"] = 1.into();
+    let error = try_issue(&t.0, &other, NOW).unwrap_err();
+    assert_eq!(error.code, "request_changed");
+    assert!(error.message.contains("F2026-0001"), "{}", error.message);
+    // 15 is 0.15 %: nobody withholds that.
+    let mut withheld = order("b");
+    withheld["irpfRateBps"] = 15.into();
+    assert!(try_issue(&t.0, &withheld, NOW).unwrap_err().message.contains("1500 es el 15 %"));
 }

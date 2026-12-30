@@ -7,16 +7,18 @@ use serde_json::Value;
 use verifactu_core::{Cents, Date, Nif, Text};
 
 use crate::config::Config;
-use crate::content::percent;
+use crate::content::{euros, percent};
 use crate::fail::{Class, Fail};
 use crate::fonts::Fonts;
 use crate::input::{
     Env, Foreign, ForeignKind, InputLine, Invoice, InvoiceType, Recipient, Rectifies, Reference, SealRequest, Treatment, tidy_nif,
 };
-use crate::journal::{Entry, Journal, Operation, Status, sha256};
+use crate::journal::{Entry, Journal, Operation, Record, sha256};
+use crate::paper::{self, Correction};
 use crate::seal;
-use crate::series::{Sort, number, opens};
+use crate::series::{self, Sort, number, opens};
 use crate::style::{self, Copied, Style};
+use crate::tidy;
 
 /// Limits of this program, not of the law: they keep the document readable.
 const MAX_ITEMS: usize = 100;
@@ -190,7 +192,7 @@ fn invalid(code: &'static str, message: impl Into<String>) -> Fail {
 /// Text that goes on paper: within its length, and with a glyph for every character where this program draws the paper, so
 /// that printing cannot fail after sealing.
 fn printed<const MAX: usize>(drawn: Option<&Fonts>, field: &'static str, value: &str) -> Result<String, Fail> {
-    let value = Text::<MAX>::new(field, value)?.as_str().to_owned();
+    let value = Text::<MAX>::new(field, &tidy::field(field, value))?.as_str().to_owned();
     if let Some(fonts) = drawn {
         fonts.require(field, &value)?;
     }
@@ -216,6 +218,39 @@ fn quantity(value: Option<&Value>) -> Result<(u32, String), Fail> {
         return Err(bad());
     }
     Ok((milli, text))
+}
+
+/// Takes away a field that is there and says nothing.
+fn unsaid(field: &mut Option<String>) {
+    if field.as_deref().is_some_and(|said| said.trim().is_empty()) {
+        *field = None;
+    }
+}
+
+impl IssueRequest {
+    /// The request without its empty texts: an assistant may fill in every field that it knows of, and an empty series is
+    /// not a series.
+    pub(crate) fn cleared(mut self) -> Self {
+        [
+            &mut self.series,
+            &mut self.number,
+            &mut self.issue_date,
+            &mut self.operation_date,
+            &mut self.simplified_activity,
+            &mut self.description,
+            &mut self.approved,
+        ]
+        .into_iter()
+        .for_each(unsaid);
+        if let Some(customer) = &mut self.customer {
+            [&mut customer.address, &mut customer.nif].into_iter().for_each(unsaid);
+        }
+        if let Some(corrects) = &mut self.corrects {
+            [&mut corrects.issue_date, &mut corrects.explanation].into_iter().for_each(unsaid);
+        }
+        self.notes.retain(|note| !note.trim().is_empty());
+        self
+    }
 }
 
 struct Computed {
@@ -313,6 +348,8 @@ struct Original {
     operated: Option<String>,
     /// What it was printed with, if this program printed it.
     printed: Option<Document>,
+    /// Its total, in cents.
+    total: Option<i64>,
 }
 
 /// The day of the operation of an invoice, as its record gives it.
@@ -327,16 +364,35 @@ fn registered<'a>(journal: &'a Journal, number: &str) -> Option<&'a Entry> {
     journal.entries.iter().find(|e| e.record.number == number && e.record.operation == Operation::Alta)
 }
 
+/// The invoice of this journal whose number is this one but for its capitals or the noughts of its count: «f2026-1» for
+/// «F2026-0001».
+fn meant<'a>(journal: &'a Journal, number: &str) -> Option<&'a Entry> {
+    let read = |number: &str| {
+        let series = series::series_of(number);
+        let count = number.strip_prefix(series).unwrap_or_default().trim_start_matches('0');
+        (series.to_ascii_uppercase(), count.to_owned())
+    };
+    journal.entries.iter().find(|e| e.record.operation == Operation::Alta && read(&e.record.number) == read(number))
+}
+
 fn original(journal: &Journal, corrects: &Corrects) -> Result<Original, Fail> {
-    let records = || journal.entries.iter().filter(|e| e.record.number == corrects.number);
     let Some(entry) = registered(journal, &corrects.number) else {
+        let same_day = |e: &&Entry| corrects.issue_date.as_ref().is_none_or(|day| *day == e.record.issue_date);
+        if let Some(e) = meant(journal, &corrects.number).filter(same_day) {
+            let Record { number, issue_date, .. } = &e.record;
+            let message = format!(
+                "«{}» no está en este registro; ¿es la {number}, del {issue_date}? Escriba el número tal cual",
+                corrects.number
+            );
+            return Err(invalid("corrects.number", message));
+        }
         let issue_date = corrects.issue_date.clone().ok_or_else(|| {
             invalid("corrects", "esa factura no está en este registro: diga su fecha de expedición en «issueDate»")
         })?;
         let reference = Reference { number: corrects.number.clone(), issue_date };
-        return Ok(Original { reference, simplified: None, operated: None, printed: None });
+        return Ok(Original { reference, simplified: None, operated: None, printed: None, total: None });
     };
-    if records().any(|e| e.record.operation == Operation::Cancel && e.status != Status::Rejected) {
+    if paper::cancelled(journal, &corrects.number) {
         return Err(Fail::new(Class::Conflict, "cancelled", "la factura que se rectifica está anulada"));
     }
     let issue_date = entry.record.issue_date.clone();
@@ -350,6 +406,7 @@ fn original(journal: &Journal, corrects: &Corrects) -> Result<Original, Fail> {
         simplified: Some(simplified),
         operated: Some(operated(entry)),
         printed: Document::load(entry)?,
+        total: paper::total(xml),
     })
 }
 
@@ -413,6 +470,48 @@ fn unlike(original: &Document, recipient: Option<&Recipient>, irpf: Option<u32>,
         said.push(format!("{number}, que se rectifica, {}; esta {}", rate(original.irpf_rate_bps), rate(irpf)));
     }
     said
+}
+
+/// How much of its invoice a corrective one takes back, the earlier ones counted. More tax than was charged cannot be left
+/// unpaid; anything else that looks too much is told.
+fn taken_back(journal: &Journal, original: &Original, items: &[PrintItem], total: i64) -> Result<Vec<String>, Fail> {
+    let number = &original.reference.number;
+    let sum = |all: &mut dyn Iterator<Item = i64>| all.fold(0_i64, i64::saturating_add);
+    if let Some(printed) = &original.printed {
+        for rate in items.iter().filter(|i| i.unpaid_base_cents.is_some()).filter_map(|i| i.rate_bps) {
+            let unpaid = sum(&mut items.iter().filter(|i| i.rate_bps == Some(rate)).filter_map(|i| i.unpaid_base_cents));
+            let lines = printed.invoice.lines.iter().filter(|l| l.rate_bps == Some(rate));
+            let charged = sum(&mut lines.map(|l| l.base_cents));
+            if unpaid > charged {
+                let message = format!(
+                    "la base de {number} al {} es de {}: no puede quedar sin cobrar una de {}",
+                    percent(rate),
+                    euros(charged),
+                    euros(unpaid)
+                );
+                return Err(invalid("lines.unpaidBaseCents", message));
+            }
+        }
+    }
+    let others = paper::corrections(journal, number);
+    let mut said = Vec::new();
+    if !others.is_empty() {
+        let of = |c: &Correction| c.adds.map_or_else(|| c.number.clone(), |adds| format!("{} ({})", c.number, euros(adds)));
+        let names = others.iter().map(of).collect::<Vec<_>>().join(", ");
+        said.push(format!("{number} ya está rectificada por {names}: compruebe que esta no corrige lo mismo otra vez"));
+    }
+    let earlier: Option<Vec<i64>> = others.iter().map(|c| c.adds).collect();
+    if let (Some(charged), Some(earlier)) = (original.total.filter(|charged| *charged >= 0), earlier) {
+        let left = sum(&mut [charged, total].into_iter().chain(earlier));
+        if total < 0 && left < 0 {
+            said.push(format!(
+                "se devuelve más de lo que se facturó: {number} es de {} y con sus rectificativas queda en {}",
+                euros(charged),
+                euros(left)
+            ));
+        }
+    }
+    Ok(said)
 }
 
 /// When the law lets the tax of an unpaid invoice be lowered. The program cannot know whether it is so.
@@ -548,9 +647,9 @@ fn customer(
                 invalid("customer.address", "una factura completa lleva el domicilio del cliente (art. 6.1.e RD 1619/2012)")
             })?;
             let name = printed::<120>(drawn, "customer.name", &c.name)?;
-            let foreign = c.foreign.clone();
-            if let Some(f) = &foreign {
-                printed::<20>(drawn, "customer.id", &f.id)?;
+            let mut foreign = c.foreign.clone();
+            if let Some(f) = &mut foreign {
+                f.id = printed::<20>(drawn, "customer.id", &f.id)?;
             }
             let nif = c.nif.as_deref().map(tidy_nif);
             if let Some(nif) = nif.as_deref().filter(|nif| Nif::new(nif).is_err()) {
@@ -577,6 +676,19 @@ fn past_month(issued: &str, today: &str) -> Option<String> {
     })
 }
 
+/// The IRPF that the customer withholds, if any.
+fn withheld(said: Option<u32>, tax_alone: bool) -> Result<Option<u32>, Fail> {
+    let rate = said.filter(|r| *r != 0);
+    // Below 1 % it is a percentage written as it is.
+    if rate.is_some_and(|r| !(100..=10_000).contains(&r)) {
+        return Err(invalid("irpfRateBps", "en centésimas de punto, de 100 a 10000: 1500 es el 15 %"));
+    }
+    if tax_alone && rate.is_some() {
+        return Err(invalid("irpfRateBps", "una R2 o R3 cambia solo la cuota de IVA: no lleva retención"));
+    }
+    Ok(rate)
+}
+
 /// The record and the document that the request makes today.
 fn draft(
     journal: &Journal,
@@ -597,6 +709,9 @@ fn draft(
     let mut warnings = Vec::new();
     warnings.extend(past_month(&issue_date, &seal::stamp(journal, now)?.date().iso()));
     let asked = (request.series.as_deref(), request.number.as_deref());
+    if let (None, Some(typed)) = asked {
+        series::year_first(journal, typed, date.year())?;
+    }
     let (number, series) = number(journal, asked, sort, date, &mut warnings)?;
     if request.environment == Env::Production && request.number.is_none() {
         warnings.extend(opens(journal, &series, &number));
@@ -627,21 +742,16 @@ fn draft(
         warnings.push(NOT_PLACED_HERE.to_owned());
     }
     warnings.extend(no_vat_number(&lines, recipient.as_ref()).map(str::to_owned));
-    let rate = request.irpf_rate_bps.filter(|r| *r != 0);
-    if rate.is_some_and(|r| r > 10_000) {
-        return Err(invalid("irpfRateBps", "de 0 a 10000"));
-    }
-    if tax_alone && rate.is_some() {
-        return Err(invalid("irpfRateBps", "una R2 o R3 cambia solo la cuota de IVA: no lleva retención"));
-    }
+    let rate = withheld(request.irpf_rate_bps, tax_alone)?;
     match kind {
         InvoiceType::R2 => warnings.push(INSOLVENT.to_owned()),
         InvoiceType::R3 => warnings.push(UNPAID.to_owned()),
         _ => {}
     }
     let operation_date = operation_date(request, original.as_ref(), &issue_date, &mut warnings);
-    if let Some(printed) = original.as_ref().and_then(|o| o.printed.as_ref()) {
-        warnings.extend(unlike(printed, recipient.as_ref(), rate, tax_alone));
+    if let Some(original) = &original {
+        warnings.extend(taken_back(journal, original, &items, total)?);
+        warnings.extend(original.printed.iter().flat_map(|of| unlike(of, recipient.as_ref(), rate, tax_alone)));
     }
     let base = Cents::sum(lines.iter().map(|l| Cents::new(l.base_cents)).collect::<Result<Vec<_>, _>>()?)?;
     let irpf_cents = base.scaled(rate.unwrap_or(0), 10_000)?.get();
@@ -653,9 +763,8 @@ fn draft(
     };
     let explanation = request.corrects.as_ref().and_then(|c| c.explanation.as_deref());
     let explanation = explanation.map(|e| printed::<500>(drawn, "corrects.explanation", e)).transpose()?;
-    let description = request.description.clone().unwrap_or_else(|| {
-        items.iter().map(|i| i.description.as_str()).collect::<Vec<_>>().join("; ").chars().take(500).collect()
-    });
+    let of_lines = || items.iter().map(|i| i.description.as_str()).collect::<Vec<_>>().join("; ").chars().take(500).collect();
+    let description = request.description.as_deref().map_or_else(of_lines, |said| tidy::field("description", said));
     let invoice = Invoice {
         issuer_nif: config.issuer.nif.clone(),
         number,

@@ -30,6 +30,8 @@ The program's windows use `osascript` on macOS, PowerShell on Windows, and `zeni
 
 The program is not for a taxpayer who keeps the VAT books through the SII, nor for one under the tax rules of the Basque Country or Navarre: VERI\*FACTU does not apply to them ([AEAT's FAQ, scope](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/cuestiones-generales-ambitos-aplicacion.html)). It does not know the taxes of the Canary Islands, Ceuta and Melilla either.
 
+Nor does it make invoices with recargo de equivalencia or under a special scheme (cash accounting, travel agencies, second-hand goods), or those that replace simplified invoices (F3).
+
 Released builds: macOS and Linux on arm64 and x86_64, Windows on x86_64.
 
 ## Issuing and sending
@@ -39,6 +41,7 @@ Released builds: macOS and Linux on arm64 and x86_64, Windows on x86_64.
 - `verifactu issue --check` records nothing. It returns the number and the totals to show the person, and `approved`, which a real invoice must carry.
 - For a real invoice, `--check` also asks the AEAT whether it already has that number, from another computer or another VERI\*FACTU program. If so, it answers `used_at_aeat` and nothing is issued. If the AEAT cannot be asked, a warning says so and you decide. The AEAT only knows invoices that were sent to it.
 - A Spanish tax id may come as people write it, with `ES`, spaces, dots or dashes. `seal` takes it only as the law writes it.
+- Text pasted from a PDF or a web page is tidied: letters in two pieces, invisible characters and line breaks. `seal` takes it as it comes.
 - The command line has no confirmation window for each invoice. `verifactu mcp` opens one before a real invoice, correction or cancellation.
 - `issue --check` also returns what the person should see before a yes: the customer's tax id and address (`customerDetails`), the lines, the sums and the date of the operation.
 - The PDF can exist even if sending failed. `status: accepted` means that the AEAT has the record. `queued` means that it is still pending. `local` is a test invoice made without a certificate or with `--no-send`: it stays on this computer and is never sent, not even with later ones.
@@ -53,7 +56,8 @@ Released builds: macOS and Linux on arm64 and x86_64, Windows on x86_64.
 
 - **The date of the operation** is that of the invoice corrected ([AEAT's FAQ, billing procedures](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/procedimientos-facturacion.html)). The program takes it from its own records. For an invoice issued elsewhere it takes the issue date you give, and says so: if the supply was on another day, give `operationDate`.
 - **Unpaid invoices** (R3, and R2 when the customer is in insolvency) lower the tax and not the base, as in example 3 of the same FAQ: base 0, tax −210, total −210. A line has `unpaidBaseCents`, the unpaid amount without tax, in place of `unitPriceCents` ([example](../contracts/issue-unpaid.example.json)). The law sets conditions and time limits (art. 80.Tres and 80.Cuatro of Ley 37/1992) that the program cannot check. It names them in `warnings`.
-- A different customer or withholding from those of the invoice corrected gives a warning.
+- A different customer or withholding from those of the invoice corrected gives a warning. So does a second corrective invoice of the same one, and giving back more than was charged. More unpaid base than the invoice has is refused.
+- An invoice with a corrective one is not cancelled before it (`corrected`).
 
 ## Programs that number and print their own invoices
 
@@ -61,7 +65,7 @@ Such a program uses `seal` and `cancel` in place of `issue`. It prints the retur
 
 ## The PDF
 
-`verifactu style`, or `print` in one request, adds a logo, an accent colour, an IBAN with due date and reference, an e-mail and a phone. None of it enters the record.
+`verifactu style`, or `print` in one request, adds a logo, an accent colour, an IBAN with due date and reference, an e-mail and a phone. None of it enters the record. What you leave out stays as it was, an empty text takes it away, and `{}` shows what is set.
 
 The built-in font has Latin, Greek and Cyrillic. For Chinese, Japanese, Korean and other scripts that need no shaping, name a font file in `fonts`. Arabic, Hebrew, Indic scripts and Thai are not drawn.
 
@@ -79,7 +83,7 @@ The QR code on an invoice points to the AEAT. A QR code alone does not tell you 
 | Your agent | It sees the invoice data you supply and the command results, including the PDF path. Through MCP it can list and read all your invoices. Its provider's privacy terms apply |
 | AEAT | When you send, the program transmits the billing record. The PDF stays on your computer |
 
-`setup` returns the folder as `home`. `VERIFACTU_HOME` overrides the default.
+`setup` returns the folder as `home`. `VERIFACTU_HOME` overrides the default. Repeat `setup` with the same tax id to change the name or the address for the invoices from then on.
 
 A program running as you can read the certificate file, and on Windows and Linux the saved password too. Use a separate user account if you need isolation. [SECURITY.md](../SECURITY.md) lists what is protected and what is not.
 

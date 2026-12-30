@@ -73,7 +73,14 @@ pub(crate) fn keep_here(journal: &mut Journal, env: Env, which: impl Fn(&Entry) 
 pub(crate) fn repeated<'a>(journal: &'a Journal, request_id: &str, digest: &str) -> Result<Option<&'a Entry>, Fail> {
     match journal.entries.iter().find(|e| e.record.request_id == request_id) {
         Some(e) if e.record.request_sha256 == digest => Ok(Some(e)),
-        Some(_) => Err(conflict("request_changed", format!("la petición {request_id} ya se registró con otros datos"))),
+        Some(e) => {
+            let what = if e.record.operation == Operation::Cancel { "anuló" } else { "registró" };
+            let message = format!(
+                "la petición {request_id} ya {what} la factura {} con otros datos: para otra factura, otro «requestId»",
+                e.record.number
+            );
+            Err(conflict("request_changed", message))
+        }
         None => Ok(None),
     }
 }

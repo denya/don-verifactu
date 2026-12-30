@@ -204,6 +204,29 @@ fn taken(code: &'static str, message: String) -> Fail {
     Fail::new(Class::Conflict, code, message)
 }
 
+/// How to write a number that ends in the year of the invoice, «15/2026» or «15/26»: its count, read from the end, would never
+/// move.
+fn year_last(number: &str, series: &str, year: i64) -> Option<String> {
+    let (long, short) = (year.to_string(), format!("{:02}", year.rem_euclid(100)));
+    let is_year = |digits: &str| digits == long || digits == short;
+    let before = series.strip_suffix(['/', '-', '.', '_'])?;
+    let prefix = series_of(before);
+    let count = before.strip_prefix(prefix).filter(|count| digits(count) && !is_year(count))?;
+    number.strip_prefix(series).is_some_and(is_year).then(|| format!("{prefix}{long}/{count}"))
+}
+
+/// Refuses a number that ends in the year, unless its series is one that goes on here or that the person names.
+pub(crate) fn year_first(journal: &Journal, number: &str, year: i64) -> Result<(), Fail> {
+    let series = series_of(number);
+    let Some(right) = year_last(number, series, year).filter(|_| last_in(journal, series).is_none()) else {
+        return Ok(());
+    };
+    Err(bad_number(&format!(
+        "este programa sigue la numeración que va al final, y «{number}» acaba en el año: ponga el año delante, «{right}». Si \
+         «{series}» es de verdad la serie, dígala en «series»"
+    )))
+}
+
 fn bad_number(message: &str) -> Fail {
     Fail::new(Class::InvalidInput, "number", message)
 }

@@ -976,3 +976,19 @@ fn a_tax_id_is_read_as_people_write_it() {
     // One that is wrong is named as it was said.
     assert_eq!(crate::input::tidy_nif("ES 89890001-A"), "ES 89890001-A");
 }
+
+/// Second look of 30 December: a name with a typing error could not be put right.
+#[test]
+fn the_name_and_the_address_of_the_issuer_can_be_changed_and_the_tax_id_cannot() {
+    let t = Temp::new("rename");
+    let set = |nif: &str, name: &str, address: Option<&str>| {
+        let said = json!({ "nif": nif, "name": name, "address": address });
+        crate::setup(&t.0, serde_json::from_value(said).unwrap()).map_err(|e| e.code)
+    };
+    let first = set("89890001K", "Certifikado Uno", Some("Calle Mayor 1,\n08001 Barcelona")).unwrap();
+    let second = set("89890001K", "Certificado Uno", None).unwrap();
+    assert_eq!(first["installation"], second["installation"]);
+    assert_eq!(Config::load(&t.0).unwrap().issuer.name, "Certificado Uno");
+    assert_eq!(crate::config::address(&t.0).unwrap().as_deref(), Some("Calle Mayor 1, 08001 Barcelona"));
+    assert_eq!(set("89890002E", "Certificado Uno", None).unwrap_err(), "already_set_up");
+}
