@@ -10,7 +10,7 @@ registrada en VERI\*FACTU y enviada a la AEAT desde tu ordenador, con tu propio 
 Para autónomos y pequeñas empresas, y para quien esté montando un agente de contabilidad.<br>
 Sin suscripción, sin servidores nuestros y con el código abierto.
 
-[![Release](https://img.shields.io/github/v/release/denya/don-verifactu?color=163d35&label=versi%C3%B3n)](https://github.com/denya/don-verifactu/releases/latest) [![Date](https://img.shields.io/github/release-date/denya/don-verifactu?color=163d35&label=publicada)](https://github.com/denya/don-verifactu/releases) [![Checks](https://img.shields.io/github/actions/workflow/status/denya/don-verifactu/ci.yml?branch=main&label=pruebas)](https://github.com/denya/don-verifactu/actions/workflows/ci.yml?query=branch%3Amain) [![Apache-2.0](https://img.shields.io/badge/licencia-Apache--2.0-163d35)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/denya/don-verifactu?color=163d35&label=versi%C3%B3n)](https://github.com/denya/don-verifactu/releases/latest) [![Checks](https://img.shields.io/github/actions/workflow/status/denya/don-verifactu/ci.yml?branch=main&label=pruebas)](https://github.com/denya/don-verifactu/actions/workflows/ci.yml?query=branch%3Amain) [![Apache-2.0](https://img.shields.io/badge/licencia-Apache--2.0-163d35)](LICENSE)
 
 [Empezar](#empieza-con-un-mensaje) · [Facturas de ejemplo](#qué-te-da) · [Escanear un QR](#escanéalo-tú) · [Facturas reales](#facturas-reales-en-tres-pasos) · [Referencia](docs/reference.md) · [Para agentes](AGENTS.md)
 
@@ -23,8 +23,8 @@ Sin suscripción, sin servidores nuestros y con el código abierto.
 
 <a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-aarch64-apple-darwin.tar.gz"><img src="https://img.shields.io/badge/macOS-Apple%20silicon-163d35?style=for-the-badge&labelColor=0e2a24&logo=apple&logoColor=white" alt="macOS Apple silicon"></a>
 <a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-apple-darwin.tar.gz"><img src="https://img.shields.io/badge/macOS-Intel-163d35?style=for-the-badge&labelColor=0e2a24&logo=apple&logoColor=white" alt="macOS Intel"></a>
-<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-pc-windows-msvc.zip"><img src="https://img.shields.io/badge/Windows-x86__64-163d35?style=for-the-badge&labelColor=0e2a24&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTEgMy42IDEwLjMgMi4zdjkuMUgxek0xMS40IDIuMiAyMyAuNnYxMC44SDExLjR6TTEgMTIuNmg5LjN2OS4xTDEgMjAuNHpNMTEuNCAxMi42SDIzdjEwLjhsLTExLjYtMS42eiIvPjwvc3ZnPg%3D%3D" alt="Windows x86_64"></a>
-<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-unknown-linux-musl.tar.gz"><img src="https://img.shields.io/badge/Linux-x86__64-163d35?style=for-the-badge&labelColor=0e2a24&logo=linux&logoColor=white" alt="Linux x86_64"></a>
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-pc-windows-msvc.zip"><img src="https://img.shields.io/badge/Windows-x64-163d35?style=for-the-badge&labelColor=0e2a24&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTEgMy42IDEwLjMgMi4zdjkuMUgxek0xMS40IDIuMiAyMyAuNnYxMC44SDExLjR6TTEgMTIuNmg5LjN2OS4xTDEgMjAuNHpNMTEuNCAxMi42SDIzdjEwLjhsLTExLjYtMS42eiIvPjwvc3ZnPg%3D%3D" alt="Windows x64"></a>
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-unknown-linux-musl.tar.gz"><img src="https://img.shields.io/badge/Linux-x64-163d35?style=for-the-badge&labelColor=0e2a24&logo=linux&logoColor=white" alt="Linux x64"></a>
 <a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-aarch64-unknown-linux-musl.tar.gz"><img src="https://img.shields.io/badge/Linux-arm64-163d35?style=for-the-badge&labelColor=0e2a24&logo=linux&logoColor=white" alt="Linux arm64"></a>
 
 [Novedades](https://github.com/denya/don-verifactu/releases/latest) · [Todas las versiones](https://github.com/denya/don-verifactu/releases) · [SHA256SUMS](https://github.com/denya/don-verifactu/releases/latest/download/SHA256SUMS)
@@ -51,7 +51,7 @@ El agente instala el programa (`verifactu`), lo conecta y te pregunta quién emi
 
 ## Qué te da
 
-Cuatro facturas de prueba con datos inventados. Pulsa en una para abrir el PDF.
+Cuatro facturas de prueba con datos inventados. Haz clic en una para abrir el PDF.
 
 <table>
   <tr>
