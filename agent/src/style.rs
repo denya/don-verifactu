@@ -129,10 +129,9 @@ fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The accent, if words in it can be read on the white page and on the tint of the total.
 fn accent(value: &str, warnings: &mut Vec<String>) -> Result<Option<String>, Fail> {
-    const TINT: [f32; 3] = [0.902, 0.9529, 0.9333];
     let colour = logo::colour(value).ok_or_else(|| invalid("accent", "un color como «#006453»"))?;
     // The tint is darker than the page: what reads on it reads on white.
-    if contrast(colour, TINT) < 4.5 {
+    if contrast(colour, logo::tint(colour)) < 4.5 {
         warnings.push(format!("el color «{value}» no se lee bien sobre el papel (contraste menor de 4,5): se usa el de siempre"));
         return Ok(None);
     }

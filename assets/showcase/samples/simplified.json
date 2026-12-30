@@ -1,0 +1,27 @@
+{
+  "requestId": "g3",
+  "environment": "test",
+  "simplified": true,
+  "print": {
+    "accent": "#b3412e",
+    "iban": ""
+  },
+  "lines": [
+    {
+      "description": "Lámina «Barcelona de noche», A3",
+      "quantity": 2,
+      "unitPriceCents": 1950,
+      "rateBps": 2100
+    },
+    {
+      "description": "Cuaderno ilustrado",
+      "unitPriceCents": 1400,
+      "rateBps": 2100
+    },
+    {
+      "description": "Libro «Mareas»",
+      "unitPriceCents": 2100,
+      "rateBps": 400
+    }
+  ]
+}

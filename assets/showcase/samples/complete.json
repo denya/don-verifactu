@@ -1,0 +1,37 @@
+{
+  "requestId": "g1",
+  "environment": "test",
+  "customer": {
+    "name": "Cafetería El Faro de Prueba",
+    "nif": "89890002E",
+    "address": "Paseo del Cliente 7, 08000 Ciudad de Prueba"
+  },
+  "lines": [
+    {
+      "description": "Identidad visual: logotipo y manual de marca",
+      "unitPriceCents": 120000,
+      "rateBps": 2100
+    },
+    {
+      "description": "Diseño de carta de temporada",
+      "quantity": 2,
+      "unitPriceCents": 18000,
+      "rateBps": 2100
+    },
+    {
+      "description": "Sesión de fotografía (horas)",
+      "quantity": "3.5",
+      "unitPriceCents": 6500,
+      "discountCents": 2750,
+      "rateBps": 2100
+    }
+  ],
+  "irpfRateBps": 1500,
+  "print": {
+    "dueDate": "2027-01-29",
+    "reference": "F2026-0001"
+  },
+  "notes": [
+    "Gracias por confiar en nosotros."
+  ]
+}

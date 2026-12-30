@@ -1,15 +1,15 @@
 # Don Verifactu
 
-Ask your AI agent for an invoice and get a Spanish invoice: numbered, a PDF with the QR code, recorded in VERI\*FACTU and sent to the AEAT from your own computer with your own certificate. For an autónomo or a small company in Spain. No subscription and no server of ours. Open source.
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
-  <img src="assets/hero-light.png" alt="A person asks for an invoice for two printed manuals and gets a test invoice with its QR code">
+  <img src="assets/hero-light.png" alt="Ask your agent, get the invoice: a request to an AI agent and three test invoices made by Don Verifactu">
 </picture>
 
-[Open this test invoice as a PDF](assets/showcase/S2026-0001.pdf). It was made with fictional data and never sent.
+[![Release](https://img.shields.io/github/v/release/denya/don-verifactu?color=163d35)](https://github.com/denya/don-verifactu/releases) ![macOS, Linux, Windows](https://img.shields.io/badge/macOS%20·%20Linux%20·%20Windows-163d35) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-163d35)](LICENSE)
 
-**Where it stands.** On 29 and 30 December 2026 the AEAT's test service accepted invoices from this program, a corrective one included. No real invoice has been sent with it yet. The AEAT has not certified or approved it, and each person signs their own *declaración responsable*.
+Tell your AI agent whom to invoice and for what. You get a Spanish invoice: numbered, as a PDF with the QR code, recorded in VERI\*FACTU and sent to the AEAT from your own computer with your own certificate.
+
+For an autónomo or a small company in Spain, and for anyone who builds an accounting agent. No subscription, no server of ours, open source.
 
 ## Start with one prompt
 
@@ -26,6 +26,17 @@ The agent installs the program (`verifactu`), connects it and asks who issues th
 - 'I made F2026-0008 by mistake and never delivered it. Cancel it.'
 - 'List this year's invoices. Is anything still waiting to be sent?'
 
+## What you get
+
+Four test invoices with fictional data. Click one to open its PDF.
+
+| [![Invoice with a logo, IBAN and IRPF](assets/showcase/F2026-0001.png)](assets/showcase/F2026-0001.pdf) | [![Simplified invoice](assets/showcase/S2026-0001.png)](assets/showcase/S2026-0001.pdf) | [![Corrective invoice](assets/showcase/R2026-0001.png)](assets/showcase/R2026-0001.pdf) | [![Invoice in a design of its own](assets/showcase/F2026-0002.png)](assets/showcase/F2026-0002.pdf) |
+|:---:|:---:|:---:|:---:|
+| Your logo, colour, IBAN and IRPF | Simplified, two VAT rates | Rectificativa | Drawn by the agent itself, checked by `check-pdf` |
+
+The [requests behind them](assets/showcase/samples) are short JSON files that the agent writes for you.
+
+<!-- scan -->
 ## What it does
 
 - **Works with any agent or accounting program,** through MCP or a command line that speaks JSON. A program that numbers and prints its own invoices uses `seal`, which records them and returns the QR code.
@@ -46,14 +57,14 @@ A test invoice needs no certificate and is marked as a test. Say 'do not send' a
 
 ## Go real in four steps
 
-The agent leads. You act in the program's own windows.
+Say 'I want to issue real invoices'. The agent leads, and the program opens a window for each step that is yours.
 
-1. **Certificate.** You pick the `.p12` or `.pfx` file and type its password. [How to get the file](docs/certificate.md).
-2. **Declaración responsable.** You read it and sign it. It names you as the producer of this software: read [who signs](docs/reference.md#who-signs-the-declaración-responsable) first.
-3. **Test sending.** The AEAT's test service must accept a made-up invoice.
-4. **Real service.** You confirm.
+1. **Certificate.** Pick the `.p12` or `.pfx` file and type its password. [How to get the file](docs/certificate.md).
+2. **Declaration.** The program fills in your *declaración responsable* and you sign it in a window. [What it says](docs/reference.md#who-signs-the-declaración-responsable).
+3. **Test.** The agent sends a made-up invoice to the AEAT's test service.
+4. **On.** You confirm, and the next invoice can be real.
 
-**You commit** until 31 December of the year of your first real invoice, and of each later year in which you still use the program: every invoice is recorded and sent. A new version needs steps 2 to 4 again.
+Once on, VERI\*FACTU stays on until 31 December of each year in which you use it. After an update, repeat steps 2 to 4.
 
 ## Where your invoices are kept
 
@@ -84,6 +95,7 @@ The program does not remember which series you prefer. Have your agent note it, 
 
 ## Know before you use it
 
+- The AEAT's test service has accepted its invoices since 29 December 2026. No real invoice has been sent with it yet.
 - What the agent reads (customers, tax ids, amounts) goes to its provider.
 - Never type the certificate password into the chat.
 - It runs on your computer. ChatGPT in a browser cannot run it, and a cloud machine is for [test invoices only](docs/cloud.md).
@@ -102,7 +114,7 @@ Instala https://github.com/denya/don-verifactu en este ordenador, conéctalo con
 
 Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
 
-El 29 y el 30 de diciembre de 2026, el entorno de pruebas de la AEAT aceptó facturas de este programa, también una rectificativa. Al entorno real aún no se ha enviado ninguna. La AEAT no ha certificado ni aprobado el programa, y la declaración responsable la firma cada persona.
+Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado, la declaración responsable y un envío de prueba. El entorno de pruebas de la AEAT acepta sus facturas desde el 29 de diciembre de 2026; al entorno real aún no se ha enviado ninguna.
 
 Las facturas se guardan en una carpeta de tu ordenador: haz copia y no sigas nunca desde una copia antigua. Si ya facturas con otro programa, usa aquí otra serie o di el último número de la tuya. Los requisitos: [CONFORMITY.md](CONFORMITY.md).
 

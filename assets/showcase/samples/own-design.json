@@ -1,0 +1,27 @@
+{
+  "requestId": "g4",
+  "environment": "test",
+  "pdf": false,
+  "customer": {
+    "name": "Hotel Punta Prueba",
+    "nif": "89890002E",
+    "address": "Camino del Faro 1, 08000 Ciudad de Prueba"
+  },
+  "lines": [
+    {
+      "description": "Ilustraciones para el menú de verano",
+      "quantity": 4,
+      "unitPriceCents": 22000,
+      "rateBps": 2100
+    },
+    {
+      "description": "Mural del vestíbulo: boceto y supervisión",
+      "unitPriceCents": 95000,
+      "rateBps": 2100
+    }
+  ],
+  "print": {
+    "accent": "#b3412e",
+    "dueDate": "2027-01-31"
+  }
+}

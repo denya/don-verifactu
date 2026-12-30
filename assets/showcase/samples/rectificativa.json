@@ -1,0 +1,22 @@
+{
+  "requestId": "g2",
+  "environment": "test",
+  "corrects": {
+    "number": "F2026-0001",
+    "reason": "R1",
+    "explanation": "Una sesión de fotografía más corta de lo previsto."
+  },
+  "customer": {
+    "name": "Cafetería El Faro de Prueba",
+    "nif": "89890002E",
+    "address": "Paseo del Cliente 7, 08000 Ciudad de Prueba"
+  },
+  "lines": [
+    {
+      "description": "Sesión de fotografía: una hora menos",
+      "unitPriceCents": -6500,
+      "rateBps": 2100
+    }
+  ],
+  "irpfRateBps": 1500
+}

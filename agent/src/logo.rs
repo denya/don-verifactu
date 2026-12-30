@@ -101,6 +101,11 @@ pub(crate) fn colour(text: &str) -> Option<[f32; 3]> {
     }
 }
 
+/// The ground of the total: a tenth of the accent over the white page.
+pub(crate) fn tint(accent: [f32; 3]) -> [f32; 3] {
+    accent.map(|part| (1.0 - part).mul_add(-0.1, 1.0))
+}
+
 /// A property of an element or of what holds it, as an attribute or inside «style».
 fn property<'a>(node: Node<'a, '_>, wanted: &str) -> Option<&'a str> {
     node.ancestors().find_map(|n| {

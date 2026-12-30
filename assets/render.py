@@ -1,4 +1,6 @@
-"""Run python3 assets/render.py --output assets with librsvg, Poppler and fontTools installed."""
+"""Draws the pictures of the README and the cards for social networks from the sample PDFs in showcase/.
+
+python3 assets/render.py [--output assets]: needs librsvg, Poppler and fontTools."""
 from argparse import ArgumentParser
 from base64 import b64encode
 from pathlib import Path
@@ -6,59 +8,99 @@ from subprocess import run
 
 from lettering import HERE, MARK, label, mono
 
-NAME = "Don Verifactu"
-FOOT = "github.com/denya/don-verifactu"
-
 parser = ArgumentParser()
-parser.add_argument("--output", type=Path, required=True, help="directory for the five PNGs")
+parser.add_argument("--output", type=Path, default=HERE)
+parser.add_argument("--showcase", type=Path, default=HERE / "showcase")
 args = parser.parse_args()
-args.output.mkdir(parents=True, exist_ok=True)
-page = run(["pdftoppm", "-singlefile", "-png", "-r", "144", HERE / "showcase/S2026-0001.pdf"], capture_output=True, check=True).stdout
-PAGE = f"data:image/png;base64,{b64encode(page).decode()}"
-
-# What the person says, and the test invoice that the program wrote for it, whole width, cut at the bottom.
-PANEL = f"""
-<defs>
-  <clipPath id="sheet"><path d="M22 128h416v352H22z"/></clipPath>
-</defs>
-<rect x="1" y="1" width="458" height="478" rx="22" fill="#202020" stroke="#383838" stroke-width="2"/>
-<rect x="22" y="20" width="416" height="86" rx="16" fill="#163d35"/>
-{label(42, 55, 'Invoice two printed manuals', 23, '#f4f4f4', 550, -0.4)}
-{label(42, 86, 'at €19.99 each plus 4% VAT', 23, '#f4f4f4', 550, -0.4)}
-<g clip-path="url(#sheet)"><image x="22" y="128" width="416" height="588.5" xlink:href="{PAGE}"/></g>
-<rect x="1" y="1" width="458" height="478" rx="22" fill="none" stroke="#383838" stroke-width="2"/>
-"""
+(args.output / "showcase").mkdir(parents=True, exist_ok=True)
+W, H = 595, 842  # A4 in points
 
 
-def render(file, width, height, light=False):
+def data(png):
+    return f"data:image/png;base64,{b64encode(png).decode()}"
+
+
+def sheet(number, dpi=150):
+    pdf = args.showcase / f"{number}.pdf"
+    return data(run(["pdftoppm", "-singlefile", "-png", "-r", str(dpi), pdf], capture_output=True, check=True).stdout)
+
+
+def paper(number, x, y, width, turn=0, dpi=150):
+    """A sheet with a soft shadow, turned around its middle."""
+    height = width * H / W
+    shadow = "".join(f'<rect x="{-i}" y="{6 - i / 2}" width="{width + 2 * i}" height="{height + 1.6 * i}" rx="{4 + i}" '
+                     f'fill="#04130d" opacity=".016"/>' for i in range(2, 26, 3))
+    return (f'<g transform="translate({x} {y}) rotate({turn} {width / 2} {height / 2})">{shadow}'
+            f'<image width="{width}" height="{height}" xlink:href="{sheet(number, dpi)}"/>'
+            f'<rect width="{width}" height="{height}" fill="none" stroke="#0b2a20" stroke-opacity=".16"/></g>')
+
+
+def write(name, width, height, view, body, ground=None):
+    back = f'<rect width="100%" height="100%" fill="{ground}"/>' if ground else ""
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" '
+           f'height="{height}" viewBox="0 0 {view}" preserveAspectRatio="xMidYMid slice">{back}{body}</svg>')
+    path = args.output / f"{name}.png"
+    run(["rsvg-convert", "--unlimited", "-o", path], input=svg.encode(), check=True)
+    print(path.name, path.stat().st_size // 1024, "KB")
+
+
+def bubble(x, y, width, lines, size=22):
+    height = 30 + size * 1.42 * len(lines)
+    words = "".join(label(x + 24, y + 22 + size * 0.86 + i * size * 1.42, line, size, "#f4fffa", 550, -0.35)
+                    for i, line in enumerate(lines))
+    return f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="22" fill="#163d35"/>{words}'
+
+
+ASK = ["Invoice El Faro: brand identity €1,200,", "two menus at €180, 3.5 hours of photos"]
+
+
+def fan(x, y, width):
+    return (paper("S2026-0001", x - width * 0.30, y + 34, width, -7) + paper("F2026-0002", x + width * 0.32, y + 30, width, 7)
+            + paper("F2026-0001", x, y, width))
+
+
+def card(file, width, height, light=False):
     square = width == height
-    bg, ink, grey = ("#fafafa", "#181818", "#545454") if light else ("#181818", "#ededed", "#a6a6a6")
-    title = label(52, 29, NAME, 27, ink, 700, -0.8, suffix_color=grey)
-    left = f"""
-    <g transform="scale(.6)">{MARK}</g>
-    {title}
-    {label(0, 149, 'Ask your agent,', 68, ink, 750, -2)}
-    {label(0, 224, 'get the invoice', 68, ink, 750, -2)}
-    {label(2, 302, "VERI*FACTU from your own computer", 27, grey, 500, -0.8)}
-    """
+    ground, ink, grey = ("#f3f7f5", "#14211c", "#51605a") if light else ("#0f1a16", "#f0f5f2", "#a3b3ac")
+    name = f'<g transform="scale(.72)">{MARK}</g>' + label(60, 33, "Don Verifactu", 29, ink, 700, -0.8, suffix_color=grey)
+    words = name + label(-2, 154, "Ask your agent,", 66, ink, 760, -2.2) + label(-2, 228, "get the invoice", 66, ink, 760, -2.2)
+    words += label(1, 292, "Spanish invoices with VERI*FACTU,", 27, grey, 500, -0.7)
+    words += label(1, 328, "sent from your own computer", 27, grey, 500, -0.7)
     if square:
-        layout = f'<g transform="translate(250 58) scale(1.20)">{left}</g>'
-        layout += f'<g transform="translate(250 505)">{PANEL}</g>'
-        layout += mono(250, 1035, FOOT, 20, grey)
+        body = f'<g transform="translate(90 84) scale(1.16)">{words}</g>' + fan(330, 620, 420) + bubble(250, 530, 580, ASK, 25)
     else:
-        layout = f'<g transform="translate(70 75)">{left}{mono(2, 467, FOOT, 19, grey)}</g>'
-        layout += f'<g transform="translate(670 75)">{PANEL}</g>'
-    view = "1080 1080" if square else "1200 630"
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}"
-      viewBox="0 0 {view}" preserveAspectRatio="xMidYMid slice">
-      <rect width="100%" height="100%" fill="{bg}"/>{layout}</svg>"""
-    path = args.output / f"{file}.png"
-    run(["rsvg-convert", "-o", path], input=svg.encode(), check=True)
-    assert path.stat().st_size < 1_000_000
+        body = f'<g transform="translate(66 74)">{words}{mono(2, 452, "github.com/denya/don-verifactu", 19, grey)}</g>'
+        body += fan(752, 160, 300) + bubble(650, 62, 500, ASK)
+    write(file, width, height, "1080 1080" if square else "1200 630", body, ground)
 
 
-render("social-preview", 1280, 640)
-render("og", 1200, 630)
-render("square", 1080, 1080)
-for theme in ("light", "dark"):
-    render(f"hero-{theme}", 1800, 945, theme == "light")
+card("social-preview", 1280, 640)
+card("og", 1200, 630)
+card("square", 1080, 1080)
+card("hero-light", 1800, 945, light=True)
+card("hero-dark", 1800, 945)
+
+# One picture for each sample, to link to its PDF.
+for number in ("F2026-0001", "S2026-0001", "R2026-0001", "F2026-0002"):
+    write(f"showcase/{number}", 700, 990, "640 905", paper(number, 22, 14, 596, dpi=110))
+
+# The invoice that the AEAT's test service holds, and what its site says to whoever scans the code.
+answer = args.showcase / "aeat.png"
+if answer.exists():
+    said = (label(830, 128, "Scan it yourself", 52, "#14211c", 760, -1.7)
+            + label(832, 176, "The AEAT's test service knows this invoice", 25, "#51605a", 500, -0.5))
+    phone = ('<rect x="830" y="238" width="560" height="900" rx="66" fill="#0b0f0d"/>'
+             '<rect x="848" y="256" width="524" height="880" rx="50" fill="#ffffff"/>'
+             '<rect x="1040" y="274" width="140" height="32" rx="16" fill="#0b0f0d"/>'
+             + mono(1019, 350, "prewww2.aeat.es", 20, "#5a6a63")
+             + f'<image x="862" y="378" width="496" height="463" xlink:href="{data(answer.read_bytes())}"/>')
+    # The code of that page again, large enough for a phone to read from a screen.
+    crop = ["pdftoppm", "-singlefile", "-png", "-r", "432", "-x", "240", "-y", "306", "-W", "666", "-H", "666"]
+    code = data(run([*crop, args.showcase / "DEMO-0001.pdf"], capture_output=True, check=True).stdout)
+    zoom = ('<g transform="translate(392 616) scale(.9)">'
+            + "".join(f'<rect x="{-i}" y="{6 - i / 2}" width="{400 + 2 * i}" height="{400 + 1.6 * i}" rx="{28 + i}" fill="#04130d" '
+                      f'opacity=".02"/>' for i in range(2, 26, 3))
+            + '<rect width="400" height="400" rx="28" fill="#ffffff" stroke="#163d35" stroke-width="5"/>'
+            + f'<image x="26" y="26" width="348" height="348" xlink:href="{code}"/></g>')
+    phone += said + zoom
+    write("showcase/scan", 1800, 1200, "1500 1000", paper("DEMO-0001", 80, 60, 640, dpi=220) + phone, "#e4eeea")
