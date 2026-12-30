@@ -48,7 +48,12 @@ Four test invoices with fictional data. Click one to open its PDF.
 
 The [requests behind them](assets/showcase/samples) are short JSON files that the agent writes for you.
 
-<!-- scan -->
+## Scan it yourself
+
+<a href="https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=Y5209123M&numserie=DEMO-0001&fecha=30-12-2026&importe=399.30"><img src="assets/showcase/scan.png" alt="Demo invoice DEMO-0001 with a large QR code, and a phone with the answer of the AEAT's test service: Encontrada"></a>
+
+Point your phone at the QR code, or [open the AEAT page it leads to](https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=Y5209123M&numserie=DEMO-0001&fecha=30-12-2026&importe=399.30). Don Verifactu made this [demo invoice](assets/showcase/DEMO-0001.pdf) and sent its record to the AEAT's test service, which accepted it on 30 December 2026 and answers «Encontrada» (found).
+
 ## What it does
 
 - **Works with any agent or accounting program,** through MCP or a command line that speaks JSON. A program that numbers and prints its own invoices uses `seal`, which records them and returns the QR code.
