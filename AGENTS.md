@@ -9,7 +9,7 @@ The program issues Spanish invoices and records them in VERI\*FACTU with the tax
 `verifactu info`: any JSON answer, `not_set_up` included, means it is installed. Otherwise, from a clone of this repository:
 
 - macOS, Linux: `sh scripts/install.sh`. Windows: `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`. Both take the released build, check its checksum and print its path.
-- While there is no release they say so. Then build it: `cargo install --locked --path agent` (Rust 1.89 or later and a C compiler, on Windows the MSVC build tools). If Rust is missing, say what you would install and ask first.
+- Releases cover macOS and Linux on arm64 and x86_64, and Windows on x86_64. On another machine the scripts say so. Then build it: `cargo install --locked --path agent` (Rust 1.89 or later and a C compiler, on Windows the MSVC build tools). If Rust is missing, say what you would install and ask first.
 
 If the folder is not on `PATH` (`~/.local/bin` or `~/.cargo/bin`), use the full path.
 
