@@ -111,6 +111,12 @@ pub(crate) enum Event {
         answer_sha256: String,
         result: RecordResult,
     },
+    /// Test records that stay on this computer: the person said not to send them, or there was no certificate. They never leave,
+    /// whatever is sent later. Only the test environment has them.
+    KeptHere {
+        at: i64,
+        records: Vec<usize>,
+    },
     Answered {
         at: i64,
         wait_seconds: i64,
@@ -131,6 +137,8 @@ pub(crate) enum Status {
     Rejected,
     /// The AEAT already had something under this number: it has to be asked what.
     NeedsReview,
+    /// A test record that stays on this computer.
+    Local,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -174,6 +182,11 @@ pub(crate) struct Entry {
 impl Entry {
     pub(crate) fn pending(&self) -> bool {
         matches!(self.status, Status::Queued | Status::Unknown)
+    }
+
+    /// Nothing about it has ever left this computer.
+    pub(crate) fn never_left(&self) -> bool {
+        self.status == Status::Queued && self.prior == Status::Queued
     }
 }
 
@@ -318,6 +331,15 @@ impl Journal {
                 self.take(result)?;
             }
             Event::Looked { result, .. } => self.take(result)?,
+            Event::KeptHere { records, .. } => {
+                for seq in records {
+                    let entry = self.entry(seq)?;
+                    if entry.status != Status::Queued {
+                        return Err(broken(format!("el registro {seq} ya salió: no puede quedarse aquí")));
+                    }
+                    entry.status = Status::Local;
+                }
+            }
             Event::Leaving { at, year } => {
                 self.notice(year, at);
             }

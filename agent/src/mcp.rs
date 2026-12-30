@@ -37,11 +37,11 @@ Messages are in Spanish: explain them in the user's language. Amounts are intege
 
 Start with `doctor` and follow its `steps` (their commands are these tools: setup, choose_certificate, declare, rehearse, \
 go_live). After `setup` a test invoice already works, with no certificate: issue one with environment \"test\" and give the user \
-the PDF at `file`. A test invoice is never given to a customer.
+the PDF at `file`. A test invoice made without a certificate, or with send=false, is never sent. None is ever given to a customer.
 
 Rules. Never ask for the certificate's password or accept it in the chat: the program asks in its own window. Never invent a \
-tax id, address, amount, rate or tax treatment: ask. A real invoice: preview_invoice, show the user number, date, customer, \
-lines and total, wait for their yes, then issue_invoice with the same arguments plus `approved`. The program then asks them \
+tax id, address, amount, rate or tax treatment: ask. A real invoice: preview_invoice, show the user number, date, customer \
+with tax id, lines and total, wait for their yes, then issue_invoice with the same arguments plus `approved`. The program then asks them \
 once more in a window. Use declare with accept=true and go_live only after you have explained them and the user has clearly \
 said yes. The user's logo, colour, IBAN and contacts go on the PDF with set_style, or `print` on one invoice: never invent an \
 IBAN. To draw the invoice yourself, pass pdf=false, take everything from `document` and compare your file with check_pdf. A \
@@ -107,24 +107,25 @@ fn invoice_request() -> Value {
         "lines": { "type": "array", "description": "Prices without VAT", "items": { "type": "object", "properties": {
             "description": text("What was sold"),
             "quantity": { "type": ["integer", "string"], "description": "1 when left out; «2.5» as a string" },
-            "unitPriceCents": integer("Without VAT, in cents; negative on a discount or credit note"),
+            "unitPriceCents": integer("Without VAT, in cents; negative on a discount or credit note. Required, except with unpaidBaseCents"),
+            "unpaidBaseCents": integer("Only for reason R2 or R3, in place of unitPriceCents: the unpaid base without VAT, positive. The invoice lowers the VAT alone"),
             "discountCents": integer("In cents"),
             "rateBps": integer("VAT rate, 2100 is 21 %; only for S1"),
             "treatment": { "type": "string", "description": "S1 taxed (default); S2 reverse charge; N1, N2 not subject; E1-E6 exempt",
                            "enum": ["S1", "S2", "N1", "N2", "E1", "E2", "E3", "E4", "E5", "E6"] },
-        }, "required": ["description", "unitPriceCents"] } },
+        }, "required": ["description"] } },
         "simplified": flag("A factura simplificada: no customer"),
         "simplifiedActivity": text("Letter a-n of art. 4.2 RD 1619/2012, for more than 400 euros"),
         "irpfRateBps": integer("IRPF withheld, only if the user applies it: 1500 is 15 %"),
         "corrects": { "type": "object", "description": "For a credit note: the lines carry the differences", "properties": {
             "number": text("Invoice corrected"), "issueDate": text("Only if this program did not issue it"),
             "reason": { "type": "string", "enum": ["R1", "R2", "R3", "R4", "R5"],
-                        "description": "R1 discount, return, price, void, error of law; R2 insolvency; R3 unpaid; R4 other; R5 any correction of a simplified one" },
+                        "description": "R1 discount, return, price, void, error of law; R2 the customer is in insolvency; R3 unpaid debt that meets art. 80.Cuatro LIVA (ask); R4 other; R5 any correction of a simplified one" },
             "explanation": text("What changes and why") } },
         "series": text("What goes before the running number; by default F, S or R and the year"),
         "number": text("Whole series and number, only if the user keeps their own count"),
         "issueDate": text("AAAA-MM-DD; today when left out"),
-        "operationDate": text("AAAA-MM-DD, if the supply was on another day"),
+        "operationDate": text("AAAA-MM-DD, if the supply was on another day. On a credit note leave it out: it is that of the invoice corrected"),
         "description": text("What the record says the invoice is for"),
         "notes": { "type": "array", "items": { "type": "string" }, "description": "Printed at the foot: payment, due date" },
         "approved": text("From preview_invoice, only after the user's yes to exactly what it showed; required in production"),
@@ -167,7 +168,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "setup",
-            "Set who issues, once per installation (repeating with the same nif and name only changes the address). Ask the user; never guess.",
+            "Set who issues, once per installation (repeating with the same nif and name only changes the address). Ask the user; never guess. Ask first whether they keep their VAT books through the SII or are taxed by the Basque Country or Navarre, the Canary Islands, Ceuta or Melilla: this program is not for them.",
             json!({ "nif": text("Tax id"), "name": text("Exactly as the AEAT has it"), "address": text("Postal address") }),
             &["nif", "name"],
             false,
@@ -212,7 +213,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "go_live",
-            "Opens the real service. Without accept: says the commitment (until 31 December, and each later year of use); tell the user. With accept=true, only after their yes: they confirm in the program's window.",
+            "Opens the real service. Without accept: says what it commits to (nothing until 6 October 2028, a trial period; from then on, until 31 December of each year of use); tell the user. With accept=true, only after their yes: they confirm in the program's window.",
             json!({ "accept": flag("Ask the user in a window") }),
             &[],
             false,
@@ -220,7 +221,7 @@ fn onboarding() -> Vec<Tool> {
         ),
         tool(
             "leave",
-            "Only when the user asks to stop using VERI*FACTU: 31 December becomes the last day. With accept=true they confirm in a window. The answer's `state`: waiting (goes with the next record sent), sent, unknown (it left, but no record of its message was accepted: say exactly that, neither sent nor failed), effective.",
+            "Only when the user asks to notify the AEAT that they stop using VERI*FACTU: 31 December becomes the last day. Until 6 October 2028 they can simply stop, with no notice. With accept=true they confirm in a window. The answer's `state`: waiting (goes with the next record sent), sent, unknown (it left, but no record of its message was accepted: say exactly that, neither sent nor failed), effective.",
             json!({ "accept": flag("Ask the user in a window") }),
             &[],
             false,
@@ -234,7 +235,7 @@ fn invoicing() -> Vec<Tool> {
     vec![
         tool(
             "preview_invoice",
-            "Computes number, taxes and total and records nothing. Returns «approved», to pass to issue_invoice after the user's yes.",
+            "Computes number, taxes and total and records nothing. Show the user number, date, customer with `customerDetails`, lines, `summary`, total and warnings. Returns «approved», to pass to issue_invoice after their yes.",
             invoice_request(),
             REQUEST_NEEDS,
             true,
@@ -242,10 +243,13 @@ fn invoicing() -> Vec<Tool> {
         ),
         tool(
             "issue_invoice",
-            "Issues an invoice or a credit note: numbers it, records it, writes the PDF (`file`) and sends it. In production the user also confirms in the program's window. The invoice exists even if sending failed: never issue it again under another requestId.",
+            "Issues an invoice or a credit note: numbers it, records it, writes the PDF (`file`) and sends it. If the AEAT asks for a pause, it answers at once and goes on sending by itself (`sending.continues`): look at `status` a minute later. In production the user also confirms in the program's window. The invoice exists even if sending failed: never issue it again under another requestId.",
             with(
                 invoice_request(),
-                json!({ "send": flag("false records and queues without sending"), "wait": flag("Wait out the AEAT's pause") }),
+                json!({
+                    "send": flag("false: a real invoice is recorded and waits for `send`; a test invoice stays on this computer and is never sent"),
+                    "wait": flag("Wait out the AEAT's pause before answering"),
+                }),
             ),
             REQUEST_NEEDS,
             false,
@@ -293,7 +297,7 @@ fn invoicing() -> Vec<Tool> {
         ),
         tool(
             "send",
-            "Sends what is pending to the AEAT. Answers ok also when the AEAT was not reached: read pending, problems and error. While anything is pending, repeat at least every hour.",
+            "Sends what is pending to the AEAT. Answers ok also when the AEAT was not reached: read pending, problems and error. With `continues` it goes on by itself after the AEAT's pause. While anything is pending, repeat at least every hour.",
             json!({ "environment": environment(), "wait": flag("Wait out the AEAT's pause") }),
             &["environment"],
             false,
@@ -331,6 +335,30 @@ fn command(args: &[&str], input: Option<&Value>) -> Value {
     };
     let answer = run().ok().and_then(|out| serde_json::from_slice(&out).ok());
     answer.unwrap_or_else(|| refusal("store", "no_answer", "el programa no ha respondido; repita la misma petición"))
+}
+
+/// Whether this answer says that the AEAT, or another sender, only asks to wait.
+fn on_hold(sending: &Value) -> bool {
+    sending.get("retryAfterSeconds").is_some_and(Value::is_i64) || sending.get("alreadySending") == Some(&Value::Bool(true))
+}
+
+/// The AEAT asks for a pause between messages, of a minute as a rule: too long for a client that waits for its answer. So the
+/// answer goes out now, and a process of its own sends the rest. `path` is where the answer tells of the sending.
+fn go_on(environment: &str, path: &str, mut answer: Value) -> Value {
+    let Some(sending) = answer.pointer_mut(path).filter(|sending| on_hold(sending)) else { return answer };
+    let started = std::env::current_exe().and_then(|program| {
+        let quiet = [Stdio::null(), Stdio::null(), Stdio::null()];
+        let [stdin, stdout, stderr] = quiet;
+        let mut command = Command::new(program);
+        command.args(["flush", environment, "--wait"]).env(window::WINDOWS_ONLY, "1");
+        command.stdin(stdin).stdout(stdout).stderr(stderr).spawn()
+    });
+    if let (Ok(mut child), Some(sending)) = (started, sending.as_object_mut()) {
+        sending.insert("continues".to_owned(), Value::Bool(true));
+        // Somebody has to take its end in; the server does not wait for it.
+        std::thread::spawn(move || child.wait().map(drop).unwrap_or_default());
+    }
+    answer
 }
 
 fn refusal(class: &str, code: &str, message: &str) -> Value {
@@ -372,16 +400,47 @@ fn real(arguments: &Value) -> bool {
     field(arguments, "/environment") == "production"
 }
 
+/// Lines of the invoice that the window has room for.
+const MOST_LINES: usize = 8;
+
+/// The beginning of a long description.
+fn short(text: &str) -> String {
+    const MOST: usize = 60;
+    let cut: String = text.chars().take(MOST).collect();
+    if cut.len() == text.len() { cut } else { format!("{cut}…") }
+}
+
 /// What the person reads before a real invoice: what `issue --check` computed, its warnings included.
 fn to_issue(check: &Value, arguments: &Value, send: bool) -> String {
     let customer = check.pointer("/result/customer").and_then(Value::as_str).unwrap_or("sin cliente (simplificada)");
+    let list = |path: &str| check.pointer(path).and_then(Value::as_array).cloned().unwrap_or_default();
+    // The identification alone: the address is in the preview.
+    let id = field(check, "/result/customerDetails/0");
+    let customer = if id.is_empty() { customer.to_owned() } else { format!("{customer}, {id}") };
+    let operated = field(check, "/result/operationDate");
+    let operated = if operated.is_empty() { String::new() } else { format!("\nFecha de la operación: {operated}") };
+    let lines = list("/result/lines");
+    let mut shown: Vec<String> = lines
+        .iter()
+        .take(MOST_LINES)
+        .map(|line| {
+            let (quantity, amount) = (field(line, "/quantity"), field(line, "/amount/text"));
+            format!("· {quantity} × {}: {amount}", short(field(line, "/description")))
+        })
+        .collect();
+    let more = lines.len().saturating_sub(MOST_LINES);
+    shown.extend((more > 0).then(|| format!("· y {more} más")));
+    let sums = list("/result/summary");
+    let sums = sums.iter().filter(|sum| field(sum, "/label") != "Total factura");
+    let sums: Vec<String> = sums.map(|sum| format!("{}: {}", field(sum, "/label"), field(sum, "/text"))).collect();
+    let (shown, sums) = (shown.join("\n"), sums.join("\n"));
     let corrects = arguments.pointer("/corrects/number").and_then(Value::as_str);
     let corrects = corrects.map(|n| format!("\nRectifica: {n}")).unwrap_or_default();
     let pay = check.pointer("/result/payment/lines").and_then(Value::as_array).into_iter().flatten();
     let pay: String = pay.filter_map(Value::as_str).flat_map(|line| ["\n", line]).collect();
     let mut question = format!(
-        "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}\nCliente: {customer}{corrects}\nTotal: {}\nA pagar: {}{pay}\n\nQueda \
-         registrada en VERI*FACTU{}.",
+        "Expedir una factura REAL\n\nNúmero: {}\nFecha: {}{operated}\nCliente: {customer}{corrects}\n\n{shown}\n\n{sums}\nTotal: {}\nA \
+         pagar: {}{pay}\n\nQueda registrada en VERI*FACTU{}.",
         field(check, "/result/number"),
         field(check, "/result/issueDate"),
         euros(check, "/result/totals/totalCents"),
@@ -405,7 +464,7 @@ fn issue(mut arguments: Map<String, Value>) -> Value {
     let wait = flags("wait", &mut arguments, false);
     let mut args = vec!["issue"];
     args.extend((!send).then_some("--no-send"));
-    args.extend(wait.then_some("--wait"));
+    args.push(if wait { "--wait" } else { "--no-wait" });
     let mut arguments = Value::Object(arguments);
     let listed = || command(&["invoices", "production"], None);
     if real(&arguments) && !recorded(&listed(), "/result/invoices", field(&arguments, "/requestId"), None) {
@@ -425,7 +484,8 @@ fn issue(mut arguments: Map<String, Value>) -> Value {
             return no;
         }
     }
-    command(&args, Some(&arguments))
+    let answer = command(&args, Some(&arguments));
+    go_on(field(&arguments, "/environment"), "/result/sending", answer)
 }
 
 fn cancel(arguments: &Value) -> Value {
@@ -436,7 +496,9 @@ fn cancel(arguments: &Value) -> Value {
         let shown = command(&["show", "production", number], None);
         let of = if ok(&shown) {
             let customer = shown.pointer("/result/customer").and_then(Value::as_str).unwrap_or("sin cliente (simplificada)");
-            format!("Cliente: {customer}\nTotal: {}", euros(&shown, "/result/totals/totalCents"))
+            let id = field(&shown, "/result/document/customer/lines/0");
+            let id = if id.is_empty() { String::new() } else { format!(", {id}") };
+            format!("Cliente: {customer}{id}\nTotal: {}", euros(&shown, "/result/totals/totalCents"))
         } else {
             "Esta factura no la ha impreso este programa: no tiene aquí su cliente ni su total.".to_owned()
         };
@@ -515,7 +577,7 @@ fn call(name: &str, mut arguments: Map<String, Value>) -> Option<Value> {
             let environment = environment(&arguments);
             let wait = (arguments.get("wait") == Some(&Value::Bool(true))).then_some("--wait");
             let args: Vec<&str> = ["flush", &environment].into_iter().chain(wait).collect();
-            command(&args, None)
+            go_on(&environment, "/result", command(&args, None))
         }
         _ => return None,
     })
@@ -748,10 +810,32 @@ mod tests {
     fn the_window_shows_the_warnings_of_the_check() {
         let check = json!({ "result": { "number": "B20260017", "issueDate": "2026-12-29", "warnings": ["se lee de dos maneras"],
                                         "totals": { "totalCents": 12100, "payableCents": 12100 },
+                                        "customer": "CLIENTE", "customerDetails": ["NIF 89890002E", "Calle Inventada 2"],
+                                        "operationDate": "2026-12-01",
+                                        "lines": [{ "description": "Consultoría", "quantity": "2,5", "amount": { "text": "100,00 €" } }],
+                                        "summary": [{ "label": "IVA 21 %", "text": "21,00 €" }],
                                         "payment": { "lines": ["IBAN  ES82 0000 0000 0000 0000 0000"] } } });
         let question = to_issue(&check, &json!({}), true);
-        assert!(question.contains("B20260017") && question.contains("sin cliente"), "{question}");
+        for said in
+            ["B20260017", "CLIENTE, NIF 89890002E", "operación: 2026-12-01", "· 2,5 × Consultoría: 100,00 €", "IVA 21 %: 21"]
+        {
+            assert!(question.contains(said), "{said} in {question}");
+        }
+        assert!(to_issue(&json!({}), &json!({}), true).contains("sin cliente"));
         assert!(question.ends_with("Atención: se lee de dos maneras"), "{question}");
         assert!(question.contains("\nIBAN  ES82 0000"), "{question}");
+    }
+
+    #[test]
+    fn only_a_pause_is_waited_out_after_the_answer() {
+        for (sending, hold) in [
+            (json!({ "retryAfterSeconds": 40, "pending": 1 }), true),
+            (json!({ "alreadySending": true, "pending": 1 }), true),
+            (json!({ "retryAfterSeconds": null, "pending": 0 }), false),
+            (json!({ "error": { "class": "network" }, "pending": 1 }), false),
+            (json!({ "skipped": true }), false),
+        ] {
+            assert_eq!(on_hold(&sending), hold, "{sending}");
+        }
     }
 }

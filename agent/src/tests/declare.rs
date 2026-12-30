@@ -393,7 +393,7 @@ fn the_declaration_says_what_is_true_of_the_signer() {
 #[test]
 fn the_system_is_named_as_decided() {
     let text = draft().unwrap();
-    let said = ["Don Verifactu", "DV", "0.2.2", "https://github.com/denya/don-verifactu"];
+    let said = ["Don Verifactu", "DV", "0.2.3", "https://github.com/denya/don-verifactu"];
     assert!(said.iter().all(|s| text.contains(s)), "{text}");
 }
 
@@ -481,6 +481,8 @@ fn a_notice_that_did_not_leave_in_time_is_told_and_not_sent() {
 #[test]
 fn the_commitment_is_said_in_the_words_of_the_norms() {
     let words = [
+        // Review of 30 December: until VERI*FACTU is compulsory, nobody has to stay (the AEAT's FAQ).
+        "hasta el 6 de octubre de 2028 es un período de prueba: se puede dejar en cualquier momento",
         "hasta el 31 de diciembre del año del primer envío real y de cada año posterior en que se siga usando",
         "«se prolongará, al menos, hasta la finalización del año natural en el que se haya producido, de forma efectiva, el primer envío»",
         "«al menos hasta el final del último año en que haya funcionado como tal»",
@@ -501,7 +503,9 @@ fn the_commitment_is_said_in_the_words_of_the_norms() {
     for said in [refused, asked.into_inner(), step] {
         assert!(words.iter().all(|w| said.contains(w)), "{said}");
     }
-    assert!(crate::HELP.contains("primer envío real"));
+    assert!(crate::HELP.contains("primer envío real") && crate::HELP.contains("6 de octubre de 2028"));
+    // Whom the program is not for is asked before anything is set up.
+    assert!(["SII", "Navarra"].iter().all(|w| crate::next_step("setup")["what"].as_str().unwrap().contains(w)));
 }
 
 /// Review round 3: a missing «role» was answered in English, as a fault of the JSON.

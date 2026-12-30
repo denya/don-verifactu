@@ -69,6 +69,9 @@ fn drawing(home: &Path, document: &Document) -> Result<Option<Drawing>, Fail> {
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
     let lost = || Fail::new(Class::Store, "no_folder", "sin carpeta");
     let (dir, name) = (path.parent().ok_or_else(lost)?, path.file_name().and_then(|n| n.to_str()).ok_or_else(lost)?);
+    if fs::read(path).is_ok_and(|held| held == bytes) {
+        return Ok(());
+    }
     fs::create_dir_all(dir)?;
     write(dir, name, bytes)
 }

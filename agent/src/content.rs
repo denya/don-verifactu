@@ -29,7 +29,7 @@ fn day(iso: &str) -> String {
 }
 
 /// `21 %` or `7,5 %` from basis points.
-fn percent(bps: u32) -> String {
+pub(crate) fn percent(bps: u32) -> String {
     let (whole, rest) = (bps / 100, bps % 100);
     if rest == 0 { format!("{whole} %") } else { format!("{whole},{} %", format!("{rest:02}").trim_end_matches('0')) }
 }
@@ -306,6 +306,17 @@ fn paragraphs(document: &Document) -> Vec<Paragraph> {
         }
         all.push(said(Kind::Cause, format!("Rectificación por diferencias ({}).", reason(invoice.kind))));
         all.push(said(Kind::Cause, "Los importes de esta factura se suman a los de la factura rectificada.".to_owned()));
+    }
+    for item in &document.items {
+        if let (Some(base), Some(rate)) = (item.unpaid_base_cents, item.rate_bps) {
+            let what = if base > 0 {
+                "La base no cambia: se rebaja solo la cuota de IVA de lo no cobrado, sobre una base de"
+            } else {
+                "La base no cambia: se repercute de nuevo solo la cuota de IVA, sobre una base de"
+            };
+            let base = euros(base.saturating_abs());
+            all.push(said(Kind::Cause, format!("{what} {base} al {}.", percent(rate))));
+        }
     }
     all.extend(document.explanation.clone().map(|text| said(Kind::Explanation, text)));
     all.extend(mentions(document).into_iter().map(|text| said(Kind::Mention, text.to_owned())));

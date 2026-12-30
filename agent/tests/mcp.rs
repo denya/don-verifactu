@@ -208,6 +208,14 @@ fn from_nothing_to_a_test_invoice_and_its_pdf() {
     );
     assert_eq!(answers[0]["result"]["missing"], json!(["setup"]));
     let number = answers[3]["result"]["number"].as_str().unwrap().to_owned();
+    // What the person is shown before they say yes.
+    let shown = &answers[2]["result"];
+    assert_eq!(shown["customerDetails"], json!(["NIF 89890002E", "Calle del Cliente 2, 28013 Madrid"]));
+    assert_eq!((&shown["lines"][0]["amount"]["cents"], &shown["summary"][1]["cents"]), (&json!(10_000), &json!(2_100)));
+    // With no certificate it stays here for good, and nobody is told of an error.
+    assert_eq!(answers[3]["result"]["status"], "local", "{}", answers[3]);
+    assert_eq!((&answers[3]["result"]["sending"]["skipped"], answers[3]["result"]["sending"].get("error")), (&json!(true), None));
+    assert_eq!(answers[6]["result"]["pending"], 0);
     assert_eq!(answers[2]["result"]["number"], json!(number));
     assert!(fs::read(answers[3]["result"]["file"].as_str().unwrap()).unwrap().starts_with(b"%PDF"));
     assert_eq!(answers[6]["result"]["records"].as_array().unwrap().len(), 1);

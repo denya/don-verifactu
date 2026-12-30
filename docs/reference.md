@@ -29,6 +29,8 @@ verifactu flush production --wait                # sends what is pending
 
 The program's windows use `osascript` on macOS, PowerShell on Windows, and `zenity` or `kdialog` on Linux. If there is none, it asks in the terminal.
 
+The program is not for a taxpayer who keeps the VAT books through the SII, nor for one under the tax rules of the Basque Country or Navarre: VERI\*FACTU does not apply to them ([AEAT's FAQ, scope](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/cuestiones-generales-ambitos-aplicacion.html)). It does not know the taxes of the Canary Islands, Ceuta and Melilla either.
+
 Released builds: macOS and Linux on arm64 and x86_64, Windows on x86_64.
 
 ## Issuing and sending
@@ -37,10 +39,20 @@ Released builds: macOS and Linux on arm64 and x86_64, Windows on x86_64.
 
 - `verifactu issue --check` records nothing. It returns the number and the totals to show the person, and `approved`, which a real invoice must carry.
 - The command line has no confirmation window for each invoice. `verifactu mcp` opens one before a real invoice, correction or cancellation.
-- The PDF can exist even if sending failed. `status: accepted` means that the AEAT has the record. `queued` means that it is still pending.
+- `issue --check` also returns what the person should see before a yes: the customer's tax id and address (`customerDetails`), the lines, the sums and the date of the operation.
+- The PDF can exist even if sending failed. `status: accepted` means that the AEAT has the record. `queued` means that it is still pending. `local` is a test invoice made without a certificate or with `--no-send`: it stays on this computer and is never sent, not even with later ones.
+- The AEAT asks for a pause between messages, a minute as a rule. `issue` waits it out, for 75 seconds at most. `--wait` waits as long as it takes and `--no-wait` not at all. Through MCP the answer comes at once, with `"continues": true` in `sending`, and the program sends the rest by itself after the pause.
 - `issue` and `seal` are idempotent by `requestId`. After an error of class `network` or `store`, or no answer at all, repeat the same request. After `invalid_input`, `conflict` or `setup` nothing was recorded.
 - `flush` sends pending records straight to the AEAT and talks to nobody else. It answers `ok` even if the AEAT could not be reached: look at `pending`, `problems` and `error`.
 - The program runs only when it is called. While something is pending, the agent, the calling program or the person must run `flush` at least every hour (art. 16.4 Orden HAC/1177/2024).
+
+## Corrective invoices
+
+`issue` with `corrects` makes one, by differences. Its lines carry what changes.
+
+- **The date of the operation** is that of the invoice corrected ([AEAT's FAQ, billing procedures](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/procedimientos-facturacion.html)). The program takes it from its own records. For an invoice issued elsewhere it takes the issue date you give, and says so: if the supply was on another day, give `operationDate`.
+- **Unpaid invoices** (R3, and R2 when the customer is in insolvency) lower the tax and not the base, as in example 3 of the same FAQ: base 0, tax −210, total −210. A line has `unpaidBaseCents`, the unpaid amount without tax, in place of `unitPriceCents` ([example](../contracts/issue-unpaid.example.json)). The law sets conditions and time limits (art. 80.Tres and 80.Cuatro of Ley 37/1992) that the program cannot check. It names them in `warnings`.
+- A different customer or withholding from those of the invoice corrected gives a warning.
 
 ## Programs that number and print their own invoices
 
@@ -52,7 +64,7 @@ Such a program uses `seal` and `cancel` in place of `issue`. It prints the retur
 
 The built-in font has Latin, Greek and Cyrillic. For Chinese, Japanese, Korean and other scripts that need no shaping, name a font file in `fonts`. Arabic, Hebrew, Indic scripts and Thai are not drawn.
 
-To draw the invoice yourself, or have an agent do it, issue with `"pdf": false`. The answer's [`document`](../contracts/document.example.json) has every text, every sum and the QR code. `verifactu check-pdf <number> <file>` compares the result with the record. It needs poppler (`pdftotext`, `pdftoppm`).
+To draw the invoice yourself, or have an agent do it, issue with `"pdf": false`. The answer's [`document`](../contracts/document.example.json) has every text, every sum and the QR code. `verifactu check-pdf <number> <file>` compares the result with the record, and also with what is only on paper: IBAN, due date, reference, quantities and notes. `notChecked` lists the rest. It needs poppler (`pdftotext`, `pdftoppm`).
 
 The QR code on an invoice points to the AEAT. A QR code alone does not tell you that the AEAT accepted the record.
 
@@ -86,7 +98,9 @@ Nothing is registered or uploaded. The declaration stays on your computer, and `
 
 ## The commitment
 
-Going live is a commitment until 31 December of the year of the first real sending, and of each later year in which the program is still used.
+**Until 6 October 2028** there is none. The AEAT calls the time before VERI\*FACTU becomes compulsory a trial period, in which you may stop sending records and issue invoices with another system ([FAQ](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes.html?faqId=e27c77fe52572910VgnVCM100000dc381e0aRCRD), read on 30 December 2026; the date is that of RDL 43/2026).
+
+**From then on**, using VERI\*FACTU is a commitment until 31 December of the year of the first real sending, and of each later year in which the program is still used.
 
 - Art. 16.5 RD 1007/2023: the option «se prolongará, al menos, hasta la finalización del año natural en el que se haya producido, de forma efectiva, el primer envío».
 - Art. 17.2 Orden HAC/1177/2024: it is kept «al menos hasta el final del último año en que haya funcionado como tal».
@@ -96,6 +110,8 @@ The program refuses the real service until the person who issues the invoices ha
 After an update, run `declare`, `rehearse` and `go-live --accept` again. Each version needs its own declaration and its own accepted test. The macOS programs are signed and notarized, so an update reads the saved password without a question. If it was saved by one of the first releases, which were not signed, or by a program you built, macOS asks once in its own window: type the password of your Mac and choose «Always Allow».
 
 ## Leaving VERI\*FACTU
+
+Until 6 October 2028 you can simply stop and invoice with another program. After that, or if you want to tell the AEAT anyway, there is a notice.
 
 `verifactu leave --accept` (art. 17.3) asks the person and tells the AEAT that 31 December of this year is the last day.
 
@@ -107,7 +123,13 @@ The notice has no message of its own. It travels in the header of the messages t
 
 A record in `needs_review` is one of which this program cannot tell whether the AEAT holds it. Either the AEAT says that it already had the number, or it refused a repeat of a message whose first answer was lost.
 
-`flush` asks the AEAT and settles the record if it can. Otherwise a person looks at the AEAT's site and says what is there with `verifactu state`.
+`flush` asks the AEAT and settles the record if it can. Otherwise a person looks at the AEAT's site and says what is there with `verifactu state`. The record's `question` says what to look for, because it depends on the record:
+
+| The record is | `"held": true` only if the AEAT shows |
+|---|---|
+| an invoice | this invoice, with the same date and total |
+| a correction | the invoice with the corrected data |
+| a cancellation | the invoice as «Anulada». If it is there and not cancelled, the answer is `false` |
 
 ## Records that the AEAT cannot read
 
@@ -145,4 +167,4 @@ None of this shows that the program complies with the law.
 - **Proved, about the model, for every sequence of events in it:** a sealed record is never changed or dropped; the chain verifies; a request seals once; a record is sent with the bytes that were sealed, in order, except after a message that the AEAT cannot read; it counts as held by the AEAT only if an answer, a look-up or a person said so; numbers given by `issue` leave no gap; nothing goes into the real environment without a declaration, an accepted test and the person's yes, nor after the year of a notice to leave that went out.
 - **Tested, not proved:** that the Rust code does what the model does. Eight tests make thousands of random steps in both and compare the states.
 - **Shown not to hold:** the hash covers neither the description nor the customer nor the lines (the AEAT defines it so), and whoever can write the files can redo the end of the chain.
-- **Outside:** whether our reading of the law is right, what the AEAT's servers do, SHA-256, TLS, the disk, the clock, the operating system and the compilers. [formal/README.md](../formal/README.md) has the full list.
+- **Outside:** whether our reading of the law is right, what the AEAT's servers do, SHA-256, TLS, the disk, the clock, the operating system and the compilers. Neither does the model know the test invoices that stay on this computer (`local`): only tests cover them. [formal/README.md](../formal/README.md) has the full list.

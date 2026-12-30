@@ -38,10 +38,11 @@ pub(crate) struct Report {
     pub(crate) differences: Vec<Difference>,
     /// Why something could not be read.
     pub(crate) unreadable: Vec<String>,
-    pub(crate) not_checked: [&'static str; 3],
+    pub(crate) not_checked: [&'static str; 4],
 }
 
-const NOT_CHECKED: [&str; 3] = [
+const NOT_CHECKED: [&str; 4] = [
+    "el logotipo, los colores y los datos de contacto del emisor",
     "que la página no diga además algo que contradiga lo comprobado: solo se mira que cada cosa esté",
     "el tamaño, la posición y el margen del código QR, ni que las palabras junto a él no sean menores que las demás",
     "que el código QR esté una sola vez: solo se lee la primera página",
@@ -116,6 +117,36 @@ fn dates(date: &Dated) -> Vec<String> {
     ['/', '-', '.'].map(|by| format!("{day}{by}{month}{by}{year}")).into_iter().chain([date.date.clone()]).collect()
 }
 
+/// A quantity as an invoice may write it: «2,5», «2.50», «1.000». `shown` has a decimal comma.
+fn quantities(shown: &str) -> Vec<String> {
+    let (whole, decimals) = shown.split_once(',').unwrap_or((shown, ""));
+    let decimals = decimals.trim_end_matches('0');
+    let mut grouped = String::new();
+    for (i, digit) in whole.chars().enumerate() {
+        if i > 0 && whole.len().saturating_sub(i) % 3 == 0 {
+            grouped.push(' ');
+        }
+        grouped.push(digit);
+    }
+    let mut said = Vec::new();
+    for whole in [whole.to_owned(), grouped.clone(), grouped.replace(' ', "."), grouped.replace(' ', ",")] {
+        for length in decimals.len()..=3 {
+            let ending = format!("{decimals:0<length$}");
+            let marks: &[char] = if ending.is_empty() { &[' '] } else { &[',', '.'] };
+            said.extend(marks.iter().map(|mark| format!("{whole}{mark}{ending}").trim_end().to_owned()));
+        }
+    }
+    said.sort();
+    said.dedup();
+    said
+}
+
+/// The date in «Vencimiento  29/12/2026», as `dates` takes it.
+fn due(text: &str) -> Dated {
+    let date = text.split('/').rev().collect::<Vec<_>>().join("-");
+    Dated { date, text: text.to_owned() }
+}
+
 /// What of the record the texts of a PDF do not have. Each of the texts is one way of reading the same file.
 fn compare(content: &Content, texts: &[String]) -> Vec<Difference> {
     let squashed_texts: Vec<String> = texts.iter().map(|t| squashed(t)).collect();
@@ -160,6 +191,18 @@ fn compare(content: &Content, texts: &[String]) -> Vec<Difference> {
         if row.tax.ends_with('%') {
             missing(has(&row.tax), "rate", &row.tax);
         }
+        // One of something goes without saying.
+        if row.quantity != "1" {
+            missing(quantities(&row.quantity).iter().any(|q| has_word(q)), "quantity", &row.quantity);
+        }
+    }
+    for line in content.payment.iter().flat_map(|payment| &payment.lines) {
+        let (label, said) = line.split_once("  ").unwrap_or(("", line));
+        let there = if label == "Vencimiento" { dates(&due(said)).iter().any(|d| has_word(d)) } else { has(said) };
+        missing(there, "payment", line);
+    }
+    for note in &content.notes {
+        missing(has(note), "note", note);
     }
     for sum in content.summary.iter().chain([&content.total]) {
         missing(shown.contains(&sum.cents), "total", &format!("{}: {}", sum.label, sum.text));
@@ -270,6 +313,14 @@ mod tests {
         let read = amounts("1.234,56 € | 1,234.56 | -50,00 | −0,05 € | -€7,00 | 12\u{a0}345,00 | 21 % | 2.026 | 1.5 | 3,000");
         assert_eq!(read, BTreeSet::from([123_456, -5000, -5, -700, 1_234_500]));
         assert!(amounts("1.234.56 y 29.12.2026").is_empty());
+    }
+
+    #[test]
+    fn a_quantity_is_read_in_the_ways_it_is_written() {
+        for (shown, written) in [("2,5", "2,5 h"), ("2,5", "x 2.50"), ("1000", "1.000 uds"), ("1000", "1,000.00"), ("3", "3")] {
+            assert!(quantities(shown).iter().any(|q| whole(written, q)), "{shown} in {written}: {:?}", quantities(shown));
+        }
+        assert!(!quantities("2,5").iter().any(|q| whole("12,5 y 2,75", q)));
     }
 
     #[test]

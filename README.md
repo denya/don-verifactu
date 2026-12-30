@@ -57,7 +57,7 @@ Point your phone at the QR code, or [open the AEAT page it leads to](https://pre
 ## What it does
 
 - **Works with any agent or accounting program,** through MCP or a command line that speaks JSON. A program that numbers and prints its own invoices uses `seal`, which records them and returns the QR code.
-- **You approve each real invoice.** The agent shows you the number, customer and total. Through MCP the program asks you again in its own window.
+- **You approve each real invoice.** The agent shows you the number, customer, lines and total. Through MCP the program asks you again in its own window.
 - **Your PDF.** Add a logo, a colour and an IBAN. Or the agent draws its own design, and `check-pdf` compares it with the record.
 - **Simplified invoices, IRPF, reverse charge, exemptions, customers abroad.**
 - **macOS, Linux and Windows.** The macOS program is signed and notarized by Apple.
@@ -70,7 +70,7 @@ This does not show that the program complies with the law.
 
 ## Try it without consequences
 
-A test invoice needs no certificate and is marked as a test. Say "do not send" and nothing leaves your computer. The next level is the AEAT's test service, with your certificate. The third is real.
+A test invoice needs no certificate and is marked as a test. Made without one, or with "do not send", it never leaves your computer. The next level is the AEAT's test service, with your certificate. The third is real.
 
 ## Go real in four steps
 
@@ -81,7 +81,9 @@ Say "I want to issue real invoices". The agent leads, and the program opens a wi
 3. **Test.** The agent sends a made-up invoice to the AEAT's test service.
 4. **On.** You confirm, and the next invoice can be real.
 
-Once on, VERI\*FACTU stays on until 31 December of each year in which you use it. After an update, repeat steps 2 to 4.
+Until 6 October 2028 you can stop whenever you like: the AEAT calls it a [trial period](docs/reference.md#the-commitment). From then on, VERI\*FACTU stays on until 31 December of each year in which you use it.
+
+After an update, repeat steps 2 to 4.
 
 ## Where your invoices are kept
 
@@ -115,12 +117,12 @@ The program does not remember which series you prefer. Have your agent note it, 
 - What the agent reads (customers, tax ids, amounts) goes to its provider.
 - Never type the certificate password into the chat.
 - It runs on your computer. ChatGPT in a browser cannot run it, and a cloud machine is for [test invoices only](docs/cloud.md).
-- Not for the Canary Islands, Ceuta or Melilla.
+- Not for you if you keep your VAT books through the SII, or are taxed by the Basque Country, Navarre, the Canary Islands, Ceuta or Melilla.
 - If the AEAT cannot be reached, the record waits, and nothing sends it later by itself. Ask the agent to send what is pending.
 
 ## En español
 
-Pide una factura a tu agente de IA y la tienes: numerada, en PDF con el código QR, registrada en VERI\*FACTU y enviada a la AEAT desde tu ordenador con tu propio certificado. Para autónomos y pequeñas empresas (sin Canarias, Ceuta ni Melilla). Sin suscripción y sin servidores nuestros. Código abierto.
+Pide una factura a tu agente de IA y la tienes: numerada, en PDF con el código QR, registrada en VERI\*FACTU y enviada a la AEAT desde tu ordenador con tu propio certificado. Para autónomos y pequeñas empresas, salvo quien está en el SII o tributa en el País Vasco, Navarra, Canarias, Ceuta o Melilla. Sin suscripción y sin servidores nuestros. Código abierto.
 
 Pega esto en Claude Code, Codex, Claude Desktop o la app de escritorio de ChatGPT:
 
@@ -131,7 +133,7 @@ conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba.
 
 Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
 
-Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado, la declaración responsable y un envío de prueba.
+Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado, la declaración responsable y un envío de prueba. Hasta el 6 de octubre de 2028 puedes dejarlo en cualquier momento.
 
 Las facturas se guardan en una carpeta de tu ordenador: haz copia y no sigas nunca desde una copia antigua. Si ya facturas con otro programa, usa aquí otra serie o di el último número de la tuya. Los requisitos: [CONFORMITY.md](CONFORMITY.md).
 

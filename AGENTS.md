@@ -30,7 +30,7 @@ Another MCP client: command = the full path of `verifactu`, arguments `["mcp"]`.
 
 ## 3. A first test invoice, without a certificate
 
-Do not wait for the new session: the commands work now. Follow [skills/verifactu/SKILL.md](skills/verifactu/SKILL.md); its hard rules hold through MCP too. Ask who issues (tax id, name as the AEAT has it, postal address), run `setup`, make a test invoice and give the person the path of its PDF. One installation serves one taxpayer, so never set it up with made-up data. To look without anybody's data: `sh scripts/try.sh`, which keeps everything in `target/trial`.
+Do not wait for the new session: the commands work now. Follow [skills/verifactu/SKILL.md](skills/verifactu/SKILL.md); its hard rules hold through MCP too. Ask who issues (tax id, name as the AEAT has it, postal address), and whether they keep their VAT books through the SII or are taxed by the Basque Country, Navarre, the Canary Islands, Ceuta or Melilla: the program is not for them. Then run `setup`, make a test invoice and give the person the path of its PDF. One installation serves one taxpayer, so never set it up with made-up data. To look without anybody's data: `sh scripts/try.sh`, which keeps everything in `target/trial`.
 
 ## 4. Lead the person to real invoices
 

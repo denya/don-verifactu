@@ -15,6 +15,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use read_fonts::{FontRef, TableProvider as _};
 use subsetter::GlyphRemapper;
 
+use crate::config::own_name;
 use crate::content::{Content, Party, Row, Sum, of};
 use crate::fail::{Class, Fail};
 use crate::fonts::{self, Fonts};
@@ -917,12 +918,16 @@ pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
             fs::create_dir_all(&aside)?;
             let name = path.file_stem().and_then(|n| n.to_str()).ok_or_else(|| broken("sin nombre"))?;
             let digest: String = sha256(&old).chars().take(12).collect();
-            fs::rename(path, aside.join(format!("{name}~{digest}.pdf")))?;
+            match fs::rename(path, aside.join(format!("{name}~{digest}.pdf"))) {
+                // The same request at the same moment has just put it aside.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                moved => moved?,
+            }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let next = path.with_extension(format!("pdf.{}.tmp", std::process::id()));
+    let next = path.with_extension(own_name("pdf"));
     let mut file = File::create(&next)?;
     file.write_all(bytes)?;
     file.sync_all()?;

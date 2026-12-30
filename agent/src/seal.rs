@@ -30,6 +30,10 @@ fn history(journal: &Journal, id: &InvoiceId) -> Result<History, Fail> {
             h.held = e.record.operation == Operation::Alta;
             h.cancelled = e.record.operation == Operation::Cancel;
         }
+        // Nobody is to be asked about a test record that stays here.
+        if e.status == Status::Local {
+            h.cancelled = e.record.operation == Operation::Cancel;
+        }
         // Refused because the AEAT holds another record of the same invoice.
         if e.code.as_deref() == Some(DUPLICATE) {
             h.held = true;
@@ -40,6 +44,11 @@ fn history(journal: &Journal, id: &InvoiceId) -> Result<History, Fail> {
 }
 
 impl History {
+    /// Its records stay on this computer: those that follow stay too.
+    fn here(&self) -> bool {
+        matches!(self.last, Some((_, Status::Local)))
+    }
+
     /// The state of the invoice, once the AEAT has answered about all its records.
     fn settled(&self) -> Result<(Operation, Status), Fail> {
         match self.last {
@@ -51,6 +60,13 @@ impl History {
             Some(last) => Ok(last),
         }
     }
+}
+
+/// Keeps test records on this computer for good: those of `which` that have not left. The real environment has none.
+pub(crate) fn keep_here(journal: &mut Journal, env: Env, which: impl Fn(&Entry) -> bool, now: i64) -> Result<(), Fail> {
+    let records: Vec<usize> =
+        journal.entries.iter().filter(|e| env == Env::Test && e.never_left() && which(e)).map(|e| e.record.seq).collect();
+    if records.is_empty() { Ok(()) } else { journal.append(Event::KeptHere { at: now, records }) }
 }
 
 /// The record already sealed for this request, if any.
@@ -72,6 +88,8 @@ struct New {
     stamp: Stamp,
     sealed: Sealed,
     document: Option<serde_json::Value>,
+    /// It follows a test record that stays on this computer, and stays too.
+    here: bool,
 }
 
 fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
@@ -94,7 +112,11 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
     if recompute(&record.xml).map(|(own, _)| own) != Named::of(&record) {
         return Err(Fail::new(Class::Store, "self_check", "el registro no reproduce su huella; no se ha guardado"));
     }
+    let seq = record.seq;
     journal.append(Event::Sealed { record })?;
+    if new.here {
+        journal.append(Event::KeptHere { at: new.stamp.unix(), records: vec![seq] })?;
+    }
     journal.entries.last().cloned().ok_or_else(|| Fail::new(Class::Store, "io", "el registro no se ha guardado"))
 }
 
@@ -226,8 +248,8 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
     let sealed = seal(&alta, correction, &software, previous.as_ref(), &reference(journal)?, stamp);
     let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
     let request_id = request.request_id;
-    let operation = Operation::Alta;
-    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, series, stamp, sealed, document: None })))
+    let (operation, here) = (Operation::Alta, history.here());
+    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, series, stamp, sealed, document: None, here })))
 }
 
 /// Seals the cancellation of an invoice that should not have been issued.
@@ -248,9 +270,9 @@ pub(crate) fn cancel(journal: &mut Journal, config: &Config, request: CancelRequ
     let software = config.software(request.environment)?;
     let sealed = seal_cancellation(&id, (prior, rejected), &software, previous.as_ref(), &reference(journal)?, stamp);
     let request_id = request.request_id;
-    let operation = Operation::Cancel;
+    let (operation, here) = (Operation::Cancel, history.here());
     let series = series::of_invoice(journal, &request.number);
-    store(journal, New { request_id, digest, operation, qr_url: None, series, stamp, sealed, document: None })
+    store(journal, New { request_id, digest, operation, qr_url: None, series, stamp, sealed, document: None, here })
 }
 
 /// Settles a record that the program cannot settle, with what a person has seen at the AEAT.

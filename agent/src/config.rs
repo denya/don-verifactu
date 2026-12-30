@@ -2,6 +2,7 @@
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use verifactu_core::{Nif, Software, Text};
@@ -32,9 +33,15 @@ pub(crate) fn save_address(home: &Path, address: &str) -> Result<(), Fail> {
     write(home, "issuer.json", &serde_json::to_vec_pretty(&Printed { address: address.to_owned() })?)
 }
 
+/// A name that no other write uses, of this process or of another one that writes the same file at the same time.
+pub(crate) fn own_name(name: &str) -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    format!("{name}.{}-{}.new", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Replaces a file of the installation: it is there whole or as it was.
 pub(crate) fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
-    let next = home.join(format!("{name}.new"));
+    let next = home.join(own_name(name));
     let mut file = File::create(&next)?;
     file.write_all(bytes)?;
     file.sync_all()?;

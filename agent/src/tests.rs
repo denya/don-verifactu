@@ -644,6 +644,40 @@ fn a_cancellation_is_looked_up_in_the_month_of_the_operation_too() {
     assert_eq!(status(&t.0, 1), Status::Accepted);
 }
 
+/// Review of 30 December: for a cancellation the person was asked whether the invoice «is there», and a yes made it cancelled.
+#[test]
+fn the_question_to_the_person_is_that_of_the_operation() {
+    let t = Temp::new("question");
+    issue(&t.0, "F-1");
+    let asked = |seq: usize| crate::describe(&Journal::open(&t.0).unwrap().entries[seq])["question"].clone();
+    assert_eq!(asked(0), Value::Null);
+    send(&t.0, &Pretend::says(DUPLICATE), NOW).unwrap();
+    assert!(asked(0).as_str().unwrap().starts_with("¿Consta la factura F-1 del 2026-12-29 con el mismo total, 121.00 euros?"));
+    let mut journal = Journal::open(&t.0).unwrap();
+    let said = serde_json::from_value(json!({ "requestId": "F-1", "environment": "test", "held": true })).unwrap();
+    seal::state(&mut journal, &said, NOW).unwrap();
+    drop(journal);
+    correct(&t.0, "F-1", "again").unwrap();
+    send(&t.0, &Pretend::fails(Class::Network, "no_answer"), NOW + 100).unwrap_err();
+    send(&t.0, &Pretend::says(REJECTED), NOW + 200).unwrap();
+    assert!(asked(1).as_str().unwrap().contains("con los datos ya corregidos"), "{}", asked(1));
+    let said = serde_json::from_value(json!({ "requestId": "again", "environment": "test", "held": true })).unwrap();
+    seal::state(&mut Journal::open(&t.0).unwrap(), &said, NOW).unwrap();
+    cancel(&t.0, "F-1", "gone").unwrap();
+    send(&t.0, &Pretend::says(CANCELLED), NOW + 400).unwrap();
+    assert!(asked(2).as_str().unwrap().starts_with("¿Consta como anulada la factura F-1"), "{}", asked(2));
+}
+
+#[test]
+fn patience_runs_out() {
+    let mut none = crate::Patience::NONE;
+    assert!(none.wait(0) && !none.wait(1));
+    let mut short = crate::Patience::SHORT;
+    assert!(!short.wait(76) && short == crate::Patience::SHORT);
+    // The AEAT asks for a minute as a rule, and a message is given another one to be answered.
+    assert!(short.wait(1) && short != crate::Patience::SHORT);
+}
+
 #[test]
 fn a_person_settles_what_the_program_cannot() {
     let t = Temp::new("person");

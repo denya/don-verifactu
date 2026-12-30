@@ -39,7 +39,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use config::{Config, Issuer};
 use consent::Ask;
@@ -50,12 +50,19 @@ use issue::{Document, IssueRequest};
 use journal::{Entry, Journal, Operation, Status};
 use send::{Aeat, Turn};
 
-/// What going live commits to, in the words of art. 16.5 RD 1007/2023 and art. 17.2 Orden HAC/1177/2024.
-const COMMITMENT: &str = "el sistema se usa como VERI*FACTU hasta el 31 de diciembre del año del primer envío real y de cada \
-                          año posterior en que se siga usando: la opción «se prolongará, al menos, hasta la finalización del año \
-                          natural en el que se haya producido, de forma efectiva, el primer envío» (art. 16.5 RD 1007/2023) y se \
-                          mantiene «al menos hasta el final del último año en que haya funcionado como tal» (art. 17.2 Orden \
-                          HAC/1177/2024)";
+/// What going live commits to: until VERI\*FACTU is compulsory, what the AEAT says of the trial period (its FAQ, 10 December
+/// 2026; the day is that of RDL 43/2026); then, art. 16.5 RD 1007/2023 and art. 17.2 Orden HAC/1177/2024 in their words.
+const COMMITMENT: &str = "hasta el 6 de octubre de 2028 es un período de prueba: se puede dejar en cualquier momento y facturar con \
+                          otro programa (preguntas frecuentes de la AEAT, 10-12-2026). Desde esa fecha, el sistema se usa como \
+                          VERI*FACTU hasta el 31 de diciembre del año del primer envío real y de cada año posterior en que se siga \
+                          usando: la opción «se prolongará, al menos, hasta la finalización del año natural en el que se haya \
+                          producido, de forma efectiva, el primer envío» (art. 16.5 RD 1007/2023) y se mantiene «al menos hasta \
+                          el final del último año en que haya funcionado como tal» (art. 17.2 Orden HAC/1177/2024)";
+
+/// Who this program is not for. The first two are outside VERI\*FACTU itself (FAQ of the AEAT, scope); the last three have
+/// taxes that this program does not know.
+const NOT_FOR: &str = "Este programa no es para quien lleva los libros de IVA por el SII, ni para quien tributa al País Vasco o a \
+                       Navarra, ni para Canarias, Ceuta o Melilla";
 
 const HELP: &str = "\
 verifactu <comando>
@@ -65,9 +72,11 @@ verifactu <comando>
                    persona, no el asistente
   doctor           qué falta para el entorno de pruebas y para el real
   info             versión, emisor y si el entorno real está abierto; no usa la red ni el certificado
-  issue [--check] [--no-send] [--wait]   numera, calcula, registra, escribe el PDF y remite una factura
+  issue [--check] [--no-send] [--wait | --no-wait]   numera, calcula, registra, escribe el PDF y remite una factura
                    (contracts/issue.example.json); con --check solo la comprueba y calcula, y da «approved», que una
-                   factura real tiene que llevar
+                   factura real tiene que llevar. Si la AEAT pide una pausa corta entre envíos, la espera; --wait espera
+                   lo que haga falta y --no-wait nada. Con --no-send una factura real queda pendiente de envío; una de
+                   prueba, como cualquiera hecha sin certificado, se queda en este equipo y no se envía nunca
   style            lee {\"logo\",\"accent\",\"iban\",\"email\",\"phone\",\"fonts\"} y con ello viste las facturas que se expidan desde ahora
                    (sustituye lo anterior; {} lo quita todo). Nada de esto entra en el registro VERI*FACTU
   invoices <test|production>         las facturas expedidas con «issue»
@@ -83,8 +92,9 @@ verifactu <comando>
   verify <test|production>           recalcula la cadena completa
   declare [--accept]   lee {\"name\",\"nif\",\"address\",\"place\",\"role\",\"contact\"} del productor y muestra la declaración responsable;
                    con --accept el programa pregunta a la persona en un diálogo (o en el terminal) si la firma
-  go-live --accept                   pregunta a la persona si abre el entorno real; compromete hasta el 31 de diciembre
-                   del año del primer envío real y de cada año posterior en que se siga usando
+  go-live --accept                   pregunta a la persona si abre el entorno real. Hasta el 6 de octubre de 2028 es un
+                   período de prueba y se puede dejar en cualquier momento; desde entonces, compromete hasta el 31 de
+                   diciembre del año del primer envío real y de cada año posterior en que se siga usando
   leave [--accept]                   pregunta a la persona y comunica a la AEAT que el 31 de diciembre de este año es el
                    último día como VERI*FACTU; el aviso viaja con el próximo registro que se envíe
   declaration      declaración responsable de esta versión
@@ -170,13 +180,39 @@ fn qr(url: &str) -> Result<Value, Fail> {
     }))
 }
 
+/// What a person is to look up at the AEAT about a record that the program cannot settle, and what each answer means.
+fn question(e: &Entry) -> String {
+    let r = &e.record;
+    let of = format!("la factura {} del {}", r.number, r.issue_date);
+    let total = r.xml.split("<sf:ImporteTotal>").nth(1).and_then(|rest| rest.split('<').next());
+    let total = total.map(|t| format!(", {t} euros")).unwrap_or_default();
+    let (looked, held) = if r.operation == Operation::Cancel {
+        (format!("¿Consta como anulada {of}?"), "solo si aparece «Anulada»; si aparece sin anular, o no aparece, «held»: false")
+    } else if r.xml.contains("<sf:Subsanacion>S</sf:Subsanacion>") {
+        (
+            format!("¿Consta {of} con los datos ya corregidos?"),
+            "solo si aparecen los datos corregidos; con los de antes, o si no aparece, «held»: false",
+        )
+    } else {
+        (
+            format!("¿Consta {of} con el mismo total{total}?"),
+            "solo si es esta misma factura; si no aparece, o es otra con ese número, «held»: false",
+        )
+    };
+    format!("{looked} Lo mira la persona en la sede de la AEAT, en la consulta de registros de VERI*FACTU. «held»: true, {held}")
+}
+
 fn describe(e: &Entry) -> Value {
     let r = &e.record;
-    json!({
+    let mut told = json!({
         "seq": r.seq, "requestId": r.request_id, "operation": r.operation, "number": r.number, "issueDate": r.issue_date,
         "sealedAt": r.sealed_at, "hash": r.hash, "qrUrl": r.qr_url,
         "status": e.status, "csv": e.csv, "errorCode": e.code, "errorMessage": e.message, "statedByPerson": e.stated,
-    })
+    });
+    if let (Some(told), Status::NeedsReview) = (told.as_object_mut(), e.status) {
+        told.insert("question".to_owned(), json!(question(e)));
+    }
+    told
 }
 
 fn sealed(e: &Entry) -> Result<Value, Fail> {
@@ -271,8 +307,29 @@ fn certificate_seen(config: &Config) -> Result<cert::Summary, Fail> {
 /// Messages that one `flush` sends at most, so that it always ends.
 const MAX_TURNS: usize = 30;
 
+/// Seconds that a command waits for the AEAT's pause, or for another sender, to be over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Patience(u64);
+
+impl Patience {
+    const NONE: Self = Self(0);
+    /// The pause that the AEAT usually asks for is of a minute. Longer than this, whoever called might give up.
+    const SHORT: Self = Self(75);
+    const LONG: Self = Self(u64::MAX);
+
+    /// Waits if there is patience left for it, and says whether it did.
+    fn wait(&mut self, seconds: u64) -> bool {
+        let Some(left) = self.0.checked_sub(seconds) else { return false };
+        if *self != Self::LONG {
+            self.0 = left;
+        }
+        std::thread::sleep(Duration::from_secs(seconds));
+        true
+    }
+}
+
 /// Sends what is pending. Whatever goes wrong with the AEAT is told next to what is still pending.
-fn flush(home: &Path, env: Env, wait: bool) -> Result<Value, Fail> {
+fn flush(home: &Path, env: Env, mut patience: Patience) -> Result<Value, Fail> {
     let config = Config::load(home)?;
     let dir = dir(home, env);
     let tell = |extra: Value| -> Result<Value, Fail> {
@@ -287,17 +344,19 @@ fn flush(home: &Path, env: Env, wait: bool) -> Result<Value, Fail> {
         return tell(json!({}));
     }
     let sender = File::options().write(true).create(true).truncate(false).open(dir.join("sender.lock"))?;
-    if sender.try_lock().is_err() {
-        return tell(json!({ "alreadySending": true }));
+    while sender.try_lock().is_err() {
+        if !patience.wait(1) {
+            return tell(json!({ "alreadySending": true }));
+        }
     }
-    match send_all(&config, &dir, env, wait) {
+    match send_all(&config, &dir, env, patience) {
         Ok(retry_after) => tell(json!({ "retryAfterSeconds": retry_after })),
         Err(e) => tell(json!({ "error": e })),
     }
 }
 
 /// Seconds to wait before going on, if something is left.
-fn send_all(config: &Config, dir: &Path, env: Env, wait: bool) -> Result<Option<i64>, Fail> {
+fn send_all(config: &Config, dir: &Path, env: Env, mut patience: Patience) -> Result<Option<i64>, Fail> {
     let (transport, _) = client(config, env)?;
     let mut turns = 0;
     let sent = loop {
@@ -307,7 +366,7 @@ fn send_all(config: &Config, dir: &Path, env: Env, wait: bool) -> Result<Option<
         match send::turn(dir, &config.issuer, &transport, unix()?) {
             Ok(Turn::Idle) => break Ok(None),
             Ok(Turn::Answered) => turns = usize::saturating_add(turns, 1),
-            Ok(Turn::Wait(seconds)) if wait => std::thread::sleep(Duration::from_secs(seconds.unsigned_abs())),
+            Ok(Turn::Wait(seconds)) if patience.wait(seconds.unsigned_abs()) => {}
             Ok(Turn::Wait(seconds)) => break Ok(Some(seconds)),
             // The AEAT is there and refuses the message: it can still be asked about the others.
             Err(e) if e.code == journal::REFUSED_MESSAGE => break Err(e),
@@ -334,7 +393,7 @@ fn problems(journal: &Journal) -> Vec<Value> {
 fn state_of<'a>(journal: &'a Journal, number: &str) -> (Option<&'a Entry>, bool, bool) {
     let records = || journal.entries.iter().filter(|e| e.record.number == number);
     let cancellations = || records().filter(|e| e.record.operation == Operation::Cancel);
-    let cancelled = cancellations().any(|e| matches!(e.status, Status::Accepted | Status::AcceptedWithErrors));
+    let cancelled = cancellations().any(|e| matches!(e.status, Status::Accepted | Status::AcceptedWithErrors | Status::Local));
     let waiting = |e: &Entry| matches!(e.status, Status::Queued | Status::Unknown | Status::NeedsReview);
     (records().next_back(), cancelled, !cancelled && cancellations().any(waiting))
 }
@@ -379,7 +438,34 @@ fn summary(journal: &Journal, env: Env, entry: &Entry, document: &Document, file
     told
 }
 
-fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Value, Fail> {
+/// Whether a certificate has been chosen, here or in a variable. It is not opened.
+fn has_certificate(config: &Config) -> bool {
+    config.certificate.is_some() || cert::from_env_asked().unwrap_or(true)
+}
+
+/// What a person needs to see before they say yes, over number, date, customer and totals: what the paper would say.
+fn to_approve(document: &Document, env: Env) -> Result<Map<String, Value>, Fail> {
+    let paper = content::of(document, "", env);
+    let customer = paper.customer.map(|c| c.lines).unwrap_or_default();
+    let told = json!({
+        "valid": true,
+        // The identification and the address.
+        "customerDetails": customer,
+        "operationDate": document.invoice.operation_date,
+        "lines": paper.lines, "summary": paper.summary, "toPay": paper.total,
+        "paragraphs": paper.paragraphs, "notes": paper.notes,
+        // Where the money is asked to go is part of what a person says yes to.
+        "payment": paper.payment,
+        // What the person says yes to; a real «issue» asks for it back.
+        "approved": issue::approval(env, document)?,
+    });
+    Ok(match told {
+        Value::Object(told) => told,
+        _ => Map::new(),
+    })
+}
+
+fn issue_invoice(home: &Path, check: bool, send: bool, patience: Patience) -> Result<Value, Fail> {
     let request: IssueRequest = read_input()?;
     let env = request.environment;
     // The journal is free again before the network is used.
@@ -389,23 +475,27 @@ fn issue_invoice(home: &Path, check: bool, send: bool, wait: bool) -> Result<Val
         let document = issue::preview(&journal, &config, address.as_deref(), &request, unix()?)?;
         let mut told = printed(&document);
         if let Value::Object(told) = &mut told {
-            told.insert("valid".to_owned(), json!(true));
-            // Where the money is asked to go is part of what a person says yes to.
-            told.insert("payment".to_owned(), json!(content::of(&document, "", env).payment));
-            // What the person says yes to; a real «issue» asks for it back.
-            told.insert("approved".to_owned(), json!(issue::approval(env, &document)?));
+            told.extend(to_approve(&document, env)?);
         }
         return Ok(told);
     }
     let entry = issue::issue(&mut journal, &config, address.as_deref(), &request, unix()?)?;
+    let seq = entry.record.seq;
+    // A test invoice that is not to be sent, or that no certificate can send, never leaves: not with a later one either.
+    if !send || !has_certificate(&config) {
+        seal::keep_here(&mut journal, env, |e| e.record.seq == seq, unix()?)?;
+    }
+    let here = journal.entries.get(seq).is_some_and(|e| e.status == Status::Local);
     drop(journal);
     let other = || Fail::new(Class::Conflict, "request_changed", "esa petición se registró con «seal», no con «issue»");
     let document = Document::load(&entry)?.ok_or_else(other)?;
     let file = (request.pdf != Some(false)).then(|| files::pdf_file(home, env, &entry, &document)).transpose()?;
     let handed = files::handed(home, env, &entry, &document)?;
-    let sending = if send {
+    let sending = if here {
+        json!({ "skipped": true, "note": "esta factura de prueba se queda en este equipo: no se envía a la AEAT, tampoco con otras" })
+    } else if send {
         // The invoice exists whatever happens now: trouble in sending is told beside it.
-        flush(home, env, wait).unwrap_or_else(|e| json!({ "error": e }))
+        flush(home, env, patience).unwrap_or_else(|e| json!({ "error": e }))
     } else {
         json!({ "skipped": true })
     };
@@ -500,6 +590,9 @@ fn check_pdf(home: &Path, number: &str, file: &str, only: Option<Env>) -> Result
 /// What is doubtful in a record that its caller numbers: the invoice itself, and the series read from its number.
 fn said_of(journal: &Journal, request: &input::SealRequest) -> Vec<String> {
     let mut said: Vec<String> = issue::doubts(&request.invoice).into_iter().map(str::to_owned).collect();
+    if !request.corrects_record {
+        said.extend(issue::operation_doubts(journal, &request.invoice));
+    }
     let number = &request.invoice.number;
     if let Ok(date) = verifactu_core::Date::parse("issueDate", &request.invoice.issue_date)
         && !journal.entries.iter().any(|e| &e.record.number == number)
@@ -533,8 +626,15 @@ fn rehearse(home: &Path) -> Result<Value, Fail> {
     }))?;
     // A certificate that does not work leaves no invoice behind.
     client(&config, Env::Test)?;
-    let seq = seal::alta(&mut open(home, Env::Test)?, &config, request, now)?.record.seq;
-    let sent = flush(home, Env::Test, true)?;
+    let mut journal = open(home, Env::Test)?;
+    // Before anything was ever sent, what `issue` left here was made without a certificate or was not to be sent. This version
+    // marks it at once; an earlier one left it in the queue.
+    if journal.last_sent.is_none() {
+        seal::keep_here(&mut journal, Env::Test, |e| e.record.document.is_some(), now)?;
+    }
+    let seq = seal::alta(&mut journal, &config, request, now)?.record.seq;
+    drop(journal);
+    let sent = flush(home, Env::Test, Patience::LONG)?;
     let journal = open(home, Env::Test)?;
     Ok(json!({ "record": journal.entries.get(seq).map(describe), "flush": sent }))
 }
@@ -586,6 +686,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     }
     let now = unix()?;
     let mut warnings: Vec<String> = certificate.as_ref().and_then(|c| c.warning(now)).into_iter().collect();
+    warnings.extend(waiting(home)?);
     if cert::from_env_asked().unwrap_or(false) {
         warnings.push(cert::ENV_WARNING.to_owned());
     }
@@ -602,12 +703,29 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     }))
 }
 
+/// Real records that nothing sends until somebody runs `flush`.
+fn waiting(home: &Path) -> Result<Option<String>, Fail> {
+    if !dir(home, Env::Production).join("journal.jsonl").exists() {
+        return Ok(None);
+    }
+    let left = pending(&open(home, Env::Production)?);
+    let text =
+        format!("registros reales pendientes de envío a la AEAT: {left}. Envíelos con «verifactu flush production --wait»");
+    Ok((left > 0).then_some(text))
+}
+
 /// Who has to do what about one missing item, and with which command.
 fn next_step(missing: &str) -> Value {
     let item = missing.split(':').next().unwrap_or(missing);
     let set_up = "echo '{\"nif\":\"<NIF>\",\"name\":\"<nombre y apellidos o razón social>\",\"address\":\"<domicilio>\"}' | verifactu setup";
     let (who, blocks, what, command) = match item {
-        "setup" => ("assistant", "test", "pedir a la persona su NIF, nombre y domicilio y configurar", set_up),
+        "setup" => (
+            "assistant",
+            "test",
+            "pedir a la persona su NIF, nombre y domicilio y configurar. Antes, preguntarle si está en el SII o tributa al País \
+             Vasco o a Navarra.",
+            set_up,
+        ),
         "address" => ("assistant", "completeInvoices", "pedir a la persona su domicilio: lo lleva toda factura completa", set_up),
         "certificate" => (
             "person",
@@ -651,7 +769,11 @@ fn next_step(missing: &str) -> Value {
             "echo '{\"name\":\"<nombre>\",\"nif\":\"<NIF>\",\"address\":\"<domicilio>\",\"place\":\"<localidad, país>\",\"role\":\"<author|integrator|installer>\"}' | verifactu declare",
         ),
     };
-    let what = if item == "go-live" { format!("{what} {COMMITMENT}") } else { what.to_owned() };
+    let what = match item {
+        "go-live" => format!("{what} {COMMITMENT}"),
+        "setup" => format!("{what} {NOT_FOR}"),
+        _ => what.to_owned(),
+    };
     json!({ "item": item, "who": who, "blocks": blocks, "what": what, "command": command })
 }
 
@@ -662,7 +784,9 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value
         return Err(Fail::new(Class::Setup, "not_ready", blockers.join("; ")));
     }
     if !accepted {
-        let text = format!("desde la primera factura real, {COMMITMENT}. Repita con --accept");
+        let text = format!(
+            "desde la primera factura real, todas se registran y se envían a la AEAT; {COMMITMENT}. {NOT_FOR}. Repita con --accept"
+        );
         return Err(Fail::new(Class::Setup, "not_accepted", text));
     }
     leave::readable(&open(home, Env::Production)?)?;
@@ -670,8 +794,8 @@ fn go_live(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<Value
     let issuer = &config.issuer;
     let question = format!(
         "Abrir el entorno REAL de VERI*FACTU\n\nEmisor: {} (NIF {})\nProductor: {declared}\nVersión: {}\n\nDesde la primera \
-         factura real, todas se registran y se envían a la AEAT, y {COMMITMENT}.\n\nPara dejarlo: «verifactu leave --accept» \
-         antes de que acabe el año en que quiera hacerlo (art. 17.3); el aviso viaja con un registro que se envíe.",
+         factura real, todas se registran y se envían a la AEAT; {COMMITMENT}. Entonces se deja con \
+         «verifactu leave --accept».\n\n{NOT_FOR}.",
         issuer.name,
         issuer.nif,
         env!("CARGO_PKG_VERSION")
@@ -706,8 +830,10 @@ fn leave_notice(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<
         }
         if !accepted {
             let text = format!(
-                "se comunicará a la AEAT que el {end} es el último día como VERI*FACTU; hasta entonces todo se sigue registrando \
-                 y enviando (art. 17.2 y 17.3 Orden HAC/1177/2024): repita con --accept"
+                "hasta el 6 de octubre de 2028 no hace falta este aviso para dejarlo: es un período de prueba y basta con \
+                 facturar con otro programa (preguntas frecuentes de la AEAT, 10-12-2026). Si aun así se da, se comunicará a la \
+                 AEAT que el {end} es el último día como VERI*FACTU; hasta entonces todo se sigue registrando y enviando (art. \
+                 17.2 y 17.3 Orden HAC/1177/2024): repita con --accept"
             );
             return Err(Fail::new(Class::Setup, "not_accepted", text));
         }
@@ -787,8 +913,13 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["connect", rest @ ..] => connect::run(rest),
         ["doctor"] => doctor(&home),
         ["info"] => info(&home),
-        ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait")) => {
-            issue_invoice(&home, flags.contains(&"--check"), !flags.contains(&"--no-send"), flags.contains(&"--wait"))
+        ["issue", flags @ ..] if flags.iter().all(|f| matches!(*f, "--check" | "--no-send" | "--wait" | "--no-wait")) => {
+            let patience = match (flags.contains(&"--wait"), flags.contains(&"--no-wait")) {
+                (true, _) => Patience::LONG,
+                (false, true) => Patience::NONE,
+                (false, false) => Patience::SHORT,
+            };
+            issue_invoice(&home, flags.contains(&"--check"), !flags.contains(&"--no-send"), patience)
         }
         ["style"] => set_style(&home, &read_input()?),
         ["invoices", name] => invoices(&home, env(name)?),
@@ -817,8 +948,8 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
             let said: input::StatedRecord = read_input()?;
             seal::state(&mut open(&home, said.environment)?, &said, unix()?).map(|e| json!({ "record": describe(&e) }))
         }
-        ["flush", name] => flush(&home, env(name)?, false),
-        ["flush", name, "--wait"] => flush(&home, env(name)?, true),
+        ["flush", name] => flush(&home, env(name)?, Patience::NONE),
+        ["flush", name, "--wait"] => flush(&home, env(name)?, Patience::LONG),
         ["status", name] => {
             let journal = open(&home, env(name)?)?;
             let records: Vec<_> = journal.entries.iter().map(describe).collect();

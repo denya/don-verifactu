@@ -7,6 +7,7 @@ use serde_json::Value;
 use verifactu_core::{Cents, Date, Text};
 
 use crate::config::Config;
+use crate::content::percent;
 use crate::fail::{Class, Fail};
 use crate::fonts::Fonts;
 use crate::input::{
@@ -86,14 +87,19 @@ struct Item {
     /// A whole number, or a string with up to three decimals: `"1.5"`. One when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quantity: Option<Value>,
-    /// Without tax. Negative in a discount line or a corrective invoice.
-    unit_price_cents: i64,
+    /// Without tax. Negative in a discount line or a corrective invoice. Left out only with `unpaidBaseCents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit_price_cents: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discount_cents: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     treatment: Option<Treatment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rate_bps: Option<u32>,
+    /// Only in an R2 or R3: the base, without tax, of what the customer has not paid. The invoice lowers its tax alone.
+    /// Negative when that tax is charged again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unpaid_base_cents: Option<i64>,
 }
 
 /// The invoice that a corrective one corrects.
@@ -146,6 +152,8 @@ pub(crate) struct PrintItem {
     pub(crate) base_cents: i64,
     pub(crate) treatment: Treatment,
     pub(crate) rate_bps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unpaid_base_cents: Option<i64>,
 }
 
 impl Document {
@@ -216,46 +224,80 @@ struct Computed {
     total: i64,
 }
 
-/// Each line without tax, rounded to the cent; then the tax once on the sum of each treatment and rate.
-fn compute(drawn: Option<&Fonts>, request: &[Item]) -> Result<Computed, Fail> {
+/// A debt that is not paid (R2, R3) changes the tax and not the base (FAQ of the AEAT, billing procedures, example 3): each
+/// line says the base that it was charged on, and nothing else.
+fn unpaid(item: &Item) -> Result<i64, Fail> {
+    let Some(base) = item.unpaid_base_cents.filter(|base| *base != 0) else {
+        let message = "en una R2 o R3 la base no cambia, solo la cuota: diga en cada línea «unpaidBaseCents», la base sin IVA de \
+                       lo no cobrado, y «rateBps», sin «unitPriceCents» (ejemplo 3 de «Procedimientos de facturación», \
+                       preguntas frecuentes de la AEAT)";
+        return Err(invalid("lines.unpaidBaseCents", message));
+    };
+    let priced = item.unit_price_cents.is_some() || item.quantity.is_some() || item.discount_cents.is_some();
+    if priced || item.rate_bps.is_none_or(|rate| rate == 0) {
+        let message = "con «unpaidBaseCents» la línea lleva solo «description» y «rateBps»";
+        return Err(invalid("lines.unpaidBaseCents", message));
+    }
+    Ok(base)
+}
+
+/// Each line without tax, rounded to the cent; then the tax once on the sum of each treatment and rate. `tax_alone`: the
+/// invoice lowers the tax of what was not paid, and every base is nought.
+fn compute(drawn: Option<&Fonts>, request: &[Item], tax_alone: bool) -> Result<Computed, Fail> {
     if request.is_empty() || request.len() > MAX_ITEMS {
         return Err(invalid("lines", format!("entre 1 y {MAX_ITEMS} líneas")));
     }
     let mut items = Vec::new();
     let mut lines: Vec<InputLine> = Vec::new();
+    let mut owed: Vec<Cents> = Vec::new();
     for item in request {
         let treatment = item.treatment.unwrap_or(Treatment::S1);
         if (treatment == Treatment::S1) != item.rate_bps.is_some() {
             return Err(invalid("rateBps", "las líneas S1 dicen su tipo («rateBps»: 2100 es el 21 %); las demás no lo llevan"));
         }
+        let not_paid = if tax_alone { Some(unpaid(item)?) } else { None };
+        if !tax_alone && item.unpaid_base_cents.is_some() {
+            return Err(invalid("lines.unpaidBaseCents", "solo en una rectificativa R2 (concurso) o R3 (impago)"));
+        }
+        let price = match item.unit_price_cents {
+            Some(price) => price,
+            None if tax_alone => 0,
+            None => return Err(invalid("lines.unitPriceCents", "falta el precio sin IVA, en céntimos")),
+        };
         let (milli, shown) = quantity(item.quantity.as_ref())?;
         let discount = item.discount_cents.unwrap_or(0);
-        let gross = Cents::new(item.unit_price_cents)?.scaled(milli, 1000)?;
+        let gross = Cents::new(price)?.scaled(milli, 1000)?;
         let base = Cents::sum([gross, Cents::new(discount.checked_neg().ok_or_else(|| invalid("discountCents", "rango"))?)?])?;
         let base = base.get();
         items.push(PrintItem {
             description: printed::<500>(drawn, "lines.description", &item.description)?,
             quantity: shown,
-            unit_price_cents: item.unit_price_cents,
+            unit_price_cents: price,
             discount_cents: discount,
             base_cents: base,
             treatment,
             rate_bps: item.rate_bps,
+            unpaid_base_cents: not_paid,
         });
-        if let Some(line) = lines.iter_mut().find(|l| l.treatment == treatment && l.rate_bps == item.rate_bps) {
+        let not_paid = Cents::new(not_paid.unwrap_or(0))?;
+        let same = lines.iter().position(|l| l.treatment == treatment && l.rate_bps == item.rate_bps);
+        if let Some((line, owed)) = same.and_then(|at| Some((lines.get_mut(at)?, owed.get_mut(at)?))) {
             line.base_cents = Cents::sum([Cents::new(line.base_cents)?, Cents::new(base)?])?.get();
+            *owed = Cents::sum([*owed, not_paid])?;
         } else {
+            owed.push(not_paid);
             // Art. 21 and 22 exemptions cannot go under the general regime: the AEAT asks for that of exports.
             let export = matches!(treatment, Treatment::E2 | Treatment::E3);
             lines.push(InputLine { treatment, export, base_cents: base, rate_bps: item.rate_bps, tax_cents: None });
         }
     }
     let mut total = Vec::new();
-    for line in &mut lines {
+    for (line, owed) in lines.iter_mut().zip(owed) {
         let base = Cents::new(line.base_cents)?;
         total.push(base);
         if let Some(rate) = line.rate_bps {
-            let tax = base.scaled(rate, 10_000)?;
+            let of = if tax_alone { Cents::new(owed.get().saturating_neg())? } else { base };
+            let tax = of.scaled(rate, 10_000)?;
             line.tax_cents = Some(tax.get());
             total.push(tax);
         }
@@ -267,15 +309,32 @@ fn compute(drawn: Option<&Fonts>, request: &[Item]) -> Result<Computed, Fail> {
 struct Original {
     reference: Reference,
     simplified: Option<bool>,
+    /// The day of its operation: that of its issue when its record gives no other. `None` for an invoice of elsewhere.
+    operated: Option<String>,
+    /// What it was printed with, if this program printed it.
+    printed: Option<Document>,
+}
+
+/// The day of the operation of an invoice, as its record gives it.
+fn operated(entry: &Entry) -> String {
+    let said = entry.record.xml.split("<sf:FechaOperacion>").nth(1).and_then(|rest| rest.split('<').next());
+    let iso = said.map(|day| day.split('-').rev().collect::<Vec<_>>().join("-"));
+    iso.unwrap_or_else(|| entry.record.issue_date.clone())
+}
+
+/// The first record of an invoice.
+fn registered<'a>(journal: &'a Journal, number: &str) -> Option<&'a Entry> {
+    journal.entries.iter().find(|e| e.record.number == number && e.record.operation == Operation::Alta)
 }
 
 fn original(journal: &Journal, corrects: &Corrects) -> Result<Original, Fail> {
     let records = || journal.entries.iter().filter(|e| e.record.number == corrects.number);
-    let Some(entry) = records().find(|e| e.record.operation == Operation::Alta) else {
+    let Some(entry) = registered(journal, &corrects.number) else {
         let issue_date = corrects.issue_date.clone().ok_or_else(|| {
             invalid("corrects", "esa factura no está en este registro: diga su fecha de expedición en «issueDate»")
         })?;
-        return Ok(Original { reference: Reference { number: corrects.number.clone(), issue_date }, simplified: None });
+        let reference = Reference { number: corrects.number.clone(), issue_date };
+        return Ok(Original { reference, simplified: None, operated: None, printed: None });
     };
     if records().any(|e| e.record.operation == Operation::Cancel && e.status != Status::Rejected) {
         return Err(Fail::new(Class::Conflict, "cancelled", "la factura que se rectifica está anulada"));
@@ -286,8 +345,83 @@ fn original(journal: &Journal, corrects: &Corrects) -> Result<Original, Fail> {
     }
     let xml = &entry.record.xml;
     let simplified = xml.contains("<sf:TipoFactura>F2</sf:TipoFactura>") || xml.contains("<sf:TipoFactura>R5</sf:TipoFactura>");
-    Ok(Original { reference: Reference { number: corrects.number.clone(), issue_date }, simplified: Some(simplified) })
+    Ok(Original {
+        reference: Reference { number: corrects.number.clone(), issue_date },
+        simplified: Some(simplified),
+        operated: Some(operated(entry)),
+        printed: Document::load(entry)?,
+    })
 }
+
+/// The day of the operation of a corrective invoice is that of the invoice that it corrects (FAQ of the AEAT, billing
+/// procedures). It is filled in when the request leaves it out.
+fn operation_date(
+    request: &IssueRequest,
+    original: Option<&Original>,
+    issue_date: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let Some(original) = original else {
+        return request.operation_date.clone();
+    };
+    let of = &original.reference;
+    let own = original.operated.as_ref().unwrap_or(&of.issue_date);
+    match (&request.operation_date, &original.operated) {
+        (Some(said), Some(own)) if said != own => warnings.push(not_its_day(&of.number, own)),
+        (None, None) => warnings.push(format!(
+            "{} no está en este registro: se pone como fecha de la operación la de su expedición, {own}. Si la operación fue \
+             otro día, dígalo en «operationDate»",
+            of.number
+        )),
+        _ => {}
+    }
+    // A corrective invoice dated before the original is refused for that, not for its day of operation.
+    request.operation_date.clone().or_else(|| Some(own.clone()).filter(|day| day.as_str() < issue_date))
+}
+
+fn not_its_day(number: &str, own: &str) -> String {
+    format!(
+        "la fecha de la operación de una rectificativa es la de la factura que rectifica: la de {number} es {own} (preguntas \
+         frecuentes de la AEAT, «Procedimientos de facturación»)"
+    )
+}
+
+/// The same, for a program that numbers and prints its own corrective invoice: it is told, not stopped.
+pub(crate) fn operation_doubts(journal: &Journal, invoice: &Invoice) -> Option<String> {
+    let known = invoice.rectifies.as_ref()?.invoices.iter().filter_map(|of| registered(journal, &of.number));
+    // With several invoices, the most recent one.
+    let (own, number) = known.map(|e| (operated(e), &e.record.number)).max()?;
+    let said = invoice.operation_date.as_ref().unwrap_or(&invoice.issue_date);
+    (*said != own).then(|| not_its_day(number, &own))
+}
+
+/// What a corrective invoice repeats from the invoice that it corrects, and does not here.
+fn unlike(original: &Document, recipient: Option<&Recipient>, irpf: Option<u32>, tax_alone: bool) -> Vec<String> {
+    let id = |of: Option<&Recipient>| of.and_then(|r| r.nif.clone().or_else(|| r.foreign.as_ref().map(|f| f.id.clone())));
+    let mut said = Vec::new();
+    let number = &original.invoice.number;
+    let theirs = original.invoice.recipient.as_ref();
+    if id(theirs) != id(recipient) {
+        said.push(format!(
+            "el cliente no es el de {number}, que se rectifica: {}",
+            theirs.map_or("no tiene destinatario".to_owned(), |r| format!("{}, {}", r.name, id(theirs).unwrap_or_default()))
+        ));
+    }
+    if !tax_alone && original.irpf_rate_bps != irpf {
+        let rate =
+            |of: Option<u32>| of.map_or("no lleva retención de IRPF".to_owned(), |r| format!("la lleva del {}", percent(r)));
+        said.push(format!("{number}, que se rectifica, {}; esta {}", rate(original.irpf_rate_bps), rate(irpf)));
+    }
+    said
+}
+
+/// When the law lets the tax of an unpaid invoice be lowered. The program cannot know whether it is so.
+const UNPAID: &str = "R3 (impago): solo cuando han pasado seis meses o un año sin cobrar y se ha reclamado el pago de forma que \
+                      conste, y dentro de los seis meses siguientes (art. 80.Cuatro de la Ley 37/1992); en el mes que sigue a \
+                      su expedición se comunica a la AEAT (art. 24.2 RD 1624/1992). Compruébelo con su gestor";
+const INSOLVENT: &str = "R2 (concurso): solo tras el auto de declaración de concurso del cliente y dentro de su plazo (art. \
+                         80.Tres de la Ley 37/1992); la factura va también a la administración concursal y en el mes que sigue \
+                         a su expedición se comunica a la AEAT (art. 24 RD 1624/1992). Compruébelo con su gestor";
 
 fn kind(request: &IssueRequest, original: Option<&Original>) -> Result<(InvoiceType, Sort), Fail> {
     let Some(corrects) = &request.corrects else {
@@ -341,6 +475,15 @@ const NEGATIVE: &str = "total negativo en una factura que no es rectificativa: s
                         suministro posterior al mismo destinatario, las mercancías o envases que devuelve y ya se \
                         facturaron, al mismo tipo (art. 15.2 RD 1619/2012)";
 
+/// An exempt delivery within the EU to a customer who is not identified by the VAT number of another member state.
+fn no_vat_number(lines: &[InputLine], recipient: Option<&Recipient>) -> Option<&'static str> {
+    let vat = recipient.and_then(|r| r.foreign.as_ref()).is_some_and(|f| matches!(f.kind, ForeignKind::Vat));
+    (lines.iter().any(|l| l.treatment == Treatment::E5) && !vat).then_some(
+        "una entrega intracomunitaria exenta (E5) pide que el cliente haya dado su NIF-IVA de otro Estado miembro (art. 25.Uno de \
+         la Ley 37/1992): identifíquelo con «kind»: «vat»",
+    )
+}
+
 /// What is doubtful in an invoice that its own program numbers and prints: it is told, not stopped.
 pub(crate) fn doubts(invoice: &Invoice) -> Vec<&'static str> {
     let mut said = Vec::new();
@@ -356,6 +499,17 @@ pub(crate) fn doubts(invoice: &Invoice) -> Vec<&'static str> {
     }
     if invoice.total_cents < 0 && matches!(invoice.kind, InvoiceType::F1 | InvoiceType::F2) {
         said.push(NEGATIVE);
+    }
+    said.extend(no_vat_number(&invoice.lines, invoice.recipient.as_ref()));
+    let by_difference = invoice.rectifies.as_ref().is_some_and(|r| r.replaces.is_none());
+    if by_difference
+        && matches!(invoice.kind, InvoiceType::R2 | InvoiceType::R3)
+        && invoice.lines.iter().any(|l| l.base_cents != 0)
+    {
+        said.push(
+            "una R2 o R3 por diferencias lleva la base a cero y solo la cuota que se rebaja (ejemplo 3 de «Procedimientos de \
+             facturación», preguntas frecuentes de la AEAT)",
+        );
     }
     said
 }
@@ -431,7 +585,8 @@ fn draft(
     let fonts = style::loaded(&config.home, &look.style, &look.copies)?;
     // Where another program draws the paper, its fonts are its own affair.
     let drawn = (request.pdf != Some(false)).then_some(&fonts);
-    let Computed { items, lines, total } = compute(drawn, &request.lines)?;
+    let tax_alone = matches!(kind, InvoiceType::R2 | InvoiceType::R3);
+    let Computed { items, lines, total } = compute(drawn, &request.lines, tax_alone)?;
 
     let seller_address = address.map(|a| printed::<250>(drawn, "address", a)).transpose()?;
     let (recipient, customer_address) = customer(drawn, request, simplified, seller_address.is_some())?;
@@ -451,9 +606,22 @@ fn draft(
     if kind == InvoiceType::F2 && lines.iter().any(|l| l.treatment == Treatment::N2) {
         warnings.push(NOT_PLACED_HERE.to_owned());
     }
+    warnings.extend(no_vat_number(&lines, recipient.as_ref()).map(str::to_owned));
     let rate = request.irpf_rate_bps.filter(|r| *r != 0);
     if rate.is_some_and(|r| r > 10_000) {
         return Err(invalid("irpfRateBps", "de 0 a 10000"));
+    }
+    if tax_alone && rate.is_some() {
+        return Err(invalid("irpfRateBps", "una R2 o R3 cambia solo la cuota de IVA: no lleva retención"));
+    }
+    match kind {
+        InvoiceType::R2 => warnings.push(INSOLVENT.to_owned()),
+        InvoiceType::R3 => warnings.push(UNPAID.to_owned()),
+        _ => {}
+    }
+    let operation_date = operation_date(request, original.as_ref(), &issue_date, &mut warnings);
+    if let Some(printed) = original.as_ref().and_then(|o| o.printed.as_ref()) {
+        warnings.extend(unlike(printed, recipient.as_ref(), rate, tax_alone));
     }
     let base = Cents::sum(lines.iter().map(|l| Cents::new(l.base_cents)).collect::<Result<Vec<_>, _>>()?)?;
     let irpf_cents = base.scaled(rate.unwrap_or(0), 10_000)?.get();
@@ -472,7 +640,7 @@ fn draft(
         issuer_nif: config.issuer.nif.clone(),
         number,
         issue_date,
-        operation_date: request.operation_date.clone(),
+        operation_date,
         kind,
         description,
         recipient,

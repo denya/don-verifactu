@@ -29,6 +29,9 @@ fn simple(id: &str) -> Value {
 fn credit(id: &str, number: &str, reason: &str) -> Value {
     let mut request = order(id);
     request["lines"][0]["unitPriceCents"] = (-10_000).into();
+    if ["R2", "R3"].contains(&reason) {
+        request["lines"] = json!([{ "description": "Consultoría", "unpaidBaseCents": 10_000, "rateBps": 2100 }]);
+    }
     request["corrects"] = json!({ "number": number, "reason": reason, "explanation": "Devolución" });
     request
 }
@@ -260,6 +263,189 @@ fn a_corrective_invoice_names_what_it_corrects() {
     assert_eq!(try_issue(&t.0, &credit("g", "F2026-0001", "R1"), NOW).unwrap_err().code, "cancelled");
 }
 
+/// Review of 30 December: the record gave the day of the correction as that of the operation, and nothing was said.
+#[test]
+fn a_correction_keeps_the_day_of_the_operation() {
+    let t = Temp::new("operation-day");
+    let mut first = order("a");
+    first["operationDate"] = "2026-11-01".into();
+    number(&t.0, &first);
+    number(&t.0, &order("b"));
+    let day = |e: &Entry| e.record.xml.split("<sf:FechaOperacion>").nth(1).map(|x| x.split('<').next().unwrap().to_owned());
+    let warned = |d: &Document| said(&d.warnings, "la de F2026-0001 es 2026-11-01");
+    let later = NOW + 86_400;
+    let (entry, document) = made_at(&t.0, &credit("c", "F2026-0001", "R1"), later);
+    assert_eq!((day(&entry).as_deref(), warned(&document)), (Some("01-11-2026"), false), "{:?}", document.warnings);
+    // An invoice of the day before, whose record gives no other day.
+    assert_eq!(day(&made_at(&t.0, &credit("d", "F2026-0002", "R1"), later).0).as_deref(), Some("29-12-2026"));
+    // The correction of a correction.
+    assert_eq!(day(&made_at(&t.0, &credit("e", &entry.record.number, "R4"), later).0).as_deref(), Some("01-11-2026"));
+    // Another day is the person's to give, and is told.
+    let mut other = credit("f", "F2026-0001", "R1");
+    other["operationDate"] = "2026-11-02".into();
+    let (entry, document) = made_at(&t.0, &other, later);
+    assert_eq!((day(&entry).as_deref(), warned(&document)), (Some("02-11-2026"), true));
+    // Of an invoice of elsewhere the program knows only the date that it is given.
+    let mut old = credit("g", "OLD-1", "R1");
+    old["corrects"]["issueDate"] = "2026-10-05".into();
+    let (entry, document) = made_at(&t.0, &old, later);
+    assert_eq!(day(&entry).as_deref(), Some("05-10-2026"));
+    assert!(said(&document.warnings, "«operationDate»"));
+
+    // A program that prints its own is told the same, and the day that the invoice has is not questioned.
+    let mut own = made_at(&t.0, &credit("c", "F2026-0001", "R1"), later).1.invoice;
+    let doubts = |own: &crate::input::Invoice| crate::issue::operation_doubts(&Journal::open(&t.0).unwrap(), own);
+    assert_eq!(doubts(&own), None);
+    own.operation_date = None;
+    assert!(doubts(&own).unwrap().contains("2026-11-01"));
+}
+
+/// Review of 30 December, and example 3 of the AEAT's FAQ on billing procedures: 1000 + 210 that were not paid.
+#[test]
+fn an_unpaid_invoice_lowers_the_tax_alone() {
+    let t = Temp::new("unpaid");
+    let mut sold = order("a");
+    sold["lines"][0]["unitPriceCents"] = 100_000.into();
+    number(&t.0, &sold);
+    let mut unpaid = credit("b", "F2026-0001", "R3");
+    unpaid["lines"][0]["unpaidBaseCents"] = 100_000.into();
+    let (entry, document) = made(&t.0, &unpaid);
+    let xml = &entry.record.xml;
+    for part in [
+        "<sf:TipoFactura>R3</sf:TipoFactura>",
+        "<sf:TipoRectificativa>I</sf:TipoRectificativa>",
+        "<sf:BaseImponibleOimporteNoSujeto>0.00</sf:BaseImponibleOimporteNoSujeto>",
+        "<sf:CuotaRepercutida>-210.00</sf:CuotaRepercutida>",
+        "<sf:CuotaTotal>-210.00</sf:CuotaTotal>",
+        "<sf:ImporteTotal>-210.00</sf:ImporteTotal>",
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}");
+    }
+    assert!(said(&document.warnings, "80.Cuatro"), "{:?}", document.warnings);
+    let text = text_of(&paper(&t, &unpaid, Env::Production).0);
+    assert!(text.contains("se rebaja solo la cuota de IVA de lo no cobrado, sobre una base de 1.000,00 € al 21 %."), "{text}");
+
+    // Rounded once per rate, as in the invoice; and charged again when it is paid after all.
+    let mut halves = credit("c", "F2026-0001", "R2");
+    halves["lines"] = json!([
+        { "description": "Sello", "unpaidBaseCents": 50, "rateBps": 2100 },
+        { "description": "Sello", "unpaidBaseCents": 50, "rateBps": 2100 },
+        { "description": "Libro", "unpaidBaseCents": 1000, "rateBps": 400 }
+    ]);
+    let totals = made(&t.0, &halves).1.totals();
+    assert_eq!((totals.base_cents, totals.tax_cents, totals.total_cents), (0, -61, -61));
+    let mut again = credit("d", "F2026-0001", "R3");
+    again["lines"][0]["unpaidBaseCents"] = (-100_000).into();
+    assert_eq!(made(&t.0, &again).1.totals().total_cents, 21_000);
+
+    let refused = |reason: &str, line: Value| {
+        let mut request = credit("e", "F2026-0001", reason);
+        request["lines"][0] = line;
+        try_issue(&t.0, &request, NOW).unwrap_err().code
+    };
+    for line in [
+        json!({ "description": "A", "unitPriceCents": -100_000, "rateBps": 2100 }),
+        json!({ "description": "A", "unitPriceCents": 0, "unpaidBaseCents": 100_000, "rateBps": 2100 }),
+        json!({ "description": "A", "unpaidBaseCents": 100_000, "quantity": 2, "rateBps": 2100 }),
+        json!({ "description": "A", "unpaidBaseCents": 100_000, "treatment": "E1" }),
+        json!({ "description": "A", "unpaidBaseCents": 0, "rateBps": 2100 }),
+    ] {
+        assert_eq!(refused("R3", line.clone()), "lines.unpaidBaseCents", "{line}");
+    }
+    assert_eq!(refused("R1", json!({ "description": "A", "unpaidBaseCents": 1, "rateBps": 2100 })), "lines.unpaidBaseCents");
+    assert_eq!(refused("R1", json!({ "description": "A", "rateBps": 2100 })), "lines.unitPriceCents");
+    let mut withheld = credit("f", "F2026-0001", "R3");
+    withheld["irpfRateBps"] = 1500.into();
+    assert_eq!(try_issue(&t.0, &withheld, NOW).unwrap_err().code, "irpfRateBps");
+}
+
+#[test]
+fn a_correction_that_is_not_like_its_invoice_is_told() {
+    let t = Temp::new("unlike");
+    let mut withheld = order("a");
+    withheld["irpfRateBps"] = 1500.into();
+    number(&t.0, &withheld);
+    let mut same = credit("b", "F2026-0001", "R1");
+    same["irpfRateBps"] = 1500.into();
+    assert_eq!(made(&t.0, &same).1.warnings, Vec::<String>::new());
+    let warnings = made(&t.0, &credit("c", "F2026-0001", "R1")).1.warnings;
+    assert!(said(&warnings, "la lleva del 15 %; esta no lleva retención"), "{warnings:?}");
+    let mut other = same.clone();
+    (other["requestId"], other["customer"]["nif"]) = ("d".into(), "00000000T".into());
+    let warnings = made(&t.0, &other).1.warnings;
+    assert!(said(&warnings, "CLIENTE DE PRUEBA, 89890002E"), "{warnings:?}");
+    // An exempt delivery within the EU asks for the customer's VAT number.
+    let mut abroad = order("e");
+    abroad["lines"] = json!([{ "description": "Libros", "unitPriceCents": 1000, "treatment": "E5" }]);
+    abroad["customer"] = json!({ "name": "C", "address": "Paris", "foreign": { "country": "FR", "kind": "other", "id": "1" } });
+    assert!(said(&made(&t.0, &abroad).1.warnings, "NIF-IVA"));
+}
+
+/// Review of 30 December: a test invoice made with «do not send» left with the first rehearsal.
+#[test]
+fn a_test_invoice_that_is_to_stay_never_leaves() {
+    let t = Temp::new("local");
+    let keep = |env: Env| {
+        let mut journal = Journal::open(&t.0).unwrap();
+        seal::keep_here(&mut journal, env, |e| e.record.document.is_some(), NOW).unwrap();
+    };
+    number(&t.0, &order("a"));
+    // A real one always leaves.
+    keep(Env::Production);
+    assert_eq!(status(&t.0, 0), Status::Queued);
+    keep(Env::Test);
+    assert_eq!(status(&t.0, 0), Status::Local);
+    assert_eq!(send(&t.0, &Pretend::says(OK), NOW).unwrap(), Turn::Idle);
+    // Its cancellation stays too, and nothing is awaited for it.
+    cancel(&t.0, "F2026-0001", "x").unwrap();
+    assert_eq!(status(&t.0, 1), Status::Local);
+    assert_eq!(cancel(&t.0, "F2026-0001", "y").unwrap_err().code, "cancelled");
+    assert_eq!(try_issue(&t.0, &credit("b", "F2026-0001", "R1"), NOW).unwrap_err().code, "cancelled");
+
+    // The next one leaves alone, and is chained to what stayed.
+    number(&t.0, &order("c"));
+    let aeat = Pretend::says(OK);
+    send(&t.0, &aeat, NOW).unwrap();
+    let body = aeat.seen.borrow()[0].clone();
+    assert_eq!(body.matches("<lr:RegistroFactura>").count(), 1);
+    assert!(body.contains("F2026-0002") && !body.contains("CLIENTE DE PRUEBA</sf:NombreRazon><sf:NIF>0"));
+    assert_eq!(status(&t.0, 2), Status::Accepted);
+    keep(Env::Test);
+    assert_eq!([0, 1, 2].map(|seq| status(&t.0, seq)), [Status::Local, Status::Local, Status::Accepted]);
+    assert_eq!(seal::verify(&Journal::open(&t.0).unwrap()), []);
+    // What has left cannot be said to have stayed.
+    let event = crate::journal::Event::KeptHere { at: NOW, records: vec![2] };
+    assert_eq!(Journal::open(&t.0).unwrap().append(event).unwrap_err().code, "journal_broken");
+}
+
+/// Review of 30 December: twelve times the same request at once, and ten answered that the PDF could not be written.
+#[test]
+fn the_same_request_many_times_at_once_writes_its_files() {
+    let t = Temp::new("same-at-once");
+    let dir = t.0.join("test");
+    let made_files = || {
+        let entry = try_issue(&dir, &order("a"), NOW).unwrap();
+        let document = Document::load(&entry).unwrap().unwrap();
+        crate::files::handed(&t.0, Env::Test, &entry, &document).unwrap();
+        document_file(&t.0, Env::Test, &entry, &document).unwrap()
+    };
+    let at_once = || {
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..12).map(|_| s.spawn(made_files)).collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect::<Vec<_>>()
+        })
+    };
+    let files = at_once();
+    let written = fs::read(&files[0]).unwrap();
+    assert!(written.starts_with(b"%PDF") && files.iter().all(|f| *f == files[0]));
+    // The same when something else is in its place and has to be put aside.
+    fs::write(&files[0], "other").unwrap();
+    at_once();
+    assert_eq!(fs::read(&files[0]).unwrap(), written);
+    let left: Vec<_> = fs::read_dir(files[0].parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.iter().all(|name| Path::new(name).extension().is_none_or(|e| e != "new")), "{left:?}");
+}
+
 /// The document of a request, rendered for the given environment.
 fn paper(t: &Temp, request: &Value, env: Env) -> (std::path::PathBuf, String) {
     let (entry, document) = made(&t.0, request);
@@ -402,10 +588,15 @@ fn the_examples_of_the_contracts_work() {
     let t = Temp::new("examples");
     let contracts = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts");
     let example = |name: &str| -> Value { serde_json::from_slice(&fs::read(format!("{contracts}/{name}")).unwrap()).unwrap() };
-    let numbers: Vec<_> = ["issue.example.json", "issue-simplified.example.json", "issue-credit-note.example.json"]
-        .map(|name| number(&t.0, &example(name)))
-        .into();
-    assert_eq!(numbers, ["F2026-0001", "S2026-0001", "R2026-0001"]);
+    let examples = [
+        ("issue.example.json", "F2026-0001"),
+        ("issue-simplified.example.json", "S2026-0001"),
+        ("issue-credit-note.example.json", "R2026-0001"),
+        ("issue-unpaid.example.json", "R2026-0002"),
+    ];
+    for (name, given) in examples {
+        assert_eq!(number(&t.0, &example(name)), given, "{name}");
+    }
     assert!(seal_at(&t.0, example("seal.example.json"), NOW).is_ok());
 }
 
@@ -1447,6 +1638,23 @@ fn a_pdf_is_compared_with_its_record() {
     let report = read(&wrong, &file);
     let what: Vec<&str> = report.differences.iter().map(|d| d.what).collect();
     assert_eq!((report.verdict, what), (Verdict::Differs, vec!["number", "seller", "total", "qr"]));
+
+    // How to pay, a quantity and a note are on the paper too.
+    let mut paid = order("p");
+    paid["lines"][0]["quantity"] = "1.5".into();
+    paid["notes"] = json!(["Pedido 77, entregado en mano."]);
+    paid["print"] = json!({ "iban": "ES9121000418450200051332", "dueDate": "2027-01-15", "reference": "PED-77" });
+    let (entry, document) = made(&dir, &paid);
+    let content = of(&entry, &document);
+    let own = document_file(&t.0, Env::Test, &entry, &document).unwrap();
+    assert_eq!(read(&content, &own).verdict, Verdict::Ok, "{:?}", read(&content, &own).differences);
+    let mut bare = document.clone();
+    (bare.style, bare.items[0].quantity) = (None, "1".to_owned());
+    bare.notes.clear();
+    let drawn = t.0.join("bare.pdf");
+    fs::write(&drawn, pdf::render(&bare, &content.qr.url, Env::Test, None, &Fonts::default()).unwrap()).unwrap();
+    let what: Vec<&str> = read(&content, &drawn).differences.iter().map(|d| d.what).collect();
+    assert_eq!(what, ["quantity", "payment", "payment", "payment", "note"]);
 
     // What another program drew: here, this one with another amount and without the code.
     let other = t.0.join("other.pdf");
