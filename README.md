@@ -1,15 +1,37 @@
+<p align="center"><b>English</b> · <a href="README.es.md">Español</a> · <a href="README.ca.md">Català</a> · <a href="README.ru.md">Русский</a></p>
+
+<div align="center">
+
 # Don Verifactu
+
+Tell your AI agent whom to invoice and for what. You get a Spanish invoice: numbered, as a PDF with the QR code,<br>
+recorded in VERI\*FACTU and sent to the AEAT from your own computer with your own certificate.
+
+For an autónomo or a small company in Spain, and for anyone who builds an accounting agent.<br>
+No subscription, no server of ours, open source.
+
+[![Release](https://img.shields.io/github/v/release/denya/don-verifactu?color=163d35&label=release)](https://github.com/denya/don-verifactu/releases/latest) [![Date](https://img.shields.io/github/release-date/denya/don-verifactu?color=163d35&label=released)](https://github.com/denya/don-verifactu/releases) [![Checks](https://img.shields.io/github/actions/workflow/status/denya/don-verifactu/ci.yml?branch=main&label=checks)](https://github.com/denya/don-verifactu/actions/workflows/ci.yml?query=branch%3Amain) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-163d35)](LICENSE)
+
+[Start](#start-with-one-prompt) · [Sample invoices](#what-you-get) · [Scan a QR code](#scan-it-yourself) · [Go real](#go-real-in-three-steps) · [Reference](docs/reference.md) · [For agents](AGENTS.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
   <img src="assets/hero-light.png" alt="Ask your agent, get the invoice: a request to an AI agent and three test invoices made by Don Verifactu">
 </picture>
 
-[![Release](https://img.shields.io/github/v/release/denya/don-verifactu?color=163d35)](https://github.com/denya/don-verifactu/releases) ![macOS, Linux, Windows](https://img.shields.io/badge/macOS%20·%20Linux%20·%20Windows-163d35) [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-163d35)](LICENSE)
+### Download
 
-Tell your AI agent whom to invoice and for what. You get a Spanish invoice: numbered, as a PDF with the QR code, recorded in VERI\*FACTU and sent to the AEAT from your own computer with your own certificate.
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-aarch64-apple-darwin.tar.gz"><img src="https://img.shields.io/badge/macOS-Apple%20silicon-163d35?style=for-the-badge&labelColor=0e2a24&logo=apple&logoColor=white" alt="macOS Apple silicon"></a>
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-apple-darwin.tar.gz"><img src="https://img.shields.io/badge/macOS-Intel-163d35?style=for-the-badge&labelColor=0e2a24&logo=apple&logoColor=white" alt="macOS Intel"></a>
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-pc-windows-msvc.zip"><img src="https://img.shields.io/badge/Windows-x86__64-163d35?style=for-the-badge&labelColor=0e2a24&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTEgMy42IDEwLjMgMi4zdjkuMUgxek0xMS40IDIuMiAyMyAuNnYxMC44SDExLjR6TTEgMTIuNmg5LjN2OS4xTDEgMjAuNHpNMTEuNCAxMi42SDIzdjEwLjhsLTExLjYtMS42eiIvPjwvc3ZnPg%3D%3D" alt="Windows x86_64"></a>
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-x86_64-unknown-linux-musl.tar.gz"><img src="https://img.shields.io/badge/Linux-x86__64-163d35?style=for-the-badge&labelColor=0e2a24&logo=linux&logoColor=white" alt="Linux x86_64"></a>
+<a href="https://github.com/denya/don-verifactu/releases/latest/download/verifactu-aarch64-unknown-linux-musl.tar.gz"><img src="https://img.shields.io/badge/Linux-arm64-163d35?style=for-the-badge&labelColor=0e2a24&logo=linux&logoColor=white" alt="Linux arm64"></a>
 
-For an autónomo or a small company in Spain, and for anyone who builds an accounting agent. No subscription, no server of ours, open source.
+[What's new](https://github.com/denya/don-verifactu/releases/latest) · [All versions](https://github.com/denya/don-verifactu/releases) · [SHA256SUMS](https://github.com/denya/don-verifactu/releases/latest/download/SHA256SUMS)
+
+Your agent picks the right file by itself: [one prompt](#start-with-one-prompt) is enough.
+
+</div>
 
 ## Start with one prompt
 
@@ -72,7 +94,7 @@ This does not show that the program complies with the law.
 
 A test invoice needs no certificate and is marked as a test. Made without one, or with "do not send", it never leaves your computer. The next level is the AEAT's test service, with your certificate. The third is real.
 
-## Go real in four steps
+## Go real in three steps
 
 Say "I want to issue real invoices". The agent leads, and the program opens a window for each step that is yours.
 
@@ -109,7 +131,7 @@ The program cannot see those invoices, and a number must never be used twice. Ch
 - **A series of its own.** Simplest while you use both. If your other program never numbers `F2026-…`, the defaults are already separate. Otherwise name one: "Number invoices here as DV2026-, and corrective ones as DVR2026-." Corrective invoices need a series of their own.
 - **Go on with your series.** Say once: "Continue my series A2026-. The last number I used is A2026-0041." The program counts on from `A2026-0042`. The other program must stop using that series.
 
-The program does not remember which series you prefer. Have your agent note it, and check the number in the preview before you say yes.
+The program does not remember which series you prefer: it has to be named for each invoice. Have your agent note it, and check the number in the preview before you say yes. The running number goes last: `2026/15`, not `15/2026`.
 
 ## Know before you use it
 
@@ -117,24 +139,8 @@ The program does not remember which series you prefer. Have your agent note it, 
 - Never type the certificate password into the chat.
 - It runs on your computer. ChatGPT in a browser cannot run it, and a cloud machine is for [test invoices only](docs/cloud.md).
 - Not for you if you keep your VAT books through the SII, or are taxed by the Basque Country, Navarre, the Canary Islands, Ceuta or Melilla.
+- It does not make invoices with recargo de equivalencia or under a special scheme such as cash accounting.
 - If the AEAT cannot be reached, the record waits, and nothing sends it later by itself. Ask the agent to send what is pending.
-
-## En español
-
-Pide una factura a tu agente de IA y la tienes: numerada, en PDF con el código QR, registrada en VERI\*FACTU y enviada a la AEAT desde tu ordenador con tu propio certificado. Para autónomos y pequeñas empresas, salvo quien está en el SII o tributa en el País Vasco, Navarra, Canarias, Ceuta o Melilla. Sin suscripción y sin servidores nuestros. Código abierto.
-
-Pega esto en Claude Code, Codex, Claude Desktop o la app de escritorio de ChatGPT:
-
-```text
-Instala https://github.com/denya/don-verifactu en este ordenador,
-conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba.
-```
-
-Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
-
-Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado y la declaración responsable, y el programa hace antes un envío de prueba. Para actualizar, di «Actualiza Don Verifactu»: confirmas una vez, en una ventana. Hasta el 6 de octubre de 2028 puedes dejarlo en cualquier momento.
-
-Las facturas se guardan en una carpeta de tu ordenador: haz copia y no sigas nunca desde una copia antigua. Si ya facturas con otro programa, usa aquí otra serie o di el último número de la tuya. Los requisitos: [CONFORMITY.md](CONFORMITY.md).
 
 ## Details
 

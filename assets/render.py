@@ -51,7 +51,22 @@ def bubble(x, y, width, lines, size=22):
     return f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="22" fill="#163d35"/>{words}'
 
 
-ASK = ["Invoice El Faro: brand identity €1,200,", "two menus at €180, 3.5 hours of photos"]
+# The words of the header picture in each language of the README: for whom, the headline, what it is, the request, and the size
+# of the headline.
+WORDS = {
+    "en": ("for AI agents", ["Ask your agent,", "get the invoice"],
+           ["Spanish invoices with VERI*FACTU,", "sent from your own computer"],
+           ["Invoice El Faro: brand identity €1,200,", "two menus at €180, 3.5 hours of photos"], 66),
+    "es": ("para agentes de IA", ["Pide la factura,", "tu agente la hace"],
+           ["Facturas con VERI*FACTU,", "enviadas desde tu ordenador"],
+           ["Factura a El Faro: identidad 1.200 €,", "dos cartas a 180 €, 3,5 horas de fotos"], 64),
+    "ca": ("per a agents d’IA", ["Demana la factura,", "l’agent te la fa"],
+           ["Factures amb VERI*FACTU,", "enviades des del teu ordinador"],
+           ["Factura a El Faro: identitat 1.200 €,", "dues cartes a 180 €, 3,5 hores de fotos"], 62),
+    "ru": ("для ИИ-агентов", ["Попросите агента,", "получите счёт"],
+           ["Испанские счета с VERI*FACTU,", "отправка с вашего компьютера"],
+           ["Счёт для El Faro: айдентика 1200 €,", "два меню по 180 €, 3,5 часа съёмки"], 61),
+}
 
 
 def fan(x, y, width):
@@ -59,26 +74,28 @@ def fan(x, y, width):
             + paper("F2026-0001", x, y, width))
 
 
-def card(file, width, height, light=False):
+def card(file, width, height, light=False, language="en"):
+    whom, headline, what, ask, size = WORDS[language]
     square = width == height
     ground, ink, grey = ("#f3f7f5", "#14211c", "#51605a") if light else ("#0f1a16", "#f0f5f2", "#a3b3ac")
-    name = f'<g transform="scale(.72)">{MARK}</g>' + label(60, 33, "Don Verifactu", 29, ink, 700, -0.8, suffix_color=grey)
-    words = name + label(-2, 154, "Ask your agent,", 66, ink, 760, -2.2) + label(-2, 228, "get the invoice", 66, ink, 760, -2.2)
-    words += label(1, 292, "Spanish invoices with VERI*FACTU,", 27, grey, 500, -0.7)
-    words += label(1, 328, "sent from your own computer", 27, grey, 500, -0.7)
+    name = f'<g transform="scale(.72)">{MARK}</g>' + label(60, 33, "Don Verifactu", 29, ink, 700, -0.8, suffix_color=grey, suffix=whom)
+    words = name + "".join(label(-2, 154 + i * 74, line, size, ink, 760, -2.2) for i, line in enumerate(headline))
+    words += "".join(label(1, 292 + i * 36, line, 27, grey, 500, -0.7) for i, line in enumerate(what))
     if square:
-        body = f'<g transform="translate(90 84) scale(1.16)">{words}</g>' + fan(330, 620, 420) + bubble(250, 530, 580, ASK, 25)
+        body = f'<g transform="translate(90 84) scale(1.16)">{words}</g>' + fan(330, 620, 420) + bubble(250, 530, 580, ask, 25)
     else:
         body = f'<g transform="translate(66 74)">{words}{mono(2, 452, "github.com/denya/don-verifactu", 19, grey)}</g>'
-        body += fan(752, 160, 300) + bubble(650, 62, 500, ASK)
+        body += fan(752, 160, 300) + bubble(650, 62, 500, ask)
     write(file, width, height, "1080 1080" if square else "1200 630", body, ground)
 
 
 card("social-preview", 1280, 640)
 card("og", 1200, 630)
 card("square", 1080, 1080)
-card("hero-light", 1800, 945, light=True)
-card("hero-dark", 1800, 945)
+for language in WORDS:
+    end = "" if language == "en" else f"-{language}"
+    card(f"hero{end}-light", 1800, 945, light=True, language=language)
+    card(f"hero{end}-dark", 1800, 945, language=language)
 
 # One picture for each sample, to link to its PDF.
 for number in ("F2026-0001", "S2026-0001", "R2026-0001", "F2026-0002"):

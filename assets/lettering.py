@@ -12,7 +12,8 @@ INTER = TTFont(HERE / "fonts/Inter.ttf")
 MONO = TTFont(HERE / "fonts/SpaceMono.ttf")
 
 
-def label(x, y, value, size, color, weight=500, tracking=0, font=INTER, suffix_color=None):
+def label(x, y, value, size, color, weight=500, tracking=0, font=INTER, suffix_color=None,
+          suffix="for AI agents"):
     # Draw bundled glyphs directly so the host cannot substitute a system font.
     scale = size / font["head"].unitsPerEm
     glyphs = font.getGlyphSet(location={"wght": weight} if font is INTER else None)
@@ -27,7 +28,7 @@ def label(x, y, value, size, color, weight=500, tracking=0, font=INTER, suffix_c
                          f'fill="{color}" d="{pen.getCommands()}"/>')
         x += glyph.width * scale + (size * 0.05 if char == " " and font is INTER else tracking)
     if suffix_color:
-        parts.append(label(x + 8, y, "for AI agents", size, suffix_color, 500, tracking))
+        parts.append(label(x + 8, y, suffix, size, suffix_color, 500, tracking))
     return "".join(parts)
 
 
