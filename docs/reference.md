@@ -93,7 +93,7 @@ Going live is a commitment until 31 December of the year of the first real sendi
 
 The program refuses the real service until the person who issues the invoices has signed a declaration and the AEAT's test service has accepted a record from this version.
 
-After an update, run `declare`, `rehearse` and `go-live --accept` again. Each version needs its own declaration and its own accepted test. On macOS the first command that needs the certificate then waits: the system asks in its own window whether the new version may read the saved password. Type the password of your Mac and choose «Always Allow».
+After an update, run `declare`, `rehearse` and `go-live --accept` again. Each version needs its own declaration and its own accepted test. The macOS programs are signed and notarized, so an update reads the saved password without a question. If it was saved by one of the first releases, which were not signed, or by a program you built, macOS asks once in its own window: type the password of your Mac and choose «Always Allow».
 
 ## Leaving VERI\*FACTU
 

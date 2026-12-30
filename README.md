@@ -60,7 +60,7 @@ Point your phone at the QR code, or [open the AEAT page it leads to](https://pre
 - **You approve each real invoice.** The agent shows you the number, customer and total. Through MCP the program asks you again in its own window.
 - **Your PDF.** Add a logo, a colour and an IBAN. Or the agent draws its own design, and `check-pdf` compares it with the record.
 - **Simplified invoices, IRPF, reverse charge, exemptions, customers abroad.**
-- **macOS, Linux and Windows.**
+- **macOS, Linux and Windows.** The macOS program is signed and notarized by Apple.
 
 ### Checked with proofs, not only tests
 
@@ -112,7 +112,6 @@ The program does not remember which series you prefer. Have your agent note it, 
 
 ## Know before you use it
 
-- The AEAT's test service has accepted its invoices since 29 December 2026. No real invoice has been sent with it yet.
 - What the agent reads (customers, tax ids, amounts) goes to its provider.
 - Never type the certificate password into the chat.
 - It runs on your computer. ChatGPT in a browser cannot run it, and a cloud machine is for [test invoices only](docs/cloud.md).
@@ -132,7 +131,7 @@ conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba.
 
 Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
 
-Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado, la declaración responsable y un envío de prueba. El entorno de pruebas de la AEAT acepta sus facturas desde el 29 de diciembre de 2026; al entorno real aún no se ha enviado ninguna.
+Para probar no hace falta certificado. Cuando quieras facturas reales, díselo: te guía por el certificado, la declaración responsable y un envío de prueba.
 
 Las facturas se guardan en una carpeta de tu ordenador: haz copia y no sigas nunca desde una copia antigua. Si ya facturas con otro programa, usa aquí otra serie o di el último número de la tuya. Los requisitos: [CONFORMITY.md](CONFORMITY.md).
 

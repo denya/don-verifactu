@@ -1,5 +1,6 @@
-# Builds the released programs for a tag «v<version>» and publishes them with their SHA-256 sums. Only the last job may write
-# to the repository; the builds hand it their files. A pull request that changes this file builds them too, and publishes nothing.
+# Builds the released programs for a tag «v<version>» and leaves them with their SHA-256 sums in a draft release, which
+# scripts/notarize.sh signs for macOS and publishes. Only the last job may write to the repository; the builds hand it their
+# files. A pull request that changes this file builds them too, and makes no release.
 name: release
 on:
   push: { tags: ["v*"] }
@@ -63,7 +64,7 @@ jobs:
           name: verifactu-${{ matrix.os }}
           path: dist/
           if-no-files-found: error
-  publish:
+  draft:
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
@@ -73,6 +74,4 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { pattern: verifactu-*, merge-multiple: true, path: dist }
       - run: cd dist && sha256sum verifactu-* > SHA256SUMS
-      # A draft until every file is there.
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
-      - run: gh release edit "$GITHUB_REF_NAME" --draft=false
