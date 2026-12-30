@@ -42,7 +42,7 @@ pub(crate) struct Report {
 }
 
 const NOT_CHECKED: [&str; 4] = [
-    "el logotipo, los colores y los datos de contacto del emisor",
+    "lo opcional: logotipo, colores, contacto, IBAN, vencimiento, referencia y notas; una factura vale sin ello",
     "que la página no diga además algo que contradiga lo comprobado: solo se mira que cada cosa esté",
     "el tamaño, la posición y el margen del código QR, ni que las palabras junto a él no sean menores que las demás",
     "que el código QR esté una sola vez: solo se lee la primera página",
@@ -141,12 +141,6 @@ fn quantities(shown: &str) -> Vec<String> {
     said
 }
 
-/// The date in «Vencimiento  29/12/2026», as `dates` takes it.
-fn due(text: &str) -> Dated {
-    let date = text.split('/').rev().collect::<Vec<_>>().join("-");
-    Dated { date, text: text.to_owned() }
-}
-
 /// What of the record the texts of a PDF do not have. Each of the texts is one way of reading the same file.
 fn compare(content: &Content, texts: &[String]) -> Vec<Difference> {
     let squashed_texts: Vec<String> = texts.iter().map(|t| squashed(t)).collect();
@@ -195,14 +189,6 @@ fn compare(content: &Content, texts: &[String]) -> Vec<Difference> {
         if row.quantity != "1" {
             missing(quantities(&row.quantity).iter().any(|q| has_word(q)), "quantity", &row.quantity);
         }
-    }
-    for line in content.payment.iter().flat_map(|payment| &payment.lines) {
-        let (label, said) = line.split_once("  ").unwrap_or(("", line));
-        let there = if label == "Vencimiento" { dates(&due(said)).iter().any(|d| has_word(d)) } else { has(said) };
-        missing(there, "payment", line);
-    }
-    for note in &content.notes {
-        missing(has(note), "note", note);
     }
     for sum in content.summary.iter().chain([&content.total]) {
         missing(shown.contains(&sum.cents), "total", &format!("{}: {}", sum.label, sum.text));

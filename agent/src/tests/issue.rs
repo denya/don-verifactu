@@ -1639,7 +1639,7 @@ fn a_pdf_is_compared_with_its_record() {
     let what: Vec<&str> = report.differences.iter().map(|d| d.what).collect();
     assert_eq!((report.verdict, what), (Verdict::Differs, vec!["number", "seller", "total", "qr"]));
 
-    // How to pay, a quantity and a note are on the paper too.
+    // A quantity belongs on an invoice. How to pay and a note are optional: a PDF without them is as good.
     let mut paid = order("p");
     paid["lines"][0]["quantity"] = "1.5".into();
     paid["notes"] = json!(["Pedido 77, entregado en mano."]);
@@ -1654,7 +1654,7 @@ fn a_pdf_is_compared_with_its_record() {
     let drawn = t.0.join("bare.pdf");
     fs::write(&drawn, pdf::render(&bare, &content.qr.url, Env::Test, None, &Fonts::default()).unwrap()).unwrap();
     let what: Vec<&str> = read(&content, &drawn).differences.iter().map(|d| d.what).collect();
-    assert_eq!(what, ["quantity", "payment", "payment", "payment", "note"]);
+    assert_eq!(what, ["quantity"]);
 
     // What another program drew: here, this one with another amount and without the code.
     let other = t.0.join("other.pdf");

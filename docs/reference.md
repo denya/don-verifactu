@@ -64,7 +64,7 @@ Such a program uses `seal` and `cancel` in place of `issue`. It prints the retur
 
 The built-in font has Latin, Greek and Cyrillic. For Chinese, Japanese, Korean and other scripts that need no shaping, name a font file in `fonts`. Arabic, Hebrew, Indic scripts and Thai are not drawn.
 
-To draw the invoice yourself, or have an agent do it, issue with `"pdf": false`. The answer's [`document`](../contracts/document.example.json) has every text, every sum and the QR code. `verifactu check-pdf <number> <file>` compares the result with the record, and also with what is only on paper: IBAN, due date, reference, quantities and notes. `notChecked` lists the rest. It needs poppler (`pdftotext`, `pdftoppm`).
+To draw the invoice yourself, or have an agent do it, issue with `"pdf": false`. The answer's [`document`](../contracts/document.example.json) has every text, every sum and the QR code. `verifactu check-pdf <number> <file>` compares the result with the record, and the quantities too. What an invoice may leave out (IBAN, due date, reference, notes, logo) is not compared. `notChecked` lists what else is not. It needs poppler (`pdftotext`, `pdftoppm`).
 
 The QR code on an invoice points to the AEAT. A QR code alone does not tell you that the AEAT accepted the record.
 
