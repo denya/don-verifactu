@@ -16,27 +16,44 @@ For an autónomo or a small company in Spain, and for anyone who builds an accou
 Paste this into Claude Code, Codex, Claude Desktop or the ChatGPT desktop app:
 
 ```text
-Install https://github.com/denya/don-verifactu on this computer, connect it to yourself as its AGENTS.md says, and make me a test invoice.
+Install https://github.com/denya/don-verifactu on this computer,
+connect it to yourself as its AGENTS.md says, and make me a test invoice.
 ```
 
 The agent installs the program (`verifactu`), connects it and asks who issues the invoices. Then you talk to it:
 
-- 'Invoice Cliente de Prueba for 2.5 hours of consulting at €80 plus 21% VAT. Show me the total first.'
-- 'F2026-0007 was €100 too high. Make a rectificativa.'
-- 'I made F2026-0008 by mistake and never delivered it. Cancel it.'
-- 'List this year's invoices. Is anything still waiting to be sent?'
+- "Invoice Cliente de Prueba for 2.5 hours of consulting at €80 plus 21% VAT. Show me the total first."
+- "F2026-0007 was €100 too high. Make a rectificativa."
+- "I made F2026-0008 by mistake and never delivered it. Cancel it."
+- "List this year's invoices. Is anything still waiting to be sent?"
 
 ## What you get
 
 Four test invoices with fictional data. Click one to open its PDF.
 
-| [![Invoice with a logo, IBAN and IRPF](assets/showcase/F2026-0001.png)](assets/showcase/F2026-0001.pdf) | [![Simplified invoice](assets/showcase/S2026-0001.png)](assets/showcase/S2026-0001.pdf) | [![Corrective invoice](assets/showcase/R2026-0001.png)](assets/showcase/R2026-0001.pdf) | [![Invoice in a design of its own](assets/showcase/F2026-0002.png)](assets/showcase/F2026-0002.pdf) |
-|:---:|:---:|:---:|:---:|
-| Your logo, colour, IBAN and IRPF | Simplified, two VAT rates | Rectificativa | Drawn by the agent itself, checked by `check-pdf` |
+<table>
+  <tr>
+    <td width="25%"><a href="assets/showcase/F2026-0001.pdf"><img src="assets/showcase/F2026-0001.png" alt="Invoice with a logo, IBAN and IRPF"></a></td>
+    <td width="25%"><a href="assets/showcase/S2026-0001.pdf"><img src="assets/showcase/S2026-0001.png" alt="Simplified invoice"></a></td>
+    <td width="25%"><a href="assets/showcase/R2026-0001.pdf"><img src="assets/showcase/R2026-0001.png" alt="Corrective invoice"></a></td>
+    <td width="25%"><a href="assets/showcase/F2026-0002.pdf"><img src="assets/showcase/F2026-0002.png" alt="Invoice in a design of its own"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Your logo, colour, IBAN and IRPF</td>
+    <td align="center">Simplified, two VAT rates</td>
+    <td align="center">Rectificativa</td>
+    <td align="center">Drawn by the agent itself, checked by <code>check-pdf</code></td>
+  </tr>
+</table>
 
 The [requests behind them](assets/showcase/samples) are short JSON files that the agent writes for you.
 
-<!-- scan -->
+## Scan it yourself
+
+<a href="https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=Y5209123M&numserie=DEMO-0001&fecha=30-12-2026&importe=399.30"><img src="assets/showcase/scan.png" alt="Demo invoice DEMO-0001 with a large QR code, and a phone with the answer of the AEAT's test service: Encontrada"></a>
+
+Point your phone at the QR code, or [open the AEAT page it leads to](https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR?nif=Y5209123M&numserie=DEMO-0001&fecha=30-12-2026&importe=399.30). Don Verifactu made this [demo invoice](assets/showcase/DEMO-0001.pdf) and sent its record to the AEAT's test service, which accepted it on 30 December 2026 and answers «Encontrada» (found).
+
 ## What it does
 
 - **Works with any agent or accounting program,** through MCP or a command line that speaks JSON. A program that numbers and prints its own invoices uses `seal`, which records them and returns the QR code.
@@ -53,11 +70,11 @@ This does not show that the program complies with the law.
 
 ## Try it without consequences
 
-A test invoice needs no certificate and is marked as a test. Say 'do not send' and nothing leaves your computer. The next level is the AEAT's test service, with your certificate. The third is real.
+A test invoice needs no certificate and is marked as a test. Say "do not send" and nothing leaves your computer. The next level is the AEAT's test service, with your certificate. The third is real.
 
 ## Go real in four steps
 
-Say 'I want to issue real invoices'. The agent leads, and the program opens a window for each step that is yours.
+Say "I want to issue real invoices". The agent leads, and the program opens a window for each step that is yours.
 
 1. **Certificate.** Pick the `.p12` or `.pfx` file and type its password. [How to get the file](docs/certificate.md).
 2. **Declaration.** The program fills in your *declaración responsable* and you sign it in a window. [What it says](docs/reference.md#who-signs-the-declaración-responsable).
@@ -88,8 +105,8 @@ Numbers run one after another within each series. The defaults are `F2026-0001`,
 
 The program cannot see those invoices, and a number must never be used twice. Choose one way:
 
-- **A series of its own.** Simplest while you use both. If your other program never numbers `F2026-…`, the defaults are already separate. Otherwise name one: 'Number invoices here as DV2026-, and corrective ones as DVR2026-.' Corrective invoices need a series of their own.
-- **Go on with your series.** Say once: 'Continue my series A2026-. The last number I used is A2026-0041.' The program counts on from `A2026-0042`. The other program must stop using that series.
+- **A series of its own.** Simplest while you use both. If your other program never numbers `F2026-…`, the defaults are already separate. Otherwise name one: "Number invoices here as DV2026-, and corrective ones as DVR2026-." Corrective invoices need a series of their own.
+- **Go on with your series.** Say once: "Continue my series A2026-. The last number I used is A2026-0041." The program counts on from `A2026-0042`. The other program must stop using that series.
 
 The program does not remember which series you prefer. Have your agent note it, and check the number in the preview before you say yes.
 
@@ -109,7 +126,8 @@ Pide una factura a tu agente de IA y la tienes: numerada, en PDF con el código 
 Pega esto en Claude Code, Codex, Claude Desktop o la app de escritorio de ChatGPT:
 
 ```text
-Instala https://github.com/denya/don-verifactu en este ordenador, conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba.
+Instala https://github.com/denya/don-verifactu en este ordenador,
+conéctalo contigo como dice su AGENTS.md y hazme una factura de prueba.
 ```
 
 Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
