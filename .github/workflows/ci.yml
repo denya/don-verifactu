@@ -5,8 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
-# Only the last commit counts: the runs of earlier ones would hold the macOS machines.
-concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+# On a branch only the last commit counts: the runs of earlier ones would hold the macOS machines. On main every run goes to its
+# end, because GitHub's badge calls a cancelled run «failing».
+concurrency: { group: "ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}", cancel-in-progress: true }
 jobs:
   check:
     runs-on: ubuntu-latest
