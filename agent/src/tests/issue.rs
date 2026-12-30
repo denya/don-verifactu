@@ -3,6 +3,7 @@ use super::*;
 use crate::files::pdf_file as document_file;
 use crate::fonts::Fonts;
 use crate::issue::{Document, IssueRequest, issue as run, preview};
+use crate::series::opens;
 use crate::{content, pdf, seal};
 
 const ADDRESS: &str = "Calle de la Prueba 1, 08001 Barcelona";
@@ -920,6 +921,18 @@ fn a_series_never_starts_again_behind_the_back() {
     // A new series beside others of the year is said aloud.
     let warnings = made(&t.0, &ordered("d", None, Some("0018/2026"))).1.warnings;
     assert!(said(&warnings, "se abre la serie «0018/»"), "{warnings:?}");
+}
+
+/// The invoices of another program are not seen here: the first of a series says so, the next ones do not.
+#[test]
+fn the_first_of_a_series_asks_about_other_programs() {
+    let t = Temp::new("first-of-series");
+    let told = |series: &str| opens(&Journal::open(&t.0).unwrap(), series, "F2026-0001");
+    assert!(told("F2026-").unwrap().contains("no ve las facturas expedidas con otro"));
+    let warnings = made(&t.0, &order("a")).1.warnings;
+    assert!(!said(&warnings, "expedidas con otro"), "a test invoice need not ask: {warnings:?}");
+    assert_eq!(told("F2026-"), None);
+    assert!(told("X-").is_some());
 }
 
 /// Review round 3: art. 7.1.a only allows a series of their own for simplified corrective invoices; it does not ask for one.

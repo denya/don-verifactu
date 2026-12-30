@@ -14,7 +14,7 @@ use crate::input::{
 };
 use crate::journal::{Entry, Journal, Operation, Status, sha256};
 use crate::seal;
-use crate::series::{Sort, number};
+use crate::series::{Sort, number, opens};
 use crate::style::{self, Copied, Style};
 
 /// Limits of this program, not of the law: they keep the document readable.
@@ -424,6 +424,9 @@ fn draft(
     let mut warnings = Vec::new();
     let asked = (request.series.as_deref(), request.number.as_deref());
     let (number, series) = number(journal, asked, sort, date, &mut warnings)?;
+    if request.environment == Env::Production && request.number.is_none() {
+        warnings.extend(opens(journal, &series, &number));
+    }
     let look = style::of(&config.home, request.print.as_ref())?;
     let fonts = style::loaded(&config.home, &look.style, &look.copies)?;
     // Where another program draws the paper, its fonts are its own affair.

@@ -70,6 +70,16 @@ fn kept(entry: &Entry) -> Option<&str> {
     entry.record.series.as_deref().or_else(in_document)
 }
 
+/// What only the person can know when a series starts here: this program sees no invoice that another one issued.
+pub(crate) fn opens(journal: &Journal, series: &str, number: &str) -> Option<String> {
+    (!journal.entries.iter().any(|e| kept(e) == Some(series))).then(|| {
+        format!(
+            "la serie «{series}» empieza aquí en {number}: este programa no ve las facturas expedidas con otro. Si ya hay alguna \
+             de esa serie, diga el siguiente número en «number», o abra otra serie con «series» (art. 6.1.a RD 1619/2012)"
+        )
+    })
+}
+
 /// The digits that follow a series in the number of an invoice that keeps it. Only a record that registers one counts.
 fn counter<'a>(entry: &'a Entry, series: &str) -> Option<&'a str> {
     if entry.record.operation != Operation::Alta || kept(entry) != Some(series) {
