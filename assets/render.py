@@ -1,54 +1,32 @@
-"""Run python3 assets/render.py --output assets with librsvg and fontTools installed."""
+"""Run python3 assets/render.py --output assets with librsvg, Poppler and fontTools installed."""
 from argparse import ArgumentParser
+from base64 import b64encode
 from pathlib import Path
 from subprocess import run
 
-from lettering import MARK, label, mono
+from lettering import HERE, MARK, label, mono
 
 NAME = "Don Verifactu"
-FOOT = "github.com/denya/don-verifactu · test only"
+FOOT = "github.com/denya/don-verifactu"
 
 parser = ArgumentParser()
-parser.add_argument("--issue", action="store_true", help="render the invoice PDF cards instead of seal")
 parser.add_argument("--output", type=Path, required=True, help="directory for the five PNGs")
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
-if args.issue:
-    # Excerpt from issue-simplified.example.json, first invoice in the test series.
-    command, headline = "verifactu issue", "PDF with QR out"
-    fields = ['"lines": [{', '  "quantity": 2,', '  "unitPriceCents": 1999,', '  "rateBps": 400, …']
-    number, amount, result = "S2026-0001", "41,58 €", "result.file  ·  S2026-0001.pdf"
-else:
-    command, headline = "verifactu seal", "Record + QR out"
-    fields = ['"invoice": {', '  "number": "2026-0001",', '  "totalCents": 121000,', '  …']
-    number, amount, result = "2026-0001", "1.210,00 €", "result.xml  +  result.qr"
+page = run(["pdftoppm", "-singlefile", "-png", "-r", "144", HERE / "showcase/S2026-0001.pdf"], capture_output=True, check=True).stdout
+PAGE = f"data:image/png;base64,{b64encode(page).decode()}"
 
-
-# An icon with three corners only. No encoded data.
+# What the person says, and the test invoice that the program wrote for it, whole width, cut at the bottom.
 PANEL = f"""
+<defs>
+  <clipPath id="sheet"><path d="M22 128h416v352H22z"/></clipPath>
+</defs>
 <rect x="1" y="1" width="458" height="478" rx="22" fill="#202020" stroke="#383838" stroke-width="2"/>
-{mono(32, 49, '$', 21, '#90f1cb')}
-{mono(60, 49, command, 21, '#eeeeee')}
-<path d="M1 74H459" stroke="#393939"/>
-{mono(32, 114, '"environment": "test",')}
-{mono(32, 144, fields[0])}
-{mono(32, 174, fields[1], 18, '#90f1cb')}
-{mono(32, 204, fields[2])}
-{mono(32, 234, fields[3])}
-<g transform="translate(34 266)">
-  <rect x="24" y="-16" width="344" height="156" rx="12" fill="#435b52"/>
-  <rect x="12" y="-8" width="368" height="156" rx="12" fill="#89ad9f"/>
-  <rect width="392" height="152" rx="12" fill="#f3f4ef"/>
-  {label(24, 40, 'Factura ' + number, 21, '#222523', 650, -0.6)}
-  {mono(24, 68, '29/12/2026', 15, '#525954')}
-  <path d="M24 86H239" stroke="#c7ccc7"/>
-  {label(24, 128, amount, 34, '#181818', 700, -0.5)}
-  <g transform="translate(281 35)" fill="none" stroke="#21312b" stroke-width="7">
-    <path d="M4 4h27v27H4zM51 4h27v27H51zM4 51h27v27H4z"/>
-    <path d="M51 48v15h13v15m0-30h17M48 78h7m23-18v21"/>
-  </g>
-</g>
-{mono(34, 455, result, 17, '#90f1cb')}
+<rect x="22" y="20" width="416" height="86" rx="16" fill="#163d35"/>
+{label(42, 55, 'Invoice two printed manuals', 23, '#f4f4f4', 550, -0.4)}
+{label(42, 86, 'at €19.99 each plus 4% VAT', 23, '#f4f4f4', 550, -0.4)}
+<g clip-path="url(#sheet)"><image x="22" y="128" width="416" height="588.5" xlink:href="{PAGE}"/></g>
+<rect x="1" y="1" width="458" height="478" rx="22" fill="none" stroke="#383838" stroke-width="2"/>
 """
 
 
@@ -59,9 +37,9 @@ def render(file, width, height, light=False):
     left = f"""
     <g transform="scale(.6)">{MARK}</g>
     {title}
-    {label(0, 149, 'Invoice JSON in', 68, ink, 750, -2)}
-    {label(0, 224, headline, 68, ink, 750, -2)}
-    {label(2, 302, "A local Rust CLI for Spain's VERI*FACTU", 27, grey, 500, -0.8)}
+    {label(0, 149, 'Ask your agent,', 68, ink, 750, -2)}
+    {label(0, 224, 'get the invoice', 68, ink, 750, -2)}
+    {label(2, 302, "VERI*FACTU from your own computer", 27, grey, 500, -0.8)}
     """
     if square:
         layout = f'<g transform="translate(250 58) scale(1.20)">{left}</g>'
@@ -71,7 +49,7 @@ def render(file, width, height, light=False):
         layout = f'<g transform="translate(70 75)">{left}{mono(2, 467, FOOT, 19, grey)}</g>'
         layout += f'<g transform="translate(670 75)">{PANEL}</g>'
     view = "1080 1080" if square else "1200 630"
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}"
       viewBox="0 0 {view}" preserveAspectRatio="xMidYMid slice">
       <rect width="100%" height="100%" fill="{bg}"/>{layout}</svg>"""
     path = args.output / f"{file}.png"
