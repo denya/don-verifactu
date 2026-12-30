@@ -131,12 +131,12 @@ If a third record in a row is refused, the fault may be in the messages themselv
 | Code | `unsafe` forbidden; clippy `pedantic` plus no panics, no casts, no floats, no unchecked arithmetic in the lints of `Cargo.toml` |
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny check
+scripts/check.sh         # traceability table, formatting, clippy, tests, cargo-deny
+scripts/check.sh model   # also the Lean proofs, and the program against the model
 cargo kani -p verifactu-core
-./formal/scripts/check-proofs.sh && ./formal/scripts/diff-test.sh && python3 formal/scripts/traceability.py
 ```
 
-The tests need `xmllint`, `openssl` and poppler (`pdftotext`, `pdftoppm`).
+The tests need `xmllint`, `openssl` and poppler (`pdftotext`, `pdftoppm`, `pdfimages`, `pdffonts`).
 
 None of this shows that the program complies with the law.
 
