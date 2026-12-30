@@ -1,54 +1,63 @@
 # Builds the released programs for a tag «v<version>» and publishes them with their SHA-256 sums. Only the last job may write
-# to the repository; the builds hand it their files.
+# to the repository; the builds hand it their files. A pull request that changes this file builds them too, and publishes nothing.
 name: release
 on:
   push: { tags: ["v*"] }
+  pull_request: { paths: [.github/workflows/release.yml] }
 permissions: { contents: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }
 jobs:
   version:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The tag says the version of the program
+        if: github.event_name == 'push'
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
   build:
     needs: version
     strategy:
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          # Both on one machine: each macOS job may wait in vain for its own.
+          - { os: macos-latest, target: aarch64-apple-darwin x86_64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
+    env: { TARGETS: "${{ matrix.target }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked -p verifactu --target ${{ matrix.target }}
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: |
+          for target in $TARGETS; do
+            rustup target add "$target"
+            cargo build --release --locked -p verifactu --target "$target"
+          done
         env:
           # No Visual C++ runtime to install on Windows.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
       - name: Pack
         run: |
-          cp LICENSE agent/assets/OFL.txt "target/${{ matrix.target }}/release/"
-          cd "target/${{ matrix.target }}/release"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a "verifactu-${{ matrix.target }}.zip" verifactu.exe LICENSE OFL.txt
-          else
-            tar -czf "verifactu-${{ matrix.target }}.tar.gz" verifactu LICENSE OFL.txt
-          fi
+          mkdir dist
+          for target in $TARGETS; do
+            cp LICENSE agent/assets/OFL.txt "target/$target/release/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              (cd "target/$target/release" && 7z a "$GITHUB_WORKSPACE/dist/verifactu-$target.zip" verifactu.exe LICENSE OFL.txt)
+            else
+              tar -czf "dist/verifactu-$target.tar.gz" -C "target/$target/release" verifactu LICENSE OFL.txt
+            fi
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: verifactu-${{ matrix.target }}
-          path: |
-            target/${{ matrix.target }}/release/verifactu-${{ matrix.target }}.tar.gz
-            target/${{ matrix.target }}/release/verifactu-${{ matrix.target }}.zip
+          name: verifactu-${{ matrix.os }}
+          path: dist/
           if-no-files-found: error
   publish:
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
     permissions: { contents: write }

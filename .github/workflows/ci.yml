@@ -1,8 +1,12 @@
 name: ci
 on:
+  # The branches feat/… are merged without a pull request, so their pushes are checked; any other branch by its pull request.
   push: { branches: [main, "feat/**"] }
   pull_request:
+  workflow_dispatch:
 permissions: { contents: read }
+# Only the last commit counts: the runs of earlier ones would hold the few macOS machines.
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -10,10 +14,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y libxml2-utils poppler-utils
       - run: rustup toolchain install 1.89 --profile minimal -c clippy,rustfmt && rustup default 1.89
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets
-      - run: cargo test --locked
-      - run: cargo +stable install --locked cargo-deny --version 0.22.3 && cargo deny check
+      - run: ./scripts/check.sh
   other-systems:
     strategy:
       fail-fast: false
