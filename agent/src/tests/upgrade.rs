@@ -29,13 +29,17 @@ fn left_by(version: &str, waiting: bool, name: &str) -> Temp {
     t
 }
 
-/// This build names more components in the declaration than these versions did, so their signature no longer counts and the
-/// real service is closed until the person signs the new text, as after any change of the program.
+/// This build is of another version, so neither the signature nor the accepted test of these versions counts any longer: the
+/// real service is closed until the person signs the new text and the AEAT's test service accepts a record of this build.
 fn sign_again(home: &Path) {
     assert!(!Config::load(home).unwrap().is_live(), "a signature of another text still counts");
     let stored: Value = serde_json::from_slice(&fs::read(home.join("declarations/0.2.0.json")).unwrap()).unwrap();
     let signer = serde_json::from_value(stored["signer"].clone()).unwrap();
     crate::declare(home, signer, true, &YES).unwrap();
+    assert_eq!(crate::go_live(home, true, &YES, NOW).unwrap_err().code, "not_ready", "a test of another version still counts");
+    let test = home.join("test");
+    issue(&test, "ENSAYO-1");
+    send(&test, &Pretend::says(OK), NOW).unwrap();
 }
 
 fn real(home: &Path) -> Journal {

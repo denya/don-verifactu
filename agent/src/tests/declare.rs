@@ -393,7 +393,7 @@ fn the_declaration_says_what_is_true_of_the_signer() {
 #[test]
 fn the_system_is_named_as_decided() {
     let text = draft().unwrap();
-    let said = ["Don Verifactu", "DV", "0.2.0", "https://github.com/denya/don-verifactu"];
+    let said = ["Don Verifactu", "DV", "0.2.1", "https://github.com/denya/don-verifactu"];
     assert!(said.iter().all(|s| text.contains(s)), "{text}");
 }
 

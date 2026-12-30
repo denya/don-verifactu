@@ -125,7 +125,7 @@ If a third record in a row is refused, the fault may be in the messages themselv
 | Chain, queue, numbering, go-live, leaving | [Lean 4](../formal/README.md) theorems about a model, and tests that let the program and the model take the same steps and compare them after each one |
 | Law | [One row for each requirement](../formal/TRACEABILITY.md); a script checks the quotes against the text of the BOE and that each test, theorem and symbol exists. Whether the row reads the law rightly is for a person to judge |
 | Invoices | Numbering, rounding and totals; interruption at every step; the text of the PDF read back and its QR code decoded |
-| Lost answers, duplicates, unreadable records | A pretend AEAT. The AEAT's test service has seen one invoice, sent by hand, and accepted it |
+| Lost answers, duplicates, unreadable records | A pretend AEAT. The AEAT's test service has seen a few invoices, one of them corrective, sent by hand, and accepted them |
 | Power cuts, altered files, several writers | Tests that cut the journal at many bytes, alter it and write from eight threads |
 | Certificate and TLS | A test server that demands the client certificate |
 | Code | `unsafe` forbidden; clippy `pedantic` plus no panics, no casts, no floats, no unchecked arithmetic in the lints of `Cargo.toml` |

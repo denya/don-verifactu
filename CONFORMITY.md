@@ -32,6 +32,6 @@ Además, sin que la norma lo exija a un sistema «VERI\*FACTU»: cada línea del
 - La remisión en respuesta a un requerimiento (arts. 18 y 19), propia de los sistemas que no son «VERI\*FACTU».
 - Autorizaciones y resoluciones de no aplicación (art. 12), las autorizaciones de facturas simplificadas del art. 4.3 RD 1619/2012, facturas por terceros o por el destinatario, y recargo de equivalencia.
 - `issue` escribe la factura solo en castellano y en euros, y no hace facturas rectificativas por sustitución ni la que sustituye a simplificadas (F3).
-- El entorno de pruebas de la AEAT aceptó un registro el 29-12-2026; al entorno real no se ha enviado ninguno. Sin uno aceptado de cada versión, el entorno real no se abre.
+- El entorno de pruebas de la AEAT aceptó un registro el 29-12-2026 y, el 30-12-2026, los de una factura completa y su rectificativa; al entorno real no se ha enviado ninguno. Sin uno aceptado de cada versión, el entorno real no se abre.
 
 Un programa que numera las facturas e imprime el documento, y usa este con `seal` y `cancel`, forma con él un sistema informático de facturación y necesita su propia declaración responsable.

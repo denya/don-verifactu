@@ -66,7 +66,7 @@ The comparison also found a mistake in the program: if a person said what the AE
 ## What none of this covers
 
 - Whether our reading of the norms is right.
-- What the AEAT does. Its test service has accepted one invoice (29 December 2026); no real record has been sent.
+- What the AEAT does. Its test service has accepted a few invoices, one of them corrective (29 and 30 December 2026); no real record has been sent.
 - Every step that was not tried. The comparison is a test, not a proof about the Rust code. Only the four [Kani](../core/src/proofs.rs) proofs are about the code itself.
 - The content of the declaration, of the XML and of the PDF: there are Rust tests for them. The warnings of `issue`, and which sort of invoice may go in which series, are tested in Rust as well.
 - The notice to leave that an earlier version kept in `leave.json`: taking it into the journal is tested in Rust (`agent/src/tests/upgrade.rs`), not modelled. Nor are the windows, MCP and the installers.

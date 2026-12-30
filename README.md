@@ -9,7 +9,7 @@ Ask your AI agent for an invoice and get a Spanish invoice: numbered, a PDF with
 
 [Open this test invoice as a PDF](assets/showcase/S2026-0001.pdf). It was made with fictional data and never sent.
 
-**Where it stands.** The AEAT's test service accepted an invoice from this program on 29 December 2026. No real invoice has been sent with it yet. The AEAT has not certified or approved it, and each person signs their own *declaración responsable*.
+**Where it stands.** On 29 and 30 December 2026 the AEAT's test service accepted invoices from this program, a corrective one included. No real invoice has been sent with it yet. The AEAT has not certified or approved it, and each person signs their own *declaración responsable*.
 
 ## Start with one prompt
 
@@ -102,7 +102,7 @@ Instala https://github.com/denya/don-verifactu en este ordenador, conéctalo con
 
 Luego pide lo que necesites: una factura, una rectificativa, anular una hecha por error, la lista del año. Cada factura real la apruebas tú.
 
-El entorno de pruebas de la AEAT aceptó una factura el 29 de diciembre de 2026. Al entorno real aún no se ha enviado ninguna. La AEAT no ha certificado ni aprobado el programa, y la declaración responsable la firma cada persona.
+El 29 y el 30 de diciembre de 2026, el entorno de pruebas de la AEAT aceptó facturas de este programa, también una rectificativa. Al entorno real aún no se ha enviado ninguna. La AEAT no ha certificado ni aprobado el programa, y la declaración responsable la firma cada persona.
 
 Las facturas se guardan en una carpeta de tu ordenador: haz copia y no sigas nunca desde una copia antigua. Si ya facturas con otro programa, usa aquí otra serie o di el último número de la tuya. Los requisitos: [CONFORMITY.md](CONFORMITY.md).
 
