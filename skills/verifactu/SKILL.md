@@ -41,10 +41,7 @@ Every command reads at most one JSON object from standard input and writes one: 
    JSON
    ```
 
-   It shows the text and `warnings` and stores nothing. Show the person both, in full, and say in their words:
-   - the declaration names them as the **producer** of this software and states that it meets the law;
-   - the AEAT says that whoever programs or integrates software, open source included, declares it, and that whoever develops it for their own use certifies it; such a producer answers for it (art. 201 bis LGT);
-   - **if they only install an unmodified release, the AEAT's FAQ does not settle whether they should sign, nor what follows from signing.** Say so, and do not decide it for them.
+   It shows the text and `warnings` and stores nothing. Show the person both, in full, and say once, in two sentences: the declaration names them as the **producer** of this software, states that it meets the law, and they answer for that (art. 201 bis LGT); the AEAT asks it of whoever programs or integrates software, and its FAQ does not say whether someone who only installs an unmodified release should sign. This is one step of the setup: no lecture, no repeating it later, and more only if they ask ([details](../../docs/reference.md#who-signs-the-declaración-responsable)). Whether to sign is theirs to decide.
 
    Only after their yes: the same input to `verifactu declare --accept`. A dialog opens on their screen (the terminal on Linux) and **they** confirm there; tell them to look at it. No signature, registration or upload: it stays on this computer and `verifactu declaration` shows it. Each new version needs a new one.
 5. **Rehearsal.** `verifactu doctor`, then `verifactu rehearse`: a made-up invoice of 1.21 euros goes to the AEAT's **test** service, with no legal effect. `doctor` asks the AEAT's test service for the time; it sends no data and no certificate. Go on only if `record.status` is `accepted`.
