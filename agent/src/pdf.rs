@@ -46,7 +46,6 @@ const WHITE: Colour = [1.0, 1.0, 1.0];
 const INK: Colour = [0.0863, 0.1608, 0.1412];
 const SECOND: Colour = [0.2824, 0.3686, 0.3490];
 const RULE: Colour = [0.7882, 0.8471, 0.8314];
-const TINT: Colour = [0.9020, 0.9529, 0.9333];
 const RED: Colour = [0.7098, 0.0784, 0.1412];
 const PINK: Colour = [0.9882, 0.9020, 0.9059];
 
@@ -672,7 +671,7 @@ impl Sheet<'_> {
         let under = self.summary_line(label, value, &content.total, RIGHT - FROM - 100);
         let height = if under { 590 } else { 390 };
         if draw {
-            self.rect(2850, top, RIGHT - 2850, height, TINT);
+            self.rect(2850, top, RIGHT - 2850, height, logo::tint(self.accent));
             self.text(label, FROM, add(top, 250), &content.total.label);
             self.right(value, RIGHT - 100, add(top, if under { 460 } else { 250 }), &content.total.text);
         }
