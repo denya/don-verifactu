@@ -5,14 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use verifactu_core::{Date, Text};
+use verifactu_core::Date;
 
 use crate::config::write;
 use crate::fail::{Class, Fail};
 use crate::fonts::{self, Fonts};
+use crate::issue::printed;
 use crate::journal::sha256;
 use crate::logo;
-use crate::tidy;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -90,12 +90,6 @@ fn settings(home: &Path) -> Result<Style, Fail> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Style::default()),
         Err(e) => Err(e.into()),
     }
-}
-
-fn text<const MAX: usize>(field: &'static str, value: &str, fonts: &Fonts) -> Result<String, Fail> {
-    let value = Text::<MAX>::new(field, &tidy::field(field, value))?.as_str().to_owned();
-    fonts.require(field, &value)?;
-    Ok(value)
 }
 
 /// An IBAN in groups of four, if its check digits are right (ISO 13616).
@@ -183,16 +177,16 @@ fn check(home: &Path, said: &Style, mut base: Style) -> Result<Chosen, Fail> {
         base.iban = given(&said.iban).map(|_| iban(value)).transpose()?;
     }
     if let Some(value) = &said.email {
-        base.email = given(&said.email).map(|_| text::<100>("email", value, &drawn)).transpose()?;
+        base.email = given(&said.email).map(|_| printed::<100>(Some(&drawn), "email", value)).transpose()?;
     }
     if let Some(value) = &said.phone {
-        base.phone = given(&said.phone).map(|_| text::<30>("phone", value, &drawn)).transpose()?;
+        base.phone = given(&said.phone).map(|_| printed::<30>(Some(&drawn), "phone", value)).transpose()?;
     }
     if let Some(value) = &said.due_date {
         base.due_date = given(&said.due_date).map(|_| Date::parse("dueDate", value).map(Date::iso)).transpose()?;
     }
     if let Some(value) = &said.reference {
-        base.reference = given(&said.reference).map(|_| text::<70>("reference", value, &drawn)).transpose()?;
+        base.reference = given(&said.reference).map(|_| printed::<70>(Some(&drawn), "reference", value)).transpose()?;
     }
     // What stays from before still has to be drawn if the fonts are others now.
     for (field, kept) in [("email", &base.email), ("phone", &base.phone)] {

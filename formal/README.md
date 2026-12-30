@@ -27,39 +27,13 @@ The accepted test and the yes are safeguards of this program: no norm that we kn
 
 To see whether these tests notice anything, `scripts/mutations.py` breaks the program in 31 ways, one at a time. On 29 December 2026 all 31 were noticed. At first two were not (`restart` and `settled`), and the steps that show them were added.
 
-| Change | What it breaks | Tests that fail |
-|---|---|---|
-| `reverse` | the newest record goes first | 5 |
-| `stated` | a person's word counts as an accepted test | 5 |
-| `dup` | «duplicate» counts as accepted | 5 |
-| `zero_wait` | the pause of the AEAT is ignored | 5 |
-| `xml` | sending loses the sealed bytes | 5 |
-| `split` | a message is divided by three | 5 |
-| `link` | the link to the record before is not checked | 1 |
-| `trim` | the hashed text keeps the blanks of the number | 1 |
-| `acceptlost` | a message without an answer counts as accepted | 5 |
-| `line_op` | an answer about another operation counts | 5 |
-| `line_ref` | an answer with another reference counts | 5 |
-| `contradiction` | of two answers that differ the first one counts | 5 |
-| `prior` | a refusal hides that an earlier message may have arrived | 5 |
-| `lookup` | any digest that the AEAT holds counts as ours | 4 |
-| `late` | a message sent again does not say that it is late | 4 |
-| `aside` | three records in a row are set aside, not two | 1 |
-| `review` | an invoice is corrected before its last record is settled | 5 |
-| `cancelled` | a cancelled invoice gets another record | 2 |
-| `repeat` | a request with other data gets the old record | 6 |
-| `clock` | a clock ten minutes behind is let through | 4 |
-| `digest` | the yes outlives the declaration that it was given to | 2 |
-| `version` | a test of another version opens the real service | 2 |
-| `year` | nothing is recorded in the last year itself | 2 |
-| `unsent` | a notice that never left closes the real service | 2 |
-| `restart` | a new yes forgets the notice of this year | 2 |
-| `next` | a number skips one | 2 |
-| `follow` | a number by hand need not follow | 2 |
-| `guess` | a series goes on by itself after an old invoice that begins like it | 2 |
-| `alone` | after such an invoice a number is taken without its series | 2 |
-| `back` | after such an invoice a number may go back | 1 |
-| `settled` | a later invoice of the series does not settle it | 2 |
+| Tests that fail | Changes, as the script names them |
+|---|---|
+| 6 | `repeat` |
+| 5 | `reverse`, `stated`, `dup`, `zero_wait`, `xml`, `split`, `acceptlost`, `line_op`, `line_ref`, `contradiction`, `prior`, `review` |
+| 4 | `lookup`, `late`, `clock` |
+| 2 | `cancelled`, `digest`, `version`, `year`, `unsent`, `restart`, `next`, `follow`, `guess`, `alone`, `settled` |
+| 1 | `link`, `trim`, `aside`, `back` |
 
 The comparison also found a mistake in the program: if a person said what the AEAT holds while the program was asking the AEAT the same, the program settled the record a second time. It is corrected, with a test. A theorem found another: with an old invoice that keeps no series in the way, a person could give a number at or before the last one of the series (`B05` after `B5`). That is refused now, with a test.
 

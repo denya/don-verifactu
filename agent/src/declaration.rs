@@ -1,8 +1,7 @@
 //! The producer's declaración responsable (art. 13 RD 1007/2023, art. 15 Orden HAC/1177/2024).
 //!
-//! It comes from one of two places, in this order: the release, when `declarations/producer.json` is complete for this version,
-//! or else what a person signed on this computer with `verifactu declare`. The latter stays in the home folder, outside any
-//! repository, one file per version (art. 13.3 asks to keep them all).
+//! A person signs it on this computer with `verifactu declare`. It stays in the home folder, outside any repository, one file
+//! per version (art. 13.3 asks to keep them all).
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,8 @@ use crate::fail::{Class, Fail};
 use crate::journal::sha256;
 use crate::system;
 
-const RELEASE: &str = include_str!("../../declarations/producer.json");
+/// The name and the code of the system, which the declaration and every record state.
+pub(crate) const SYSTEM: (&str, &str) = ("Don Verifactu", "DV");
 const TEMPLATE: &str = include_str!("../../declarations/template.txt");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -56,21 +56,6 @@ impl Role {
     }
 }
 
-/// `declarations/producer.json`, compiled into the program.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Release {
-    producer: Option<String>,
-    nif: Option<String>,
-    address: Option<String>,
-    contact: Option<String>,
-    system: String,
-    id: String,
-    signed_on: Option<String>,
-    signed_version: Option<String>,
-    place: Option<String>,
-}
-
 /// What the person says of themselves, as `verifactu declare` reads it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -100,13 +85,6 @@ struct Stored {
     digest: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Source {
-    Release,
-    Local,
-}
-
 /// A declaration complete for this version: what the records name and what the program shows.
 #[derive(Clone, Debug)]
 pub(crate) struct Declaration {
@@ -115,112 +93,56 @@ pub(crate) struct Declaration {
     pub(crate) text: String,
     /// SHA-256 of the text: going live is tied to it.
     pub(crate) digest: String,
-    pub(crate) source: Source,
 }
 
-impl Release {
-    pub(crate) fn load() -> Result<Self, Fail> {
-        Ok(serde_json::from_str(RELEASE)?)
-    }
-
-    /// The name and the code of the system, which every record states.
-    pub(crate) fn system(&self) -> (&str, &str) {
-        (&self.system, &self.id)
-    }
-
-    /// What art. 15.1 of Orden HAC/1177/2024 asks for and the release does not have for this version.
-    pub(crate) fn missing(&self) -> Vec<&'static str> {
-        let fields = [
-            ("producer", &self.producer),
-            ("nif", &self.nif),
-            ("address", &self.address),
-            ("signedOn", &self.signed_on),
-            ("place", &self.place),
-        ];
-        fields
-            .into_iter()
-            .filter_map(|(name, value)| value.as_deref().is_none_or(|v| v.trim().is_empty()).then_some(name))
-            .chain((self.signed_version.as_deref() != Some(VERSION)).then_some("signedVersion"))
-            .collect()
-    }
-
-    fn declaration(&self) -> Option<Declaration> {
-        if !self.missing().is_empty() {
-            return None;
+/// The text with these data, or with the blanks of a draft. One pass over the template: what the signer wrote is never
+/// read again, so a name with braces stays a name.
+fn fill(version: &str, signer: Option<&Signer>, signed_on: Option<&str>) -> String {
+    let or = |value: Option<&str>| value.unwrap_or("[PENDIENTE]").to_owned();
+    let values = [
+        ("system", SYSTEM.0.to_owned()),
+        ("id", SYSTEM.1.to_owned()),
+        ("version", version.to_owned()),
+        ("producer", or(signer.map(|s| s.name.as_str()))),
+        ("nif", or(signer.map(|s| s.nif.as_str()))),
+        ("address", or(signer.map(|s| s.address.as_str()))),
+        ("contact", signer.and_then(|s| s.contact.clone()).unwrap_or_else(|| "Ninguna".to_owned())),
+        ("signedOn", or(signed_on)),
+        ("place", or(signer.map(|s| s.place.as_str()))),
+        ("repository", env!("CARGO_PKG_REPOSITORY").to_owned()),
+        ("role", or(signer.map(|s| s.role.sentence()))),
+    ];
+    let mut pieces = TEMPLATE.split('{');
+    let mut text = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let field = piece
+            .split_once('}')
+            .and_then(|(key, after)| values.iter().find(|(name, _)| *name == key).map(|(_, value)| (value, after)));
+        match field {
+            Some((value, after)) => text.extend([value.as_str(), after]),
+            None => text.extend(["{", piece]),
         }
-        let (name, nif) = (self.producer.clone()?, self.nif.clone()?);
-        let signer = Signer {
-            name: name.clone(),
-            nif: nif.clone(),
-            address: self.address.clone()?,
-            place: self.place.clone()?,
-            role: Role::Author,
-            contact: self.contact.clone(),
-        };
-        let text = self.fill(VERSION, Some(&signer), self.signed_on.as_deref());
-        Some(Declaration { name, nif, digest: sha256(text.as_bytes()), text, source: Source::Release })
     }
-
-    /// The text with these data, or with the blanks of a draft. One pass over the template: what the signer wrote is never
-    /// read again, so a name with braces stays a name.
-    fn fill(&self, version: &str, signer: Option<&Signer>, signed_on: Option<&str>) -> String {
-        let or = |value: Option<&str>| value.unwrap_or("[PENDIENTE]").to_owned();
-        let values = [
-            ("system", self.system.clone()),
-            ("id", self.id.clone()),
-            ("version", version.to_owned()),
-            ("producer", or(signer.map(|s| s.name.as_str()))),
-            ("nif", or(signer.map(|s| s.nif.as_str()))),
-            ("address", or(signer.map(|s| s.address.as_str()))),
-            ("contact", signer.and_then(|s| s.contact.clone()).unwrap_or_else(|| "Ninguna".to_owned())),
-            ("signedOn", or(signed_on)),
-            ("place", or(signer.map(|s| s.place.as_str()))),
-            ("repository", env!("CARGO_PKG_REPOSITORY").to_owned()),
-            ("role", or(signer.map(|s| s.role.sentence()))),
-        ];
-        let mut pieces = TEMPLATE.split('{');
-        let mut text = pieces.next().unwrap_or_default().to_owned();
-        for piece in pieces {
-            let field = piece
-                .split_once('}')
-                .and_then(|(key, after)| values.iter().find(|(name, _)| *name == key).map(|(_, value)| (value, after)));
-            match field {
-                Some((value, after)) => text.extend([value.as_str(), after]),
-                None => text.extend(["{", piece]),
-            }
-        }
-        text
-    }
-
-    /// The release's own, or else the one signed here.
-    pub(crate) fn or_local(&self, home: &Path) -> Option<Declaration> {
-        self.declaration().or_else(|| local(self, home))
-    }
-}
-
-/// The declaration that counts on this computer for this version.
-pub(crate) fn current(home: &Path) -> Result<Option<Declaration>, Fail> {
-    Ok(Release::load()?.or_local(home))
+    text
 }
 
 /// A text that says that it is not signed.
-pub(crate) fn draft() -> Result<String, Fail> {
-    let text = Release::load()?.fill(VERSION, None, None);
-    Ok(format!("BORRADOR SIN VALIDEZ: nadie ha firmado esta versión\n\n{text}"))
+pub(crate) fn draft() -> String {
+    format!("BORRADOR SIN VALIDEZ: nadie ha firmado esta versión\n\n{}", fill(VERSION, None, None))
 }
 
 fn file_of(home: &Path) -> PathBuf {
     home.join("declarations").join(format!("{VERSION}.json"))
 }
 
-/// The one signed here, if it is whole and says today what this version would print from the same data. A file that was
-/// emptied, edited or cut counts as none.
-fn local(release: &Release, home: &Path) -> Option<Declaration> {
+/// The declaration that counts here for this version: whole, and saying today what this version would print from the same
+/// data. A file that was emptied, edited or cut counts as none.
+pub(crate) fn current(home: &Path) -> Option<Declaration> {
     let stored: Stored = serde_json::from_slice(&fs::read(file_of(home)).ok()?).ok()?;
     let Stored { signer, signed_on, signed_version, text, digest } = stored;
     let whole = signed_version == VERSION && signer.check().is_ok() && !signed_on.is_empty();
-    let unchanged = text == release.fill(VERSION, Some(&signer), Some(&signed_on)) && digest == sha256(text.as_bytes());
-    (whole && unchanged).then_some(Declaration { name: signer.name, nif: signer.nif, text, digest, source: Source::Local })
+    let unchanged = text == fill(VERSION, Some(&signer), Some(&signed_on)) && digest == sha256(text.as_bytes());
+    (whole && unchanged).then_some(Declaration { name: signer.name, nif: signer.nif, text, digest })
 }
 
 /// What somebody signed here for another version: with the same data they sign this one.
@@ -240,7 +162,6 @@ fn order(version: &str) -> Vec<u32> {
 
 /// The whole and unchanged declaration of the latest other version, if there is one.
 pub(crate) fn earlier(home: &Path) -> Result<Option<Earlier>, Fail> {
-    let release = Release::load()?;
     let files = match fs::read_dir(home.join("declarations")) {
         Ok(files) => files,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -250,7 +171,7 @@ pub(crate) fn earlier(home: &Path) -> Result<Option<Earlier>, Fail> {
         let Stored { signer, signed_on, signed_version: version, text, digest } =
             serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         let whole = version != VERSION && signer.check().is_ok() && digest == sha256(text.as_bytes());
-        let same = text == release.fill(&version, Some(&signer), Some(&signed_on));
+        let same = text == fill(&version, Some(&signer), Some(&signed_on));
         whole.then_some(Earlier { signer, version, signed_on, same })
     };
     Ok(files.filter_map(|file| read(file.ok()?.path())).max_by_key(|e| order(&e.version)))
@@ -331,12 +252,7 @@ impl Signer {
     /// The declaration that this person would sign today.
     pub(crate) fn text(&self, now: i64) -> Result<String, Fail> {
         self.check()?;
-        let release = Release::load()?;
-        if release.declaration().is_some() {
-            let message = "esta versión ya trae la declaración de su productor, que es la que vale";
-            return Err(Fail::new(Class::Conflict, "release_declared", message));
-        }
-        Ok(release.fill(VERSION, Some(self), Some(&signing_day(now))))
+        Ok(fill(VERSION, Some(self), Some(&signing_day(now))))
     }
 }
 
@@ -376,20 +292,5 @@ fn keep(dir: &Path, bytes: &[u8]) -> Result<(), Fail> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < u32::MAX => {}
             Err(e) => return Err(e.into()),
         }
-    }
-}
-
-/// A release that its producer has signed for this version, made up for tests.
-#[cfg(test)]
-pub(crate) fn signed_release() -> Release {
-    Release {
-        producer: Some("PRODUCTORA DE PRUEBA".to_owned()),
-        nif: Some("89890002E".to_owned()),
-        address: Some("Calle Inventada 3, 28013 Madrid".to_owned()),
-        contact: None,
-        signed_on: Some("29-12-2026".to_owned()),
-        signed_version: Some(VERSION.to_owned()),
-        place: Some("Madrid, España".to_owned()),
-        ..Release::load().unwrap_or_else(|_| unreachable!("the release file is read by the other tests"))
     }
 }

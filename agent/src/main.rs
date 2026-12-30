@@ -44,7 +44,7 @@ use serde_json::{Map, Value, json};
 
 use config::{Config, Issuer};
 use consent::Ask;
-use declaration::{Release, Signer};
+use declaration::Signer;
 use fail::{Class, Fail};
 use input::Env;
 use issue::{Document, IssueRequest};
@@ -753,12 +753,6 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     };
     let test = certificate.is_some();
     let clock = Aeat::new(Env::Test, None).clock_ahead(unix()?);
-    // A safeguard of this program: the AEAT warns of a time ahead of its own (error 2004).
-    if let Ok(Some(ahead)) = clock
-        && ahead.unsigned_abs() > 60
-    {
-        missing.push(format!("clock: el reloj de este equipo difiere {ahead} s del de la AEAT"));
-    }
     missing.extend(config.blockers());
     if dir(home, Env::Production).join("journal.jsonl").exists()
         && let Err(e) = leave::admits(&open(home, Env::Production)?, unix()?)
@@ -767,6 +761,12 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     }
     let now = unix()?;
     let mut warnings: Vec<String> = certificate.as_ref().and_then(|c| c.warning(now)).into_iter().collect();
+    // The AEAT takes such a record with a warning (error 2004), so it closes nothing here either.
+    if let Ok(Some(ahead)) = clock
+        && ahead.unsigned_abs() > 60
+    {
+        warnings.push(format!("el reloj de este equipo difiere {ahead} s del de la AEAT: active la hora automática"));
+    }
     warnings.extend(waiting(home)?);
     if cert::from_env_asked().unwrap_or(false) {
         warnings.push(cert::ENV_WARNING.to_owned());
@@ -779,7 +779,7 @@ fn doctor(home: &Path) -> Result<Value, Fail> {
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"), "issuer": config.issuer, "certificate": certificate,
         "aeatReachable": clock.is_ok(), "clockAheadSeconds": clock.ok().flatten(), "live": config.live,
-        "declaration": config.declared.as_ref().map(|d| json!({ "producer": d.name, "source": d.source })),
+        "declaration": config.declared.as_ref().map(|d| json!({ "producer": d.name, "source": "local" })),
         // «local»: test invoices that stay on this computer. «test»: sending to the AEAT's test service.
         "ready": { "local": address, "test": test, "production": test && missing.is_empty() },
         "missing": missing, "steps": steps,
@@ -828,9 +828,6 @@ fn next_step(missing: &str) -> Value {
             "elegir su certificado .p12 o .pfx en la ventana del programa; la contraseña la escribe allí, nunca en el chat",
             "verifactu cert",
         ),
-        "clock" => {
-            ("person", "production", "activar la hora automática (macOS: Ajustes > General > Fecha y hora)", "verifactu doctor")
-        }
         "test" => (
             "assistant",
             "production",
@@ -1047,11 +1044,14 @@ fn leave_notice(home: &Path, accepted: bool, ask: &Ask<'_>, now: i64) -> Result<
 }
 
 /// The declaration that counts here, or a draft that says that it is one.
-fn declaration_of(home: &Path) -> Result<Value, Fail> {
-    Ok(match declaration::current(home)? {
-        Some(d) => json!({ "valid": true, "missing": [], "source": d.source, "text": d.text }),
-        None => json!({ "valid": false, "missing": Release::load()?.missing(), "text": declaration::draft()? }),
-    })
+fn declaration_of(home: &Path) -> Value {
+    match declaration::current(home) {
+        Some(d) => json!({ "valid": true, "missing": [], "source": "local", "text": d.text }),
+        None => json!({
+            "valid": false, "missing": ["producer", "nif", "address", "signedOn", "place", "signedVersion"],
+            "text": declaration::draft(),
+        }),
+    }
 }
 
 /// What the person says of themselves. «role» is theirs to say: it is asked for, never guessed.
@@ -1153,7 +1153,7 @@ fn run(args: &[&str]) -> Result<Value, Fail> {
         ["leave", "--accept"] => leave_notice(&home, true, &consent::person, unix()?),
         ["declare"] => declare(&home, signer_of(read_input()?)?, false, &consent::person),
         ["declare", "--accept"] => declare(&home, signer_of(read_input()?)?, true, &consent::person),
-        ["declaration"] => declaration_of(&home),
+        ["declaration"] => Ok(declaration_of(&home)),
         _ => Err(Fail::new(Class::InvalidInput, "command", HELP)),
     }
 }

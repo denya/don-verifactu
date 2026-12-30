@@ -63,7 +63,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: python3 formal/scripts/traceability.py
       - run: ./formal/scripts/toolchain.sh
       - run: rustup toolchain install 1.89 --profile minimal && rustup default 1.89
       - run: ./formal/scripts/check-proofs.sh

@@ -175,14 +175,15 @@ fn still_here(journal: &Journal, env: Env, now: i64) -> Result<(), Fail> {
 /// Seals the record of an invoice, or returns the one that this request already sealed.
 pub(crate) fn alta(journal: &mut Journal, config: &Config, request: SealRequest, now: i64) -> Result<Entry, Fail> {
     let digest = sha256(&serde_json::to_vec(&request)?);
-    match prepare(journal, config, request, digest, now)? {
-        Prepared::Done(entry) => Ok(*entry),
-        Prepared::New(fresh) => store(journal, *fresh),
+    if let Some(done) = repeated(journal, &request.request_id, &digest)? {
+        return Ok(done.clone());
     }
+    let fresh = prepare(journal, config, request, digest, now)?;
+    store(journal, fresh)
 }
 
-/// `alta` for an invoice that this program prints: the record and its document are one line of the journal, so neither
-/// exists without the other. The digest is that of the request that made the invoice.
+/// `alta` for an invoice that this program prints, once `repeated` has found none: the record and its document are one line of
+/// the journal, so neither exists without the other. The digest is that of the request that made the invoice.
 pub(crate) fn issued(
     journal: &mut Journal,
     config: &Config,
@@ -191,30 +192,21 @@ pub(crate) fn issued(
     document: serde_json::Value,
     now: i64,
 ) -> Result<Entry, Fail> {
-    match prepare(journal, config, request, digest, now)? {
-        Prepared::Done(entry) => Ok(*entry),
-        Prepared::New(mut fresh) => {
-            fresh.document = Some(document);
-            store(journal, *fresh)
-        }
-    }
+    let fresh = prepare(journal, config, request, digest, now)?;
+    store(journal, New { document: Some(document), ..fresh })
 }
 
 /// Everything that `alta` checks, and nothing written.
 pub(crate) fn check(journal: &Journal, config: &Config, request: SealRequest, now: i64) -> Result<(), Fail> {
     let digest = sha256(&serde_json::to_vec(&request)?);
-    prepare(journal, config, request, digest, now).map(drop)
-}
-
-enum Prepared {
-    Done(Box<Entry>),
-    New(Box<New>),
-}
-
-fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: String, now: i64) -> Result<Prepared, Fail> {
-    if let Some(done) = repeated(journal, &request.request_id, &digest)? {
-        return Ok(Prepared::Done(Box::new(done.clone())));
+    match repeated(journal, &request.request_id, &digest)? {
+        Some(_) => Ok(()),
+        None => prepare(journal, config, request, digest, now).map(drop),
     }
+}
+
+/// The record of a request that has none yet.
+fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: String, now: i64) -> Result<New, Fail> {
     config.admits(request.environment)?;
     still_here(journal, request.environment, now)?;
     let alta = request.invoice.check(&config.issuer)?;
@@ -256,7 +248,7 @@ fn prepare(journal: &Journal, config: &Config, request: SealRequest, digest: Str
     let qr_url = Some(qr_url(request.environment.into(), alta.id(), alta.total()));
     let request_id = request.request_id;
     let (operation, here) = (Operation::Alta, history.here());
-    Ok(Prepared::New(Box::new(New { request_id, digest, operation, qr_url, series, stamp, sealed, document: None, here })))
+    Ok(New { request_id, digest, operation, qr_url, series, stamp, sealed, document: None, here })
 }
 
 /// Seals the cancellation of an invoice that should not have been issued.

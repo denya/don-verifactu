@@ -52,13 +52,13 @@ fn fail(code: &'static str, message: impl Into<String>) -> Fail {
     Fail::new(Class::Certificate, code, message)
 }
 
-/// Where the certificate may lie: outside any vault of the books and outside any repository.
+/// Where the certificate may lie: outside any repository, so that nobody publishes it with the rest.
 pub(crate) fn check_place(path: &Path) -> Result<PathBuf, Fail> {
     let real = path.canonicalize().map_err(|e| fail("not_found", format!("{}: {e}", path.display())))?;
     for dir in real.ancestors().skip(1) {
-        let vault = dir.join("profile.json").exists() && dir.join("settings.json").exists();
-        if vault || dir.join(".git").exists() {
-            return Err(fail("inside_vault", format!("el certificado no puede estar dentro de {}", dir.display())));
+        if dir.join(".git").exists() {
+            let message = format!("el certificado no puede estar dentro de un repositorio git: {}", dir.display());
+            return Err(fail("inside_repository", message));
         }
     }
     Ok(real)

@@ -264,14 +264,15 @@ impl Journal {
             let altered = || broken(format!("la línea {place} no es la que se escribió"));
             let (digest, json) = line.split_at_checked(64).ok_or_else(altered)?;
             let json = json.strip_prefix(b" ").ok_or_else(altered)?;
-            if sha256(json).as_bytes() != digest {
+            let found = sha256(json);
+            if found.as_bytes() != digest {
                 return Err(altered());
             }
             let stored: StoredLine = serde_json::from_slice(json).map_err(|e| broken(format!("línea {place}: {e}")))?;
             if stored.prev != journal.last_line {
                 return Err(broken(format!("la línea {place} no sigue a la anterior")));
             }
-            journal.last_line = sha256(json);
+            journal.last_line = found;
             journal.apply(stored.event)?;
         }
         crate::leave::take_in(&mut journal, dir)?;

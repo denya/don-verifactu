@@ -53,26 +53,6 @@ impl Drop for Model {
     }
 }
 
-/// The same numbers in each run (xorshift).
-struct Dice(u64);
-
-impl Dice {
-    fn below(&mut self, bound: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
-    }
-
-    fn one_in(&mut self, n: usize) -> bool {
-        self.below(n) == 0
-    }
-
-    fn of<T: Copy>(&mut self, all: &[T]) -> T {
-        all[self.below(all.len())]
-    }
-}
-
 fn text(node: Node<'_, '_>, name: &str) -> Option<String> {
     node.children().find(|n| n.tag_name().name() == name).map(|n| n.text().unwrap_or_default().to_owned())
 }
@@ -218,7 +198,7 @@ impl World {
     }
 
     fn declared(&self) -> Option<String> {
-        declaration::current(&self.home.0).unwrap().map(|d| d.digest)
+        declaration::current(&self.home.0).map(|d| d.digest)
     }
 
     /// Both hold the same.

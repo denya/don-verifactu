@@ -1,6 +1,6 @@
 # The certificate file
 
-`verifactu` needs the certificate **with its private key** as a `.p12` or `.pfx` file, and the password of that file. `verifactu cert` opens the system's file window; run it again at any time to choose another file (after a renewal, or when it has moved). The file stays where it is: the program keeps only its path. Keep it out of repositories and vaults.
+`verifactu` needs the certificate **with its private key** as a `.p12` or `.pfx` file, and the password of that file. `verifactu cert` opens the system's file window; run it again at any time to choose another file (after a renewal, or when it has moved). The file stays where it is: the program keeps only its path. Keep it out of git repositories: the program refuses a file inside one.
 
 If the certificate is already installed in the computer, export it to a file first. The password asked for during the export is the one `verifactu cert` asks for.
 

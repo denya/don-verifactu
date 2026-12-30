@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 use verifactu_core::{Nif, Software, Text};
 
-use crate::declaration::{self, Declaration, Release};
+use crate::declaration::{self, Declaration, SYSTEM};
 use crate::fail::{Class, Fail};
 use crate::input::Env;
 use crate::journal::{Journal, Status};
@@ -39,14 +39,14 @@ pub(crate) fn own_name(name: &str) -> String {
     format!("{name}.{}-{}.new", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Replaces a file of the installation: it is there whole or as it was.
-pub(crate) fn write(home: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
-    let next = home.join(own_name(name));
+/// Replaces a file of this folder: it is there whole or as it was.
+pub(crate) fn write(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Fail> {
+    let next = dir.join(own_name(name));
     let mut file = File::create(&next)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    fs::rename(next, home.join(name))?;
-    system::sync_dir(home)?;
+    fs::rename(next, dir.join(name))?;
+    system::sync_dir(dir)?;
     Ok(())
 }
 
@@ -106,7 +106,7 @@ impl Config {
     pub(crate) fn load(home: &Path) -> Result<Self, Fail> {
         match fs::read(home.join("config.json")) {
             Ok(bytes) => {
-                let declared = declaration::current(home)?;
+                let declared = declaration::current(home);
                 Ok(Self { declared, home: home.to_owned(), ..serde_json::from_slice(&bytes)? })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -196,8 +196,6 @@ impl Config {
 
     /// The block that identifies this system in every record.
     pub(crate) fn software(&self, env: Env) -> Result<Software, Fail> {
-        let release = Release::load()?;
-        let (system, id) = release.system();
         // The AEAT's test service needs some existing tax id. Until somebody has signed, its tests use the taxpayer's.
         let (name, nif) = match (&self.declared, env) {
             (Some(declared), _) => (declared.name.as_str(), declared.nif.as_str()),
@@ -213,8 +211,8 @@ impl Config {
         Ok(Software {
             producer: Text::new("producer", name)?,
             producer_nif: Nif::new(nif)?,
-            name: Text::new("system", system)?,
-            id: Text::new("systemId", id)?,
+            name: Text::new("system", SYSTEM.0)?,
+            id: Text::new("systemId", SYSTEM.1)?,
             version: Text::new("version", env!("CARGO_PKG_VERSION"))?,
             installation: Text::new("installation", &format!("{}-{suffix}", self.installation))?,
         })

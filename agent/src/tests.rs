@@ -9,7 +9,7 @@
 )]
 use std::cell::RefCell;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -179,6 +179,26 @@ fn ask(dir: &Path, holds: Vec<(&'static str, Option<String>, &'static str)>) {
 
 fn status(dir: &Path, seq: usize) -> Status {
     Journal::open(dir).unwrap().entries[seq].status
+}
+
+/// The same numbers in each run (xorshift).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.below(all.len())]
+    }
 }
 
 #[test]
@@ -839,19 +859,18 @@ fn the_messages_satisfy_the_schemas() {
 }
 
 #[test]
-fn the_certificate_stays_out_of_the_books() {
+fn the_certificate_stays_out_of_a_repository() {
     let t = Temp::new("place");
-    let vault = t.0.join("vault");
-    fs::create_dir_all(vault.join("documents")).unwrap();
-    for f in ["profile.json", "settings.json", "documents/me.p12"] {
-        OpenOptions::new().create(true).append(true).open(vault.join(f)).unwrap();
-    }
-    assert_eq!(cert::check_place(&vault.join("documents/me.p12")).unwrap_err().code, "inside_vault");
+    let repository = t.0.join("repository");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    fs::create_dir_all(repository.join("documents")).unwrap();
+    fs::write(repository.join("documents/me.p12"), "x").unwrap();
+    assert_eq!(cert::check_place(&repository.join("documents/me.p12")).unwrap_err().code, "inside_repository");
     // Windows gives a symbolic link only to some users.
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(vault.join("documents/me.p12"), t.0.join("link.p12")).unwrap();
-        assert_eq!(cert::check_place(&t.0.join("link.p12")).unwrap_err().code, "inside_vault");
+        std::os::unix::fs::symlink(repository.join("documents/me.p12"), t.0.join("link.p12")).unwrap();
+        assert_eq!(cert::check_place(&t.0.join("link.p12")).unwrap_err().code, "inside_repository");
     }
     fs::write(t.0.join("me.p12"), "x").unwrap();
     assert!(cert::check_place(&t.0.join("me.p12")).is_ok());

@@ -5,7 +5,7 @@
 | Against | How |
 |---|---|
 | The assistant or program that calls this one learns the password or the key | The person types the password in the terminal or in the system's own window. The program hands it to the Keychain (macOS), the Credential Manager (Windows) or the Secret Service (Linux) itself, never as a command-line argument. No answer, error or log of the program carries it. A `VERIFACTU_PASSWORD_COMMAND` that spells out a password shows it in the process list: make it read the password from somewhere |
-| The certificate ends up in the books or in a repository | A file inside a vault or a git repository is refused |
+| The certificate ends up in a repository | A file inside a git repository is refused |
 | Records go to someone else | Two fixed addresses, HTTPS only, no redirects, certificates checked against the Mozilla roots. No proxy, with one exception: the test service with a certificate from a variable ([docs/cloud.md](docs/cloud.md)) goes through `HTTPS_PROXY`, which only tunnels |
 | A crash or a power cut | The journal is flushed to disk before a record is acknowledged; a line cut in half was never acknowledged and is dropped |
 | An answer that never arrived | The same bytes are sent again. If the AEAT says «duplicate», the program asks what it holds and compares the hash |

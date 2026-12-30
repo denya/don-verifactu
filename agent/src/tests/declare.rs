@@ -1,7 +1,6 @@
 //! Who signs the declaración responsable, and what the signature changes. All data is made up.
 use super::*;
-use crate::declaration::Signer;
-use crate::declaration::{Source, current, draft, sign};
+use crate::declaration::{Signer, current, draft, sign};
 use crate::issue::{IssueRequest, approval, issue as run, preview};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,12 +35,12 @@ fn a_person_signs_for_themselves_and_the_records_name_them() {
     // Reading the text stores nothing.
     let text = signer(person()).text(NOW).unwrap();
     assert!(text.contains("PERSONA DE PRUEBA") && text.contains("29-12-2026") && !text.contains("[PENDIENTE]"), "{text}");
-    assert!(current(&t.0).unwrap().is_none());
+    assert!(current(&t.0).is_none());
 
     let file = sign(&t.0, signer(person()), NOW).unwrap();
     assert!(file.ends_with(format!("declarations/{VERSION}.json")));
-    let declared = current(&t.0).unwrap().unwrap();
-    assert_eq!((declared.source, declared.text.as_str()), (Source::Local, text.as_str()));
+    let declared = current(&t.0).unwrap();
+    assert_eq!(declared.text, text);
     assert!(!unsigned(&t.0));
     assert_eq!(real().unwrap_err().code, "not_live");
     issue(&t.0.join("test"), "F-0");
@@ -61,17 +60,8 @@ fn a_new_version_needs_a_new_signature() {
     let old =
         fs::read_to_string(&file).unwrap().replace(&format!("\"signedVersion\": \"{VERSION}\""), "\"signedVersion\": \"0.0.1\"");
     fs::write(&file, old).unwrap();
-    assert!(current(&t.0).unwrap().is_none());
+    assert!(current(&t.0).is_none());
     assert!(!Config::load(&t.0).unwrap().is_live());
-}
-
-#[test]
-fn the_declaration_of_the_release_comes_before_the_local_one() {
-    let t = installation("release");
-    sign(&t.0, signer(person()), NOW).unwrap();
-    let declared = declaration::signed_release().or_local(&t.0).unwrap();
-    assert_eq!((declared.source, declared.name.as_str()), (Source::Release, "PRODUCTORA DE PRUEBA"));
-    assert!(declared.text.contains("PRODUCTORA DE PRUEBA") && !declared.text.contains("[PENDIENTE]"));
 }
 
 #[test]
@@ -89,7 +79,7 @@ fn the_signer_states_what_art_15_asks_for() {
 
 #[test]
 fn an_unsigned_text_says_so_and_the_signer_is_warned() {
-    let text = draft().unwrap();
+    let text = draft();
     assert!(text.starts_with("BORRADOR SIN VALIDEZ") && text.contains("[PENDIENTE]"), "{text}");
     let warnings = signer(person()).warnings().join(" ");
     assert!(warnings.contains("201 bis") && warnings.contains("preguntas-frecuentes"));
@@ -97,7 +87,7 @@ fn an_unsigned_text_says_so_and_the_signer_is_warned() {
 
 #[test]
 fn the_declaration_names_every_component_that_the_program_is_made_of() {
-    let text = draft().unwrap();
+    let text = draft();
     for manifest in [include_str!("../../Cargo.toml"), include_str!("../../../core/Cargo.toml")] {
         let dependencies = manifest.split("\n[dependencies]\n").nth(1).unwrap().split("\n[").next().unwrap();
         for name in dependencies.lines().filter_map(|l| l.split_once('=')).map(|(name, _)| name.trim()) {
@@ -350,9 +340,9 @@ fn only_the_person_signs_and_opens() {
     };
     // Showing the text asks nothing.
     crate::declare(&t.0, signer(person()), false, &no).unwrap();
-    assert!(asked.borrow().is_empty() && current(&t.0).unwrap().is_none());
+    assert!(asked.borrow().is_empty() && current(&t.0).is_none());
     assert_eq!(crate::declare(&t.0, signer(person()), true, &no).unwrap_err().code, "not_confirmed");
-    assert!(current(&t.0).unwrap().is_none() && !t.0.join("declarations").exists());
+    assert!(current(&t.0).is_none() && !t.0.join("declarations").exists());
     // What the program asks in a test is refused: no dialog ever opens.
     assert_eq!(crate::declare(&t.0, signer(person()), true, &crate::consent::person).unwrap_err().code, "not_confirmed");
 
@@ -392,7 +382,7 @@ fn the_declaration_says_what_is_true_of_the_signer() {
 
 #[test]
 fn the_system_is_named_as_decided() {
-    let text = draft().unwrap();
+    let text = draft();
     let said = ["Don Verifactu", "DV", "0.3.0", "https://github.com/denya/don-verifactu"];
     assert!(said.iter().all(|s| text.contains(s)), "{text}");
 }

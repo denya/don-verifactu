@@ -48,15 +48,6 @@ IBAN. To draw the invoice yourself, pass pdf=false, take everything from `docume
 call that opens a window waits for the person: tell them to look at it. ChatGPT or Claude in a browser cannot run \
 this program on the user's computer.";
 
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    /// The properties of its arguments and those that must be there.
-    input: (Value, &'static [&'static str]),
-    reads_only: bool,
-    destructive: bool,
-}
-
 fn text(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
@@ -128,7 +119,6 @@ fn invoice_request() -> Value {
         "operationDate": text("AAAA-MM-DD, if the supply was on another day. On a credit note leave it out: it is that of the invoice corrected"),
         "description": text("What the record says the invoice is for"),
         "notes": { "type": "array", "items": { "type": "string" }, "description": "Printed at the foot: payment, due date" },
-        "approved": text("From preview_invoice, only after the user's yes to exactly what it showed; required in production"),
         "pdf": flag("false: no PDF is written; draw the invoice from `document`, then check_pdf it"),
         "print": { "type": "object", "description": "The look of this invoice, over set_style",
                    "properties": with(look(), json!({ "dueDate": text("AAAA-MM-DD"), "reference": text("What the payer is to quote") })) },
@@ -151,12 +141,16 @@ fn tool(
     required: &'static [&'static str],
     reads_only: bool,
     destructive: bool,
-) -> Tool {
-    Tool { name, description, input: (input, required), reads_only, destructive }
+) -> Value {
+    let schema = Value::from_iter([("type", "object".into()), ("properties", input), ("required", required.into())]);
+    json!({
+        "name": name, "description": description, "inputSchema": schema,
+        "annotations": { "readOnlyHint": reads_only, "destructiveHint": destructive, "openWorldHint": true },
+    })
 }
 
 /// Setting up, once or rarely.
-fn onboarding() -> Vec<Tool> {
+fn onboarding() -> Vec<Value> {
     vec![
         tool(
             "doctor",
@@ -231,7 +225,7 @@ fn onboarding() -> Vec<Tool> {
 }
 
 /// Every day.
-fn invoicing() -> Vec<Tool> {
+fn invoicing() -> Vec<Value> {
     vec![
         tool(
             "preview_invoice",
@@ -247,6 +241,7 @@ fn invoicing() -> Vec<Tool> {
             with(
                 invoice_request(),
                 json!({
+                    "approved": text("From preview_invoice, only after the user's yes to exactly what it showed; required in production"),
                     "send": flag("false: a real invoice is recorded and waits for `send`; a test invoice stays on this computer and is never sent"),
                     "wait": flag("Wait out the AEAT's pause before answering"),
                 }),
@@ -307,15 +302,7 @@ fn invoicing() -> Vec<Tool> {
 }
 
 fn tool_list() -> Value {
-    let list = onboarding().into_iter().chain(invoicing()).map(|t| {
-        let (properties, required) = t.input;
-        json!({
-            "name": t.name, "description": t.description,
-            "inputSchema": { "type": "object", "properties": properties, "required": required },
-            "annotations": { "readOnlyHint": t.reads_only, "destructiveHint": t.destructive, "openWorldHint": true },
-        })
-    });
-    json!({ "tools": list.collect::<Vec<_>>() })
+    json!({ "tools": ([onboarding(), invoicing()].concat()) })
 }
 
 /// Runs one command of this program and reads its one JSON answer.

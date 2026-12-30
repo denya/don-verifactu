@@ -32,7 +32,6 @@ abbrev Read := Except String
 
 def str (j : Json) (k : String) : Read String := j.getObjValAs? String k
 def int (j : Json) (k : String) : Read Int := j.getObjValAs? Int k
-def nat (j : Json) (k : String) : Read Nat := j.getObjValAs? Nat k
 def bool (j : Json) (k : String) : Read Bool := j.getObjValAs? Bool k
 
 def opt {α : Type} [FromJson α] (j : Json) (k : String) : Read (Option α) :=

@@ -5,8 +5,7 @@
 //! so nothing here needs fractions. The same content always gives the same bytes.
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Write as _;
+use std::fs;
 use std::path::Path;
 
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
@@ -15,7 +14,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use read_fonts::{FontRef, TableProvider as _};
 use subsetter::GlyphRemapper;
 
-use crate::config::own_name;
+use crate::config::write;
 use crate::content::{Content, Party, Row, Sum, of};
 use crate::fail::{Class, Fail};
 use crate::fonts::{self, Fonts};
@@ -910,15 +909,16 @@ pub(crate) fn render(
 /// `replaced` under the digest of its content.
 pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
     let dir = path.parent().ok_or_else(|| broken("sin carpeta"))?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| broken("sin nombre"))?;
     fs::create_dir_all(dir)?;
     match fs::read(path) {
         Ok(old) if old == bytes => return Ok(()),
         Ok(old) => {
             let aside = dir.join("replaced");
             fs::create_dir_all(&aside)?;
-            let name = path.file_stem().and_then(|n| n.to_str()).ok_or_else(|| broken("sin nombre"))?;
+            let stem = name.strip_suffix(".pdf").unwrap_or(name);
             let digest: String = sha256(&old).chars().take(12).collect();
-            match fs::rename(path, aside.join(format!("{name}~{digest}.pdf"))) {
+            match fs::rename(path, aside.join(format!("{stem}~{digest}.pdf"))) {
                 // The same request at the same moment has just put it aside.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 moved => moved?,
@@ -927,11 +927,5 @@ pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let next = path.with_extension(own_name("pdf"));
-    let mut file = File::create(&next)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(next, path)?;
-    crate::system::sync_dir(dir)?;
-    Ok(())
+    write(dir, name, bytes)
 }

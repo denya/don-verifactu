@@ -39,8 +39,8 @@ impl<const MAX: usize> Text<MAX> {
 
 /// Series and number of an invoice, from an alphabet that keeps the hashed string unambiguous.
 ///
-/// The AEAT admits any printable ASCII character. `&` and `=` separate the fields of the hashed string, so two different
-/// records could share one string; this type leaves them out.
+/// The AEAT admits printable ASCII but for `"`, `'`, `<`, `>` and `=`. This program admits less: what is as safe in the name of
+/// a file and in an address as on paper. `&` and `=`, which separate the fields of the hashed string, are out in any case.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SeriesNumber(String);
 

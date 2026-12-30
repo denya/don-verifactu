@@ -51,9 +51,7 @@ fn made_in(home: &Path, request: &Value) -> (Entry, Document) {
 }
 
 fn made(dir: &Path, request: &Value) -> (Entry, Document) {
-    let entry = try_issue(dir, request, NOW).unwrap();
-    let document = Document::load(&entry).unwrap().unwrap();
-    (entry, document)
+    made_at(dir, request, NOW)
 }
 
 fn number(dir: &Path, request: &Value) -> String {
@@ -426,8 +424,7 @@ fn the_same_request_many_times_at_once_writes_its_files() {
     let t = Temp::new("same-at-once");
     let dir = t.0.join("test");
     let made_files = || {
-        let entry = try_issue(&dir, &order("a"), NOW).unwrap();
-        let document = Document::load(&entry).unwrap().unwrap();
+        let (entry, document) = made(&dir, &order("a"));
         crate::files::handed(&t.0, Env::Test, &entry, &document).unwrap();
         document_file(&t.0, Env::Test, &entry, &document).unwrap()
     };
@@ -1006,13 +1003,9 @@ fn said(warnings: &[String], article: &str) -> bool {
 fn a_simplified_invoice_that_art_4_4_may_exclude_is_refused_or_told() {
     let t = Temp::new("art-4-4");
     let lines = |treatment: &str| json!([{ "description": "Diseño", "unitPriceCents": 10_000, "treatment": treatment }]);
-    // To a business abroad the request shows it, and it is refused.
-    let mut abroad = order("a");
-    abroad["simplified"] = true.into();
-    abroad["lines"] = lines("N2");
-    abroad["customer"] = json!({ "name": "CLIENT", "foreign": { "country": "FR", "kind": "vat", "id": "FR00000000000" } });
-    let refused = try_issue(&t.0, &abroad, NOW).unwrap_err();
-    assert!(refused.message.contains("4.4"), "{}", refused.message);
+    let mut named = order("a");
+    named["simplified"] = true.into();
+    assert_eq!(try_issue(&t.0, &named, NOW).unwrap_err().code, "customer");
     // Without a customer the program cannot know: it says what to look at.
     let mut unknown = simple("b");
     unknown["lines"] = lines("N2");
@@ -1185,13 +1178,8 @@ fn numbers_follow_a_simple_model_whatever_happens_to_invoices() {
     const SERIES: [&str; 3] = ["B", "B2026", "B2026-"];
     for seed in [1_u64, 7, 2026, 99_991] {
         let t = Temp::new(&format!("model-{seed}"));
-        let mut state = seed;
-        let mut roll = |sides: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            usize::try_from(state % u64::try_from(sides).unwrap()).unwrap()
-        };
+        let mut dice = Dice(seed);
+        let mut roll = |sides| dice.below(sides);
         let mut next = [1_u32; 3];
         // Every invoice made here, as the record of it was written.
         let mut invoices: Vec<Value> = Vec::new();
@@ -1452,7 +1440,6 @@ fn a_number_given_for_an_old_series_does_not_go_back() {
 fn the_document_of_the_contract_is_what_is_handed_over() {
     let t = Temp::new("contract");
     let mut request: Value = serde_json::from_str(include_str!("../../../contracts/issue.example.json")).unwrap();
-    fs::create_dir_all(&t.0).unwrap();
     fs::write(t.0.join("mark.svg"), MARK).unwrap();
     request["print"] = json!({ "logo": t.0.join("mark.svg"), "iban": "ES82 0000 0000 0000 0000 0000", "dueDate": "2027-01-28",
         "reference": "F2026-0001", "email": "hola@example.invalid", "phone": "+34 000 000 000" });

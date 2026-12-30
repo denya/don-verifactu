@@ -191,7 +191,7 @@ fn invalid(code: &'static str, message: impl Into<String>) -> Fail {
 
 /// Text that goes on paper: within its length, and with a glyph for every character where this program draws the paper, so
 /// that printing cannot fail after sealing.
-fn printed<const MAX: usize>(drawn: Option<&Fonts>, field: &'static str, value: &str) -> Result<String, Fail> {
+pub(crate) fn printed<const MAX: usize>(drawn: Option<&Fonts>, field: &'static str, value: &str) -> Result<String, Fail> {
     let value = Text::<MAX>::new(field, &tidy::field(field, value))?.as_str().to_owned();
     if let Some(fonts) = drawn {
         fonts.require(field, &value)?;
@@ -613,19 +613,6 @@ pub(crate) fn doubts(invoice: &Invoice) -> Vec<&'static str> {
     said
 }
 
-/// Why a customer cannot be on a simplified invoice, and what art. 4.4 says where the lines show it too.
-fn no_customer(customer: &Customer, lines: &[Item]) -> Fail {
-    let abroad = customer.foreign.as_ref().is_some_and(|f| f.country != "ES");
-    let excluded = lines.iter().any(|l| matches!(l.treatment, Some(Treatment::N2 | Treatment::E5)));
-    let message = if abroad && excluded {
-        "esta operación con un cliente extranjero no admite factura simplificada (art. 4.4 y 2.3 RD 1619/2012): expida una \
-         completa, sin «simplified»"
-    } else {
-        "el registro de una simplificada no lleva destinatario: emita una completa"
-    };
-    invalid("customer", message)
-}
-
 /// The customer of a complete invoice, with the address that goes on it; a simplified one has none.
 fn customer(
     drawn: Option<&Fonts>,
@@ -634,7 +621,9 @@ fn customer(
     has_address: bool,
 ) -> Result<(Option<Recipient>, Option<String>), Fail> {
     Ok(match &request.customer {
-        Some(c) if simplified => return Err(no_customer(c, &request.lines)),
+        Some(_) if simplified => {
+            return Err(invalid("customer", "el registro de una simplificada no lleva destinatario: emita una completa"));
+        }
         None if simplified => (None, None),
         None => return Err(invalid("customer", "falta; para una factura simplificada diga «simplified»: true")),
         Some(c) => {
@@ -701,13 +690,11 @@ fn draft(
     let (kind, sort) = kind(request, original.as_ref())?;
     let simplified = matches!(kind, InvoiceType::F2 | InvoiceType::R5);
     // Today is the day of the time that the record will carry.
-    let issue_date = match &request.issue_date {
-        Some(date) => date.clone(),
-        None => seal::stamp(journal, now)?.date().iso(),
-    };
+    let today = seal::stamp(journal, now)?.date().iso();
+    let issue_date = request.issue_date.clone().unwrap_or_else(|| today.clone());
     let date = Date::parse("issueDate", &issue_date)?;
     let mut warnings = Vec::new();
-    warnings.extend(past_month(&issue_date, &seal::stamp(journal, now)?.date().iso()));
+    warnings.extend(past_month(&issue_date, &today));
     let asked = (request.series.as_deref(), request.number.as_deref());
     if let (None, Some(typed)) = asked {
         series::year_first(journal, typed, date.year())?;
