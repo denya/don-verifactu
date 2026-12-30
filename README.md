@@ -2,7 +2,12 @@
 
 Ask your AI agent for an invoice and get a Spanish invoice: numbered, a PDF with the QR code, recorded in VERI\*FACTU and sent to the AEAT from your own computer with your own certificate. For an autónomo or a small company in Spain. No subscription and no server of ours. Open source.
 
-[![A test invoice made by Don Verifactu, with its QR code](assets/showcase/invoice-and-qr.png)](assets/showcase/S2026-0001.pdf)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
+  <img src="assets/hero-light.png" alt="A person asks for an invoice for two printed manuals and gets a test invoice with its QR code">
+</picture>
+
+[Open this test invoice as a PDF](assets/showcase/S2026-0001.pdf). It was made with fictional data and never sent.
 
 **Where it stands.** The AEAT's test service accepted an invoice from this program on 29 December 2026. No real invoice has been sent with it yet. The AEAT has not certified or approved it, and each person signs their own *declaración responsable*.
 
@@ -66,7 +71,7 @@ The numbering and the record chain live there, so:
 - **One folder, on one computer, for each taxpayer.** A synced folder makes two chains.
 - **Do not edit it.**
 
-Numbers run one after another within each series. The defaults are `F2026-0001`, `S2026-…` for simplified invoices, `R2026-…` for corrective ones and `RS2026-…` for corrections of simplified ones. They are the program's choice. The law does not prescribe this form.
+Numbers run one after another within each series. The defaults are `F2026-0001`, `S2026-…` for simplified invoices, `R2026-…` for corrective ones and `RS2026-…` for corrections of simplified ones. The year is that of the invoice, so 2027 starts at `F2027-0001`. This form is the program's choice, not the law's.
 
 ## If you already issue invoices elsewhere
 
@@ -74,6 +79,8 @@ The program cannot see those invoices, and a number must never be used twice. Ch
 
 - **A series of its own.** Simplest while you use both. If your other program never numbers `F2026-…`, the defaults are already separate. Otherwise name one: 'Number invoices here as DV2026-, and corrective ones as DVR2026-.' Corrective invoices need a series of their own.
 - **Go on with your series.** Say once: 'Continue my series A2026-. The last number I used is A2026-0041.' The program counts on from `A2026-0042`. The other program must stop using that series.
+
+The program does not remember which series you prefer. Have your agent note it, and check the number in the preview before you say yes.
 
 ## Know before you use it
 
