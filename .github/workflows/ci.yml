@@ -26,7 +26,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The tests read the PDF back (poppler), check the XML (xmllint) and make throwaway certificates (openssl).
       - if: runner.os == 'macOS'
-        run: brew install poppler
+        # Homebrew has no built poppler for Intel any more and compiles it for 20 minutes or more; conda-forge has one. Only the two
+        # programs that the tests call come into PATH, so that openssl and the rest stay those of the system.
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o micromamba.tar.bz2 \
+            https://conda.anaconda.org/conda-forge/osx-64/micromamba-2.10.0-1.tar.bz2
+          echo "535116f6c9ef426f43ca9500615954951fc6f0664f98d43f0d20bc02d6ee8acf  micromamba.tar.bz2" | shasum -a 256 --check --strict
+          tar -xjf micromamba.tar.bz2 bin/micromamba
+          export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
+          bin/micromamba create --yes --no-rc --override-channels -c conda-forge -p "$RUNNER_TEMP/poppler" poppler=26.12.0=h59e2a42_2
+          mkdir poppler-bin
+          for program in pdftotext pdftoppm; do
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$RUNNER_TEMP/poppler/bin/$program" >"poppler-bin/$program"
+            chmod +x "poppler-bin/$program"
+            "poppler-bin/$program" -v 2>&1 | grep -F "$program version 26.12.0"
+          done
+          echo "$RUNNER_TEMP/poppler-bin" >>"$GITHUB_PATH"
       - if: runner.os == 'Windows'
         run: choco install -y poppler xsltproc
       - run: rustup toolchain install 1.89 --profile minimal -c clippy && rustup default 1.89
