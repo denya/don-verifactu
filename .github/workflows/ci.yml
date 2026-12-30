@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
-# Only the last commit counts: the runs of earlier ones would hold the few macOS machines.
+# Only the last commit counts: the runs of earlier ones would hold the macOS machines.
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   check:
@@ -18,7 +18,8 @@ jobs:
   other-systems:
     strategy:
       fail-fast: false
-      matrix: { os: [macos-latest, windows-latest] }
+      # Intel: GitHub often has no arm64 macOS machine to give. The tests run on arm64 on the Macs of those who develop.
+      matrix: { os: [macos-15-intel, windows-latest] }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
     steps:

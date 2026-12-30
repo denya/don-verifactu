@@ -19,8 +19,8 @@ jobs:
     strategy:
       matrix:
         include:
-          # Both on one machine: each macOS job may wait in vain for its own.
-          - { os: macos-latest, target: aarch64-apple-darwin x86_64-apple-darwin }
+          # Both on one machine, an Intel one: GitHub often has no arm64 macOS machine to give.
+          - { os: macos-15-intel, target: aarch64-apple-darwin x86_64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
@@ -40,6 +40,13 @@ jobs:
         env:
           # No Visual C++ runtime to install on Windows.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # The arm64 program cannot run here, and an arm64 Mac starts none whose signature is broken.
+      - if: runner.os == 'macOS'
+        name: Each program is for its own processor
+        run: |
+          lipo target/x86_64-apple-darwin/release/verifactu -verify_arch x86_64
+          lipo target/aarch64-apple-darwin/release/verifactu -verify_arch arm64
+          codesign --verify --strict --verbose=2 target/aarch64-apple-darwin/release/verifactu
       - name: Pack
         run: |
           mkdir dist
