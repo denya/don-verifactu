@@ -369,7 +369,7 @@ impl World {
             let mut entry = seal::alta(&mut Journal::open(&scratch)?, config, request, now)?;
             let version = |v: &str| format!("<sf:Version>{v}</sf:Version>");
             entry.record.xml = entry.record.xml.replace(&version(VERSION), &version(OLD));
-            journal.append(Event::Sealed { record: entry.record.clone() })?;
+            journal.append(Event::Sealed { record: entry.record.clone(), here: false })?;
             Ok(entry)
         });
     }

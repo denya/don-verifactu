@@ -1514,7 +1514,7 @@ checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "verifactu"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64ct",
  "keyring",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "verifactu-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "sha2 0.10.9",
 ]

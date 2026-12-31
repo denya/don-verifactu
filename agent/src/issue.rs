@@ -473,28 +473,55 @@ fn unlike(original: &Document, recipient: Option<&Recipient>, irpf: Option<u32>,
 }
 
 /// How much of its invoice a corrective one takes back, the earlier ones counted. More tax than was charged cannot be left
-/// unpaid; anything else that looks too much is told.
+/// unpaid, nor more charged again than was lowered; anything else that looks too much is told.
 fn taken_back(journal: &Journal, original: &Original, items: &[PrintItem], total: i64) -> Result<Vec<String>, Fail> {
     let number = &original.reference.number;
     let sum = |all: &mut dyn Iterator<Item = i64>| all.fold(0_i64, i64::saturating_add);
-    if let Some(printed) = &original.printed {
-        for rate in items.iter().filter(|i| i.unpaid_base_cents.is_some()).filter_map(|i| i.rate_bps) {
-            let unpaid = sum(&mut items.iter().filter(|i| i.rate_bps == Some(rate)).filter_map(|i| i.unpaid_base_cents));
-            let lines = printed.invoice.lines.iter().filter(|l| l.rate_bps == Some(rate));
-            let charged = sum(&mut lines.map(|l| l.base_cents));
-            if unpaid > charged {
+    let others = paper::corrections(journal, number);
+    let mut said = Vec::new();
+    let before = journal.entries.iter().filter(|e| others.iter().any(|c| c.number == e.record.number));
+    let before = before.filter_map(|e| Document::load(e).transpose()).collect::<Result<Vec<_>, _>>()?;
+    let unpaid = |items: &[PrintItem], rate: u32| {
+        sum(&mut items.iter().filter(|i| i.rate_bps == Some(rate)).filter_map(|i| i.unpaid_base_cents))
+    };
+    let mut rates: Vec<u32> = items.iter().filter(|i| i.unpaid_base_cents.is_some()).filter_map(|i| i.rate_bps).collect();
+    rates.sort_unstable();
+    rates.dedup();
+    for rate in rates {
+        let lowered = sum(&mut before.iter().map(|of| unpaid(&of.items, rate)));
+        let own = unpaid(items, rate);
+        let after = lowered.saturating_add(own);
+        if own < 0 && after < 0 {
+            let message = format!(
+                "lo no cobrado va en positivo; en negativo solo se vuelve a cargar el IVA que rebajaron otras rectificativas de \
+                 {number}, y las de esta instalación rebajan al {} el de una base de {}",
+                percent(rate),
+                euros(lowered)
+            );
+            if original.printed.is_some() {
+                return Err(invalid("lines.unpaidBaseCents", message));
+            }
+            // Another program may have made the invoice and what lowered it.
+            said.push(message);
+        }
+        if let Some(printed) = &original.printed {
+            let at_rate = |of: &Document| -> Vec<i64> {
+                of.invoice.lines.iter().filter(|l| l.rate_bps == Some(rate)).map(|l| l.base_cents).collect()
+            };
+            // Less the discounts. What a corrective invoice adds is left unpaid on that one, or it would count twice.
+            let discounts = before.iter().flat_map(at_rate).filter(|base| *base < 0);
+            let charged = sum(&mut at_rate(printed).into_iter().chain(discounts));
+            if own > 0 && after > charged {
                 let message = format!(
-                    "la base de {number} al {} es de {}: no puede quedar sin cobrar una de {}",
+                    "la base de {number} al {} es de {}: no puede quedar sin cobrar una de {}, contadas sus rectificativas",
                     percent(rate),
                     euros(charged),
-                    euros(unpaid)
+                    euros(after)
                 );
                 return Err(invalid("lines.unpaidBaseCents", message));
             }
         }
     }
-    let others = paper::corrections(journal, number);
-    let mut said = Vec::new();
     if !others.is_empty() {
         let of = |c: &Correction| c.adds.map_or_else(|| c.number.clone(), |adds| format!("{} ({})", c.number, euros(adds)));
         let names = others.iter().map(of).collect::<Vec<_>>().join(", ");
@@ -821,12 +848,13 @@ fn as_approved(request: &IssueRequest, document: &Document) -> Result<(), Fail> 
     Err(Fail::new(Class::Conflict, "not_approved", message))
 }
 
-/// The invoice of this request: the one already sealed, or a new one.
+/// The invoice of this request: the one already sealed, or a new one. `here`: a test invoice that is never to leave.
 pub(crate) fn issue(
     journal: &mut Journal,
     config: &Config,
     address: Option<&str>,
     request: &IssueRequest,
+    here: bool,
     now: i64,
 ) -> Result<Entry, Fail> {
     let digest = digest(request)?;
@@ -838,7 +866,7 @@ pub(crate) fn issue(
     as_approved(request, &document)?;
     // The copies of the logo and the fonts are there before the record that names them.
     style::keep(&config.home, &copies)?;
-    seal::issued(journal, config, record, digest, serde_json::to_value(document)?, now)
+    seal::issued(journal, config, record, digest, serde_json::to_value(document)?, here, now)
 }
 
 /// What `issue` would do, and nothing written.

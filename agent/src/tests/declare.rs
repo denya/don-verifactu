@@ -122,7 +122,7 @@ fn from_the_signature_to_a_cancelled_real_invoice() {
             request["approved"] = approval(env, &document)?.into();
         }
         let request: IssueRequest = serde_json::from_value(request)?;
-        run(&mut Journal::open(&dir(environment))?, &config, address, &request, NOW)
+        run(&mut Journal::open(&dir(environment))?, &config, address, &request, false, NOW)
     };
     let why = |accepted| crate::go_live(&t.0, accepted, &YES, NOW).unwrap_err();
 
@@ -283,7 +283,7 @@ fn a_real_invoice_is_issued_only_as_it_was_approved() {
     };
     let make = |id: &str, cents: i64, approved: Option<&str>| {
         let (mut journal, config) = crate::locked(&t.0, Env::Production).unwrap();
-        run(&mut journal, &config, address, &request(id, cents, approved), NOW)
+        run(&mut journal, &config, address, &request(id, cents, approved), false, NOW)
     };
     assert_eq!(make("a", 150, None).unwrap_err().code, "approved");
     let first = check("a", 150);
@@ -383,7 +383,7 @@ fn the_declaration_says_what_is_true_of_the_signer() {
 #[test]
 fn the_system_is_named_as_decided() {
     let text = draft();
-    let said = ["Don Verifactu", "DV", "0.3.0", "https://github.com/denya/don-verifactu"];
+    let said = ["Don Verifactu", "DV", "0.3.1", "https://github.com/denya/don-verifactu"];
     assert!(said.iter().all(|s| text.contains(s)), "{text}");
 }
 

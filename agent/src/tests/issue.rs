@@ -38,14 +38,14 @@ fn credit(id: &str, number: &str, reason: &str) -> Value {
 
 fn try_issue(dir: &Path, request: &Value, now: i64) -> Result<Entry, Fail> {
     let request: IssueRequest = serde_json::from_value(request.clone())?;
-    run(&mut Journal::open(dir)?, &config(), Some(ADDRESS), &request, now)
+    run(&mut Journal::open(dir)?, &config(), Some(ADDRESS), &request, false, now)
 }
 
 /// An invoice of the test environment of an installation whose settings are in `home`.
 fn made_in(home: &Path, request: &Value) -> (Entry, Document) {
     let config = Config { home: home.to_owned(), ..config() };
     let request: IssueRequest = serde_json::from_value(request.clone()).unwrap();
-    let entry = run(&mut Journal::open(&home.join("test")).unwrap(), &config, Some(ADDRESS), &request, NOW).unwrap();
+    let entry = run(&mut Journal::open(&home.join("test")).unwrap(), &config, Some(ADDRESS), &request, false, NOW).unwrap();
     let document = Document::load(&entry).unwrap().unwrap();
     (entry, document)
 }
@@ -224,7 +224,7 @@ fn what_is_missing_leaves_no_trace() {
     request["lines"][0]["quantity"] = json!(1.5);
     assert_eq!(try_issue(&t.0, &request, NOW).unwrap_err().code, "quantity", "no fractions in binary");
     let request: IssueRequest = serde_json::from_value(order("a")).unwrap();
-    let no_address = run(&mut Journal::open(&t.0).unwrap(), &config(), None, &request, NOW).unwrap_err();
+    let no_address = run(&mut Journal::open(&t.0).unwrap(), &config(), None, &request, false, NOW).unwrap_err();
     assert_eq!((no_address.class, no_address.code), (Class::Setup, "no_issuer_address"));
     let mut real = order("a");
     real["environment"] = "production".into();
@@ -303,7 +303,7 @@ fn a_correction_keeps_the_day_of_the_operation() {
 fn an_unpaid_invoice_lowers_the_tax_alone() {
     let t = Temp::new("unpaid");
     let mut sold = order("a");
-    sold["lines"][0]["unitPriceCents"] = 100_000.into();
+    sold["lines"][0]["unitPriceCents"] = 100_100.into();
     let book = json!({ "description": "Libro", "unitPriceCents": 1000, "rateBps": 400 });
     sold["lines"].as_array_mut().unwrap().push(book);
     number(&t.0, &sold);
@@ -416,6 +416,21 @@ fn a_test_invoice_that_is_to_stay_never_leaves() {
     // What has left cannot be said to have stayed.
     let event = crate::journal::Event::KeptHere { at: NOW, records: vec![2] };
     assert_eq!(Journal::open(&t.0).unwrap().append(event).unwrap_err().code, "journal_broken");
+}
+
+/// Release review of 31 December: a power cut between the record and the line that kept it here left it in the queue.
+#[test]
+fn a_test_invoice_that_is_to_stay_is_one_line_of_the_journal() {
+    let t = Temp::new("local-at-once");
+    let stays = |request: &Value| {
+        let request: IssueRequest = serde_json::from_value(request.clone()).unwrap();
+        run(&mut Journal::open(&t.0).unwrap(), &config(), Some(ADDRESS), &request, true, NOW).unwrap()
+    };
+    let lines = || std::fs::read_to_string(t.0.join("journal.jsonl")).unwrap().lines().count();
+    assert_eq!((stays(&order("a")).status, lines()), (Status::Local, 1));
+    cancel(&t.0, "F2026-0001", "x").unwrap();
+    assert_eq!((status(&t.0, 1), lines()), (Status::Local, 2));
+    assert_eq!(send(&t.0, &Pretend::says(OK), NOW).unwrap(), Turn::Idle);
 }
 
 /// Review of 30 December: twelve times the same request at once, and ten answered that the PDF could not be written.
@@ -989,7 +1004,9 @@ fn a_customer_outside_the_census_is_identified_as_07() {
     assert!(text.contains("NIF 00000000T"), "{text}");
     send(&t.0, &Pretend::says(OK), NOW).unwrap();
     for reason in ["R2", "R3"] {
-        made(&t.0, &outside(credit(reason, "F2026-0001", reason), "ES"));
+        let mut half = outside(credit(reason, "F2026-0001", reason), "ES");
+        half["lines"][0]["unpaidBaseCents"] = 5_000.into();
+        made(&t.0, &half);
     }
     assert_eq!(try_issue(&t.0, &outside(order("b"), "FR"), NOW).unwrap_err().code, "recipient");
 }
@@ -1588,7 +1605,7 @@ fn a_picture_is_a_logo_too_and_a_check_writes_nothing() {
     refused["print"] = json!({ "logo": logo });
     let config = Config { home: home.to_owned(), ..config };
     let mut journal = Journal::open(&home.join("test")).unwrap();
-    let error = run(&mut journal, &config, Some(ADDRESS), &serde_json::from_value(refused).unwrap(), NOW).unwrap_err();
+    let error = run(&mut journal, &config, Some(ADDRESS), &serde_json::from_value(refused).unwrap(), false, NOW).unwrap_err();
     assert_eq!((error.code, journal.entries.len()), ("logo", 1));
 }
 
@@ -1680,7 +1697,7 @@ fn a_script_that_needs_no_shaping_is_drawn_with_a_font_of_the_person() {
     let config = Config { home: home.to_owned(), ..config() };
     let try_make = |request: &Value| {
         let request: IssueRequest = serde_json::from_value(request.clone()).unwrap();
-        run(&mut Journal::open(&home.join("test")).unwrap(), &config, Some(ADDRESS), &request, NOW)
+        run(&mut Journal::open(&home.join("test")).unwrap(), &config, Some(ADDRESS), &request, false, NOW)
     };
     let refused = try_make(&request).unwrap_err();
     assert!(refused.message.contains("«fonts»"), "{}", refused.message);
@@ -1774,6 +1791,16 @@ fn the_aeat_is_asked_about_the_months_where_a_number_can_be() {
     assert_eq!(months(&order("b")), [of("2026", "12"), of("2026", "11")]);
     made(&dir, &credit("c", "F2026-0001", "R1"));
     assert_eq!(months(&credit("d", "F2026-0001", "R1")).len(), 13);
+    // The AEAT files it under its operation, which may be older than all of those.
+    let mut old = credit("e", "F2025-0001", "R1");
+    old["corrects"]["issueDate"] = "2025-01-03".into();
+    assert_eq!(months(&old).last(), Some(&of("2025", "01")));
+    assert_eq!(months(&old).len(), 14);
+    // An old invoice that gives no day of its operation is filed under its issue.
+    let mut late = order("f");
+    late["issueDate"] = "2025-01-03".into();
+    late["series"] = "OLD".into();
+    assert_eq!(months(&late).last(), Some(&of("2025", "01")));
 }
 
 /// Second look of 30 December: a corrective invoice could take back any amount, and twice.
@@ -1789,6 +1816,51 @@ fn a_correction_beyond_its_invoice_is_refused_or_told() {
     // A rate that the invoice does not have was not left unpaid either.
     unpaid["lines"][0] = json!({ "description": "Libro", "unpaidBaseCents": 1, "rateBps": 400 });
     assert_eq!(try_issue(&t.0, &unpaid, NOW).unwrap_err().code, "lines.unpaidBaseCents");
+    // Release review of 31 December: with the sign or the scale wrong, it asked the customer for any amount of tax.
+    let mut of = |id: &str, base: i64| {
+        unpaid["requestId"] = id.into();
+        unpaid["lines"][0] = json!({ "description": "Impago", "unpaidBaseCents": base, "rateBps": 2100 });
+        try_issue(&t.0, &unpaid, NOW).map(|e| e.record.number).map_err(|e| e.code)
+    };
+    let refused = || Err("lines.unpaidBaseCents");
+    assert_eq!(of("u1", -1), refused());
+    assert_eq!(of("u2", 6_000), Ok("R2026-0001".to_owned()));
+    assert_eq!((of("u3", 4_001), of("u4", -6_001)), (refused(), refused()));
+    assert_eq!(of("u5", -6_000), Ok("R2026-0002".to_owned()));
+    assert_eq!((of("u6", -1), of("u7", 10_001)), (refused(), refused()));
+    // Of an invoice made elsewhere nobody here knows what was lowered: it is told.
+    let mut elsewhere = unpaid.clone();
+    elsewhere["corrects"] = json!({ "number": "OLD-1", "issueDate": "2026-11-02", "reason": "R3" });
+    elsewhere["lines"][0]["unpaidBaseCents"] = (-100).into();
+    let warnings = made(&t.0, &elsewhere).1.warnings;
+    assert!(said(&warnings, "lo no cobrado va en positivo"), "{warnings:?}");
+    // A discount leaves less to be unpaid.
+    let t = Temp::new("beyond-discount");
+    number(&t.0, &order("a"));
+    let mut discount = credit("r", "F2026-0001", "R1");
+    discount["lines"][0]["unitPriceCents"] = (-4_000).into();
+    number(&t.0, &discount);
+    unpaid["lines"][0]["unpaidBaseCents"] = 6_001.into();
+    assert_eq!(try_issue(&t.0, &unpaid, NOW).unwrap_err().code, "lines.unpaidBaseCents");
+    unpaid["lines"][0]["unpaidBaseCents"] = 6_000.into();
+    number(&t.0, &unpaid);
+    // A rise in price is left unpaid on the invoice that made it, and only there.
+    let t = Temp::new("beyond-rise");
+    number(&t.0, &order("a"));
+    discount["lines"][0]["unitPriceCents"] = 5_000.into();
+    assert_eq!(number(&t.0, &discount), "R2026-0001");
+    let mut left = |id: &str, of: &str, base: i64| {
+        unpaid["requestId"] = id.into();
+        unpaid["corrects"]["number"] = of.into();
+        unpaid["lines"][0]["unpaidBaseCents"] = base.into();
+        try_issue(&t.0, &unpaid, NOW).map(drop).map_err(|e| e.code)
+    };
+    let refused = Err("lines.unpaidBaseCents");
+    assert_eq!((left("v1", "F2026-0001", 15_000), left("v2", "F2026-0001", 10_000)), (refused, Ok(())));
+    assert_eq!((left("v3", "R2026-0001", 5_000), left("v4", "R2026-0001", 1)), (Ok(()), refused));
+
+    let t = Temp::new("beyond-base");
+    number(&t.0, &order("a"));
 
     assert_eq!(made(&t.0, &credit("c", "F2026-0001", "R1")).1.warnings, Vec::<String>::new());
     let warnings = made(&t.0, &credit("d", "F2026-0001", "R1")).1.warnings;
@@ -1862,7 +1934,7 @@ fn pasted_and_empty_fields_do_no_harm() {
     }
     request["notes"] = json!([" ", "Gracias"]);
     let request = serde_json::from_value::<IssueRequest>(request).unwrap().cleared();
-    let entry = run(&mut Journal::open(&t.0).unwrap(), &config(), Some(ADDRESS), &request, NOW).unwrap();
+    let entry = run(&mut Journal::open(&t.0).unwrap(), &config(), Some(ADDRESS), &request, false, NOW).unwrap();
     let document = Document::load(&entry).unwrap().unwrap();
     assert_eq!(document.invoice.number, "F2026-0001");
     assert_eq!(document.invoice.recipient.unwrap().name, "Diseño y Gráficos");

@@ -3,5 +3,5 @@
   "environment": "test",
   "corrects": { "number": "F2026-0001", "reason": "R3", "explanation": "Factura impagada. Pago reclamado por burofax el 15 de diciembre de 2026." },
   "customer": { "name": "CLIENTE DE PRUEBA", "nif": "89890002E", "address": "Calle del Cliente 2, 28013 Madrid" },
-  "lines": [{ "description": "Servicios de consultoría", "unpaidBaseCents": 20000, "rateBps": 2100 }]
+  "lines": [{ "description": "Servicios de consultoría", "unpaidBaseCents": 15000, "rateBps": 2100 }]
 }

@@ -13,6 +13,7 @@ use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64ct::{Base64, Encoding as _};
 use serde_json::{Value, json};
@@ -110,6 +111,12 @@ fn order(id: &str, environment: &str) -> Value {
     })
 }
 
+/// The number of the first complete invoice, whatever the year in which the tests run.
+fn first_number() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    format!("F{}-0001", verifactu_core::Stamp::new(now.try_into().unwrap()).date().year())
+}
+
 fn code(answer: &Value) -> &str {
     answer["error"]["code"].as_str().unwrap_or_default()
 }
@@ -201,8 +208,8 @@ fn from_nothing_to_a_test_invoice_and_its_pdf() {
             ("setup", issuer()),
             ("preview_invoice", order("a", "test")),
             ("issue_invoice", order("a", "test")),
-            ("invoices", json!({ "environment": "test", "number": "F2026-0001" })),
-            ("cancel_invoice", json!({ "requestId": "c", "environment": "test", "number": "F2026-0001", "issueDate": "x" })),
+            ("invoices", json!({ "environment": "test", "number": first_number() })),
+            ("cancel_invoice", json!({ "requestId": "c", "environment": "test", "number": first_number(), "issueDate": "x" })),
             ("status", json!({ "environment": "test" })),
         ],
     );
@@ -274,11 +281,11 @@ fn a_real_invoice_takes_the_persons_yes_in_the_window() {
     assert_eq!(home.tools("no", &[("issue_invoice", request)])[0]["ok"], true);
     assert_eq!(records(&home), 1);
 
-    let shown = &home.tools("no", &[("invoices", json!({ "environment": "production", "number": "F2026-0001" }))])[0];
+    let shown = &home.tools("no", &[("invoices", json!({ "environment": "production", "number": first_number() }))])[0];
     let mut correction = shown["result"]["sealRequest"].clone();
     correction["correctsRecord"] = false.into();
     assert_eq!(code(&home.tools("no", &[("correct_record", correction)])[0]), "not_confirmed");
-    let cancel = json!({ "requestId": "r1-cancel", "environment": "production", "number": "F2026-0001",
+    let cancel = json!({ "requestId": "r1-cancel", "environment": "production", "number": first_number(),
                          "issueDate": issued["result"]["issueDate"] });
     assert_eq!(code(&home.tools("no", &[("cancel_invoice", cancel)])[0]), "not_confirmed");
     assert_eq!(records(&home), 1);

@@ -64,6 +64,9 @@ impl Record {
 pub(crate) enum Event {
     Sealed {
         record: Record,
+        /// A test record that stays on this computer: said with the record itself, so that no interruption leaves it in the queue.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        here: bool,
     },
     /// Written before the message leaves: from here on, the outcome is unknown until an answer is written.
     Sending {
@@ -291,11 +294,11 @@ impl Journal {
 
     fn apply(&mut self, event: Event) -> Result<(), Fail> {
         match event {
-            Event::Sealed { record } => {
+            Event::Sealed { record, here } => {
                 if record.seq != self.entries.len() {
                     return Err(broken(format!("el registro {} está fuera de orden", record.seq)));
                 }
-                let status = Status::Queued;
+                let status = if here { Status::Local } else { Status::Queued };
                 self.entries.push(Entry { record, status, prior: status, csv: None, code: None, message: None, stated: false });
             }
             Event::Sending { at, records, leaving, .. } => {

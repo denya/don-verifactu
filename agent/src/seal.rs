@@ -95,7 +95,7 @@ struct New {
     stamp: Stamp,
     sealed: Sealed,
     document: Option<serde_json::Value>,
-    /// It follows a test record that stays on this computer, and stays too.
+    /// A test record that stays on this computer.
     here: bool,
 }
 
@@ -119,11 +119,7 @@ fn store(journal: &mut Journal, new: New) -> Result<Entry, Fail> {
     if recompute(&record.xml).map(|(own, _)| own) != Named::of(&record) {
         return Err(Fail::new(Class::Store, "self_check", "el registro no reproduce su huella; no se ha guardado"));
     }
-    let seq = record.seq;
-    journal.append(Event::Sealed { record })?;
-    if new.here {
-        journal.append(Event::KeptHere { at: new.stamp.unix(), records: vec![seq] })?;
-    }
+    journal.append(Event::Sealed { record, here: new.here })?;
     journal.entries.last().cloned().ok_or_else(|| Fail::new(Class::Store, "io", "el registro no se ha guardado"))
 }
 
@@ -190,10 +186,11 @@ pub(crate) fn issued(
     request: SealRequest,
     digest: String,
     document: serde_json::Value,
+    here: bool,
     now: i64,
 ) -> Result<Entry, Fail> {
     let fresh = prepare(journal, config, request, digest, now)?;
-    store(journal, New { document: Some(document), ..fresh })
+    store(journal, New { document: Some(document), here, ..fresh })
 }
 
 /// Everything that `alta` checks, and nothing written.

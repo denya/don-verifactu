@@ -99,7 +99,7 @@ fn invoice_request() -> Value {
             "description": text("What was sold"),
             "quantity": { "type": ["integer", "string"], "description": "1 when left out; «2.5» as a string" },
             "unitPriceCents": integer("Without VAT, in cents; negative on a discount or credit note. Required, except with unpaidBaseCents"),
-            "unpaidBaseCents": integer("Only for reason R2 or R3, in place of unitPriceCents: the unpaid base without VAT, positive. The invoice lowers the VAT alone"),
+            "unpaidBaseCents": integer("Only for reason R2 or R3, in place of unitPriceCents: the unpaid base without VAT, positive (negative only to charge again what an earlier one lowered). The invoice changes the VAT alone"),
             "discountCents": integer("In cents"),
             "rateBps": integer("VAT rate, 2100 is 21 %; only for S1"),
             "treatment": { "type": "string", "description": "S1 taxed (default); S2 reverse charge; N1, N2 not subject; E1-E6 exempt",

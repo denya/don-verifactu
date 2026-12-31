@@ -494,7 +494,14 @@ fn months_of(journal: &Journal, document: &Document, now: i64) -> Result<Vec<(St
         None if document.invoice.rectifies.is_some() => "2025-01-01".to_owned(),
         None => format!("{year}-01-01"),
     };
-    Ok(send::months_since(verifactu_core::Date::parse("issueDate", &first)?, verifactu_core::Stamp::new(now).date()))
+    let mut months =
+        send::months_since(verifactu_core::Date::parse("issueDate", &first)?, verifactu_core::Stamp::new(now).date());
+    // The month of its own operation, however long ago.
+    let invoice = &document.invoice;
+    let day = verifactu_core::Date::parse("operationDate", invoice.operation_date.as_ref().unwrap_or(&invoice.issue_date))?;
+    let own = send::months_since(day, day).into_iter().next().filter(|own| !months.contains(own));
+    months.extend(own);
+    Ok(months)
 }
 
 /// A number that the AEAT already has is not used again. When it cannot be asked, the person is told and decides.
@@ -548,10 +555,12 @@ fn issue_invoice(home: &Path, check: bool, send: bool, patience: Patience) -> Re
         }
         return Ok(told);
     }
-    let entry = issue::issue(&mut journal, &config, address.as_deref(), &request, unix()?)?;
-    let seq = entry.record.seq;
     // A test invoice that is not to be sent, or that no certificate can send, never leaves: not with a later one either.
-    if !send || !has_certificate(&config) {
+    let stays = env == Env::Test && (!send || !has_certificate(&config));
+    let entry = issue::issue(&mut journal, &config, address.as_deref(), &request, stays, unix()?)?;
+    let seq = entry.record.seq;
+    if stays {
+        // One that an earlier call left in the queue.
         seal::keep_here(&mut journal, env, |e| e.record.seq == seq, unix()?)?;
     }
     let here = journal.entries.get(seq).is_some_and(|e| e.status == Status::Local);
